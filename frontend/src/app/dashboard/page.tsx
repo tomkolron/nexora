@@ -7,7 +7,7 @@ import { useMqtt } from '@/hooks/useMqtt';
 
 export default function DashboardPage() {
   const { user, isLoading } = useGetUser();
-  const { connected, messages, publish } = useMqtt(user?.id, user?.id, user?.mqtt_secret);
+  const { connected, messages, publish } = useMqtt(user?.id);
   const [ledState, setLedState] = useState<'ON' | 'OFF'>('OFF');
 
   const ledStateTopic = user ? `home/${user.id}/devices/test/led/state` : '';

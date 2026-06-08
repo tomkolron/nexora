@@ -3,25 +3,23 @@ import mqtt, { MqttClient } from 'mqtt';
 
 export type Messages = Record<string, string>;
 
-export function useMqtt(
-  userId: string | undefined,
-  mqttUser: string | undefined,
-  mqttPassword: string | undefined,
-) {
+export function useMqtt(userId: string | undefined) {
   const clientRef = useRef<MqttClient | null>(null);
   const [connected, setConnected] = useState(false);
   const [messages, setMessages] = useState<Messages>({});
 
   useEffect(() => {
-    if (!userId || !mqttUser || !mqttPassword) return;
+    if (!userId) return;
 
-    const brokerUrl = process.env.NEXT_PUBLIC_MQTT_URL!;
+    const brokerUrl  = process.env.NEXT_PUBLIC_MQTT_URL!;
+    const mqttUser   = process.env.NEXT_PUBLIC_MQTT_USER!;
+    const mqttPass   = process.env.NEXT_PUBLIC_MQTT_PASSWORD!;
 
     console.log('[MQTT] connecting to', brokerUrl, 'as', mqttUser);
 
     const client = mqtt.connect(brokerUrl, {
       username: mqttUser,
-      password: mqttPassword,
+      password: mqttPass,
       clientId: `nexora-web-${userId.slice(0, 8)}-${Date.now()}`,
       clean: true,
     });
@@ -54,7 +52,7 @@ export function useMqtt(
       clientRef.current = null;
       setConnected(false);
     };
-  }, [userId, mqttUser, mqttPassword]);
+  }, [userId]);
 
   const publish = useCallback((topic: string, message: string) => {
     if (!clientRef.current) {
