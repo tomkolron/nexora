@@ -28,10 +28,37 @@ pub async fn mqtt_auth_api(
     pool: web::Data<DbPool>,
     body: web::Json<MqttAuthRequest>,
 ) -> HttpResponse {
+    // Allow the internal backend MQTT user (env-based, not in DB)
+    let internal_user = std::env::var("MQTT_USER").unwrap_or_default();
+    let internal_pass = std::env::var("MQTT_PASSWORD").unwrap_or_default();
+    if !internal_user.is_empty()
+        && body.username == internal_user
+        && body.password == internal_pass
+    {
+        return HttpResponse::Ok().finish();
+    }
+
     let conn = &mut pool.get().expect("Failed to get DB connection");
     match get_user_by_id_and_mqtt_secret(conn, &body.username, &body.password) {
         Ok(Some(_)) => HttpResponse::Ok().finish(),
         _ => HttpResponse::Unauthorized().finish(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct MqttSuperuserRequest {
+    pub username: String,
+    #[allow(dead_code)]
+    pub clientid: Option<String>,
+}
+
+// Returns 200 only for the internal backend user so it can publish to any topic.
+pub async fn mqtt_superuser_api(body: web::Json<MqttSuperuserRequest>) -> HttpResponse {
+    let internal_user = std::env::var("MQTT_USER").unwrap_or_default();
+    if !internal_user.is_empty() && body.username == internal_user {
+        HttpResponse::Ok().finish()
+    } else {
+        HttpResponse::Unauthorized().finish()
     }
 }
 

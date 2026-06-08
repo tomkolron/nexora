@@ -1,25 +1,30 @@
 'use client';
 
-import { useState } from 'react';
-import { Box, Button, Code, Heading, HStack, Text, VStack, useToast } from '@chakra-ui/react';
-import { useGetUser, controlLed } from '@/lib/api';
+import { useEffect, useState } from 'react';
+import { Badge, Box, Button, Code, Heading, HStack, Text, VStack } from '@chakra-ui/react';
+import { useGetUser } from '@/lib/api';
+import { useMqtt } from '@/hooks/useMqtt';
 
 export default function DashboardPage() {
   const { user, isLoading } = useGetUser();
+  const { connected, messages, publish } = useMqtt(user?.id);
   const [ledState, setLedState] = useState<'ON' | 'OFF'>('OFF');
-  const [busy, setBusy] = useState(false);
-  const toast = useToast();
 
-  const toggle = async (state: 'ON' | 'OFF') => {
-    setBusy(true);
-    try {
-      await controlLed(state);
-      setLedState(state);
-    } catch {
-      toast({ title: 'Failed to send command', status: 'error', duration: 3000 });
-    } finally {
-      setBusy(false);
+  const ledStateTopic = user ? `home/${user.id}/devices/test/led/state` : '';
+  const mqttLedState = messages[ledStateTopic];
+
+  useEffect(() => {
+    if (mqttLedState === 'ON' || mqttLedState === 'OFF') {
+      console.log('[Dashboard] LED state from MQTT:', mqttLedState);
+      setLedState(mqttLedState);
     }
+  }, [mqttLedState]);
+
+  const toggle = (state: 'ON' | 'OFF') => {
+    if (!user) return;
+    console.log('[Dashboard] toggle', state, 'connected:', connected);
+    publish(`home/${user.id}/devices/test/led/cmd`, state);
+    setLedState(state);
   };
 
   if (isLoading) return <Box p={8}><Text>Loading...</Text></Box>;
@@ -28,30 +33,39 @@ export default function DashboardPage() {
   return (
     <Box p={8} maxW="600px" mx="auto">
       <VStack align="start" spacing={8}>
-        <Box>
-          <Heading size="lg">Hi {user.name.split(' ')[0]} 👋</Heading>
-          <Text color="gray.500" mt={1}>{user.email}</Text>
-        </Box>
 
-        {/* LED test control */}
+        <HStack justify="space-between" w="full">
+          <Box>
+            <Heading size="lg">Hi {user.name.split(' ')[0]} 👋</Heading>
+            <Text color="gray.500" mt={1}>{user.email}</Text>
+          </Box>
+          <Badge colorScheme={connected ? 'green' : 'red'} px={3} py={1} borderRadius="full">
+            {connected ? 'Connected' : 'Disconnected'}
+          </Badge>
+        </HStack>
+
         <Box w="full" p={6} borderWidth={1} borderRadius="lg">
-          <Heading size="md" mb={4}>Test LED</Heading>
-          <Text mb={4} color="gray.600">
-            Current state: <strong>{ledState}</strong>
+          <Heading size="md" mb={1}>Test LED</Heading>
+          <Text color="gray.500" fontSize="sm" mb={4}>
+            Updates in real time when the ESP32 or remote changes state.
           </Text>
+          <HStack mb={4}>
+            <Text fontWeight="medium">State:</Text>
+            <Badge colorScheme={ledState === 'ON' ? 'yellow' : 'gray'} px={2}>
+              {ledState}
+            </Badge>
+          </HStack>
           <HStack>
             <Button
               colorScheme="green"
-              isDisabled={ledState === 'ON' || busy}
-              isLoading={busy && ledState === 'OFF'}
+              isDisabled={!connected || ledState === 'ON'}
               onClick={() => toggle('ON')}
             >
               Turn ON
             </Button>
             <Button
               colorScheme="red"
-              isDisabled={ledState === 'OFF' || busy}
-              isLoading={busy && ledState === 'ON'}
+              isDisabled={!connected || ledState === 'OFF'}
               onClick={() => toggle('OFF')}
             >
               Turn OFF
@@ -59,17 +73,17 @@ export default function DashboardPage() {
           </HStack>
         </Box>
 
-        {/* MQTT credentials for flashing ESP32 */}
         <Box w="full" p={6} borderWidth={1} borderRadius="lg">
           <Heading size="md" mb={2}>ESP32 credentials</Heading>
           <Text color="gray.500" mb={4} fontSize="sm">
-            Add these to your <Code>credentials.h</Code> to connect your devices.
+            Add these to <Code>credentials.h</Code> to connect your devices.
           </Text>
           <VStack align="start" spacing={2} fontSize="sm" fontFamily="mono">
             <Text><strong>MQTT_USER</strong>: {user.id}</Text>
             <Text><strong>MQTT_PASSWORD</strong>: {user.mqtt_secret}</Text>
           </VStack>
         </Box>
+
       </VStack>
     </Box>
   );

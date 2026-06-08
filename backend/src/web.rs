@@ -1,10 +1,14 @@
 use actix_cors::Cors;
-use actix_web::{http, web, App, HttpServer};
-use rumqttc::{AsyncClient, MqttOptions, Transport};
+use actix_web::{http, web, App, HttpResponse, HttpServer};
+use rumqttc::{AsyncClient, MqttOptions};
 
 use crate::db::{build_pool, run_migrations};
-use crate::devices::{control_led_api, mqtt_acl_api, mqtt_auth_api};
+use crate::devices::{control_led_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api};
 use crate::users::{get_user_api, google_auth_callback, google_auth_start, signout};
+
+async fn health() -> HttpResponse {
+    HttpResponse::Ok().finish()
+}
 
 pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     let pool = build_pool();
@@ -62,6 +66,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .wrap(cors)
             .app_data(web::Data::new(pool.clone()))
             .app_data(mqtt_data.clone())
+            .route("/health", web::get().to(health))
             // Auth
             .route("/auth/google", web::get().to(google_auth_start))
             .route("/auth/google/login", web::get().to(google_auth_start))
@@ -74,6 +79,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .route("/devices/led", web::post().to(control_led_api))
             // MQTT auth — called internally by mosquitto-go-auth, not exposed to internet
             .route("/mqtt/auth", web::post().to(mqtt_auth_api))
+            .route("/mqtt/superuser", web::post().to(mqtt_superuser_api))
             .route("/mqtt/acl", web::post().to(mqtt_acl_api))
     })
     .bind((host, port))?
