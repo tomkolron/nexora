@@ -1,0 +1,201 @@
+use actix_web::{cookie::{time::Duration, Cookie}, web, HttpRequest, HttpResponse};
+use diesel::r2d2::{self, ConnectionManager};
+use diesel::sqlite::SqliteConnection;
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::HashMap;
+use log::{error, info};
+
+use crate::db::DbPool;
+use crate::tokens::{create_token, verify_token};
+use super::db::{create_user, get_user_by_email_and_vendor, get_user_by_id};
+use super::models::{NewUser, User};
+
+// ── Auth helper ───────────────────────────────────────────────────────────────
+
+pub fn require_auth(req: &HttpRequest, conn: &mut SqliteConnection) -> Result<User, HttpResponse> {
+    if let Some(cookie) = req.cookie("session_token") {
+        if let Ok(session) = verify_token(cookie.value()) {
+            if let Some(user_id) = session.user_id {
+                if let Ok(Some(user)) = get_user_by_id(conn, &user_id) {
+                    return Ok(user);
+                }
+            }
+        }
+    }
+    let frontend_url = std::env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".to_string());
+    Err(HttpResponse::Unauthorized().json(json!({
+        "error": "unauthorized",
+        "redirect_url": format!("{}/login", frontend_url)
+    })))
+}
+
+// ── Google OAuth ──────────────────────────────────────────────────────────────
+
+#[derive(Deserialize, Debug)]
+pub struct GoogleTokenResponse {
+    pub access_token: String,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct GoogleUserInfo {
+    pub email: String,
+    pub name: String,
+    pub picture: Option<String>,
+}
+
+async fn exchange_code_for_tokens(code: &str) -> Result<GoogleTokenResponse, String> {
+    let client_id = std::env::var("GOOGLE_CLIENT_ID").expect("GOOGLE_CLIENT_ID must be set");
+    let client_secret = std::env::var("GOOGLE_CLIENT_SECRET").expect("GOOGLE_CLIENT_SECRET must be set");
+    let redirect_uri = std::env::var("REDIRECT_URI").expect("REDIRECT_URI must be set");
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .post("https://oauth2.googleapis.com/token")
+        .form(&[
+            ("code", code),
+            ("client_id", &client_id),
+            ("client_secret", &client_secret),
+            ("redirect_uri", &redirect_uri),
+            ("grant_type", "authorization_code"),
+        ])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    resp.json::<GoogleTokenResponse>().await.map_err(|e| e.to_string())
+}
+
+async fn get_google_user_info(access_token: &str) -> Result<GoogleUserInfo, String> {
+    let client = reqwest::Client::new();
+    let resp = client
+        .get("https://www.googleapis.com/oauth2/v2/userinfo")
+        .bearer_auth(access_token)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    resp.json::<GoogleUserInfo>().await.map_err(|e| e.to_string())
+}
+
+pub async fn google_auth_start() -> HttpResponse {
+    let client_id = std::env::var("GOOGLE_CLIENT_ID").expect("GOOGLE_CLIENT_ID must be set");
+    let redirect_uri = std::env::var("REDIRECT_URI").expect("REDIRECT_URI must be set");
+
+    let auth_url = format!(
+        "https://accounts.google.com/o/oauth2/v2/auth?{}",
+        serde_urlencoded::to_string([
+            ("client_id", &client_id),
+            ("redirect_uri", &redirect_uri),
+            ("response_type", &"code".to_string()),
+            ("scope", &"openid email profile".to_string()),
+            ("access_type", &"online".to_string()),
+            ("prompt", &"select_account".to_string()),
+        ]).unwrap()
+    );
+
+    HttpResponse::Found()
+        .append_header(("Location", auth_url))
+        .finish()
+}
+
+pub async fn google_auth_callback(
+    pool: web::Data<DbPool>,
+    query: web::Query<HashMap<String, String>>,
+) -> HttpResponse {
+    let code = match query.get("code") {
+        Some(c) => c,
+        None => return HttpResponse::BadRequest().body("No code provided"),
+    };
+
+    let token_response = match exchange_code_for_tokens(code).await {
+        Ok(t) => t,
+        Err(e) => {
+            error!("Failed to exchange Google code: {}", e);
+            return HttpResponse::InternalServerError().body("OAuth exchange failed");
+        }
+    };
+
+    let user_info = match get_google_user_info(&token_response.access_token).await {
+        Ok(u) => u,
+        Err(e) => {
+            error!("Failed to get Google user info: {}", e);
+            return HttpResponse::InternalServerError().body("Failed to get user info");
+        }
+    };
+
+    let conn = &mut pool.get().expect("Failed to get DB connection");
+    let frontend_url = std::env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".to_string());
+
+    let user = match get_user_by_email_and_vendor(conn, &user_info.email, "Google") {
+        Ok(Some(u)) => {
+            info!("Existing Google user logged in: {}", u.email);
+            u
+        }
+        Ok(None) => {
+            // First time — create account
+            let new_user = NewUser::new(
+                user_info.name,
+                user_info.email,
+                user_info.picture,
+                Some("Google".to_string()),
+            );
+            match create_user(conn, new_user) {
+                Ok(u) => {
+                    info!("New Google user created: {}", u.email);
+                    u
+                }
+                Err(e) => {
+                    error!("Failed to create user: {}", e);
+                    return HttpResponse::InternalServerError().body("Failed to create user");
+                }
+            }
+        }
+        Err(e) => {
+            error!("DB error during Google auth: {}", e);
+            return HttpResponse::InternalServerError().body("Database error");
+        }
+    };
+
+    let token = create_token(&user.id);
+    let cookie = Cookie::build("session_token", token)
+        .http_only(true)
+        .max_age(Duration::days(7))
+        .path("/")
+        .finish();
+
+    HttpResponse::Found()
+        .cookie(cookie)
+        .append_header(("Location", format!("{}/dashboard", frontend_url)))
+        .finish()
+}
+
+pub async fn signout() -> HttpResponse {
+    let frontend_url = std::env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".to_string());
+    let cookie = Cookie::build("session_token", "")
+        .http_only(true)
+        .max_age(Duration::seconds(0))
+        .path("/")
+        .finish();
+
+    HttpResponse::Found()
+        .cookie(cookie)
+        .append_header(("Location", format!("{}/login", frontend_url)))
+        .finish()
+}
+
+// ── Get current user ──────────────────────────────────────────────────────────
+
+pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
+    let conn = &mut pool.get().expect("Failed to get DB connection");
+    match require_auth(&req, conn) {
+        Ok(user) => HttpResponse::Ok().json(json!({
+            "id": user.id,
+            "name": user.name,
+            "email": user.email,
+            "profile_picture": user.profile_picture,
+            "mqtt_secret": user.mqtt_secret,
+        })),
+        Err(r) => r,
+    }
+}

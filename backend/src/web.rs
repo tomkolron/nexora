@@ -1,0 +1,82 @@
+use actix_cors::Cors;
+use actix_web::{http, web, App, HttpServer};
+use rumqttc::{AsyncClient, MqttOptions, Transport};
+
+use crate::db::{build_pool, run_migrations};
+use crate::devices::{control_led_api, mqtt_acl_api, mqtt_auth_api};
+use crate::users::{get_user_api, google_auth_callback, google_auth_start, signout};
+
+pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
+    let pool = build_pool();
+    run_migrations(&pool);
+
+    // ── MQTT client ───────────────────────────────────────────────────────────
+    let mqtt_host = std::env::var("MQTT_HOST").unwrap_or_else(|_| "localhost".to_string());
+    let mqtt_port: u16 = std::env::var("MQTT_PORT")
+        .unwrap_or_else(|_| "1883".to_string())
+        .parse()
+        .unwrap_or(1883);
+    let mqtt_user = std::env::var("MQTT_USER").unwrap_or_else(|_| "homeuser".to_string());
+    let mqtt_pass = std::env::var("MQTT_PASSWORD").expect("MQTT_PASSWORD must be set");
+
+    let mut mqtt_options = MqttOptions::new("nexora-backend", &mqtt_host, mqtt_port);
+    mqtt_options.set_credentials(mqtt_user, mqtt_pass);
+    mqtt_options.set_keep_alive(std::time::Duration::from_secs(30));
+
+    let (mqtt_client, mut eventloop) = AsyncClient::new(mqtt_options, 10);
+
+    // Drive the MQTT event loop in the background
+    tokio::spawn(async move {
+        loop {
+            match eventloop.poll().await {
+                Ok(_) => {}
+                Err(e) => {
+                    log::error!("MQTT event loop error: {}", e);
+                    tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+                }
+            }
+        }
+    });
+
+    let mqtt_data = web::Data::new(mqtt_client);
+
+    log::info!("Starting Nexora API at http://{}:{}", host, port);
+
+    HttpServer::new(move || {
+        let frontend_url = std::env::var("FRONTEND_URL")
+            .unwrap_or_else(|_| "http://localhost:3000".to_string());
+
+        let cors = Cors::default()
+            .allowed_origin(&frontend_url)
+            .allowed_origin("http://localhost:3000")
+            .allowed_methods(vec!["GET", "POST", "PUT", "DELETE", "OPTIONS"])
+            .allowed_headers(vec![
+                http::header::AUTHORIZATION,
+                http::header::ACCEPT,
+                http::header::CONTENT_TYPE,
+            ])
+            .supports_credentials()
+            .max_age(3600);
+
+        App::new()
+            .wrap(cors)
+            .app_data(web::Data::new(pool.clone()))
+            .app_data(mqtt_data.clone())
+            // Auth
+            .route("/auth/google", web::get().to(google_auth_start))
+            .route("/auth/google/login", web::get().to(google_auth_start))
+            .route("/auth/google/signup", web::get().to(google_auth_start))
+            .route("/auth/google/callback", web::get().to(google_auth_callback))
+            .route("/auth/signout", web::get().to(signout))
+            // Users
+            .route("/users/me", web::get().to(get_user_api))
+            // Devices
+            .route("/devices/led", web::post().to(control_led_api))
+            // MQTT auth — called internally by mosquitto-go-auth, not exposed to internet
+            .route("/mqtt/auth", web::post().to(mqtt_auth_api))
+            .route("/mqtt/acl", web::post().to(mqtt_acl_api))
+    })
+    .bind((host, port))?
+    .run()
+    .await
+}

@@ -1,0 +1,27 @@
+[package]
+name = "nexora"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+actix-web = "4.4.0"
+actix-cors = "0.6.4"
+diesel = { version = "2.1.0", features = ["sqlite", "r2d2", "chrono"] }
+r2d2 = "0.8.10"
+diesel_migrations = { version = "2.1.0", features = ["sqlite"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_urlencoded = "0.7.1"
+tokio = { version = "1.0", features = ["full"] }
+uuid = { version = "1.7", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+hmac = "0.12.1"
+sha2 = "0.10.8"
+base64 = "0.21"
+reqwest = { version = "0.11", features = ["json"] }
+dotenv = "0.15.0"
+log = "0.4"
+env_logger = "0.11"
+rumqttc = "0.24"
+rand = "0.8.5"
+url = "2.5.0"
