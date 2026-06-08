@@ -11,15 +11,14 @@ export default function DashboardPage() {
   const [ledState, setLedState] = useState<'ON' | 'OFF'>('OFF');
 
   const ledStateTopic = user ? `home/${user.id}/devices/test/led/state` : '';
+  const mqttLedState = messages[ledStateTopic];
 
   useEffect(() => {
-    if (!ledStateTopic) return;
-    const val = messages[ledStateTopic];
-    if (val === 'ON' || val === 'OFF') {
-      console.log('[Dashboard] LED state from MQTT:', val);
-      setLedState(val);
+    if (mqttLedState === 'ON' || mqttLedState === 'OFF') {
+      console.log('[Dashboard] LED state from MQTT:', mqttLedState);
+      setLedState(mqttLedState);
     }
-  }, [messages, ledStateTopic]);
+  }, [mqttLedState]);
 
   const toggle = (state: 'ON' | 'OFF') => {
     if (!user) return;
