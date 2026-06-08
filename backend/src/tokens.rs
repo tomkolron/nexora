@@ -14,9 +14,7 @@ pub struct SessionToken {
 
 pub fn create_token(user_id: &str) -> String {
     let token = SessionToken {
-        user_id: Some(user_id.to_string()),
-        exp: Some((Utc::now() + Duration::days(7)).timestamp()),
-    };
+        user_id: Some(user_id.to_string()), exp: Some((Utc::now() + Duration::days(7)).timestamp()), };
 
     let payload = serde_json::to_string(&token).unwrap();
     let payload_encoded = URL_SAFE_NO_PAD.encode(payload.as_bytes());
