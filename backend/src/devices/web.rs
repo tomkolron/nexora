@@ -2,9 +2,11 @@ use actix_web::{web, HttpRequest, HttpResponse};
 use rumqttc::{AsyncClient, QoS};
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
 
 use crate::db::DbPool;
 use crate::users::{db::get_user_by_id_and_mqtt_secret, require_auth};
+use super::db::get_device_states;
 
 // ── MQTT auth endpoints (called by mosquitto-go-auth plugin) ──────────────────
 
@@ -69,6 +71,30 @@ pub async fn mqtt_acl_api(body: web::Json<MqttAclRequest>) -> HttpResponse {
         HttpResponse::Ok().finish()
     } else {
         HttpResponse::Unauthorized().finish()
+    }
+}
+
+// ── Device state ─────────────────────────────────────────────────────────────
+
+pub async fn get_device_states_api(
+    pool: web::Data<DbPool>,
+    req: HttpRequest,
+) -> HttpResponse {
+    let conn = &mut pool.get().expect("Failed to get DB connection");
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match get_device_states(conn, &user.id) {
+        Ok(states) => {
+            let map: HashMap<String, String> =
+                states.into_iter().map(|s| (s.device_id, s.state)).collect();
+            HttpResponse::Ok().json(map)
+        }
+        Err(e) => {
+            log::error!("Failed to get device states: {}", e);
+            HttpResponse::InternalServerError().json(json!({"error": "failed to get states"}))
+        }
     }
 }
 

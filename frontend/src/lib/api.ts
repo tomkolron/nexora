@@ -45,3 +45,11 @@ export const controlLed = async (state: 'ON' | 'OFF') => {
   const res = await api.post('/devices/led', { state });
   return res.data as { success: boolean; state: string };
 };
+
+// device_id -> state, e.g. { "test/led": "ON" }
+export type DeviceStates = Record<string, string>;
+
+export const getDeviceStates = async (): Promise<DeviceStates> => {
+  const res = await api.get('/devices/state');
+  return res.data;
+};

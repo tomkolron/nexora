@@ -2,13 +2,23 @@
 
 import { useEffect, useState } from 'react';
 import { Badge, Box, Button, Code, Heading, HStack, Text, VStack } from '@chakra-ui/react';
-import { useGetUser } from '@/lib/api';
+import { getDeviceStates, useGetUser } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
 
 export default function DashboardPage() {
   const { user, isLoading } = useGetUser();
   const { connected, messages, publish } = useMqtt(user?.id);
   const [ledState, setLedState] = useState<'ON' | 'OFF'>('OFF');
+
+  // Load persisted state on first mount
+  useEffect(() => {
+    getDeviceStates()
+      .then(states => {
+        const s = states['test/led'];
+        if (s === 'ON' || s === 'OFF') setLedState(s);
+      })
+      .catch(() => {});
+  }, []);
 
   const ledStateTopic = user ? `home/${user.id}/devices/test/led/state` : '';
   const mqttLedState = messages[ledStateTopic];
@@ -24,6 +34,8 @@ export default function DashboardPage() {
     if (!user) return;
     console.log('[Dashboard] toggle', state, 'connected:', connected);
     publish(`home/${user.id}/devices/test/led/cmd`, state);
+    // Also publish to state so the backend persists it (ESP32 would do this in production)
+    publish(`home/${user.id}/devices/test/led/state`, state);
     setLedState(state);
   };
 

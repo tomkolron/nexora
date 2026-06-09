@@ -1,9 +1,9 @@
 use actix_cors::Cors;
 use actix_web::{http, web, App, HttpResponse, HttpServer};
-use rumqttc::{AsyncClient, MqttOptions};
+use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
 
 use crate::db::{build_pool, run_migrations};
-use crate::devices::{control_led_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api};
+use crate::devices::{control_led_api, get_device_states_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api, upsert_device_state};
 use crate::users::{get_user_api, google_auth_callback, google_auth_start, signout};
 
 async fn health() -> HttpResponse {
@@ -28,11 +28,38 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     mqtt_options.set_keep_alive(std::time::Duration::from_secs(30));
 
     let (mqtt_client, mut eventloop) = AsyncClient::new(mqtt_options, 10);
+    let subscriber = mqtt_client.clone();
+    let pool_for_mqtt = pool.clone();
 
-    // Drive the MQTT event loop in the background
     tokio::spawn(async move {
         loop {
             match eventloop.poll().await {
+                Ok(Event::Incoming(Packet::ConnAck(_))) => {
+                    log::info!("MQTT connected — subscribing to home/#");
+                    if let Err(e) = subscriber.subscribe("home/#", QoS::AtMostOnce).await {
+                        log::error!("MQTT subscribe error: {}", e);
+                    }
+                }
+                Ok(Event::Incoming(Packet::Publish(msg))) => {
+                    // Persist state messages: home/{user_id}/devices/{type}/{name}/state
+                    let parts: Vec<&str> = msg.topic.splitn(7, '/').collect();
+                    if parts.len() == 6
+                        && parts[0] == "home"
+                        && parts[2] == "devices"
+                        && parts[5] == "state"
+                    {
+                        let user_id = parts[1];
+                        let device_id = format!("{}/{}", parts[3], parts[4]);
+                        let state = std::str::from_utf8(&msg.payload).unwrap_or("").trim();
+                        if !state.is_empty() {
+                            if let Ok(mut conn) = pool_for_mqtt.get() {
+                                if let Err(e) = upsert_device_state(&mut conn, user_id, &device_id, state) {
+                                    log::error!("Failed to save device state: {}", e);
+                                }
+                            }
+                        }
+                    }
+                }
                 Ok(_) => {}
                 Err(e) => {
                     log::error!("MQTT event loop error: {}", e);
@@ -77,6 +104,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .route("/users/me", web::get().to(get_user_api))
             // Devices
             .route("/devices/led", web::post().to(control_led_api))
+            .route("/devices/state", web::get().to(get_device_states_api))
             // MQTT auth — called internally by mosquitto-go-auth, not exposed to internet
             .route("/mqtt/auth", web::post().to(mqtt_auth_api))
             .route("/mqtt/superuser", web::post().to(mqtt_superuser_api))
