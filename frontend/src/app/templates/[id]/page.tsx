@@ -6,7 +6,7 @@ import {
   ModalHeader, ModalOverlay, Select, Text, VStack, useDisclosure,
 } from '@chakra-ui/react';
 import { useParams, useRouter } from 'next/navigation';
-import GridLayout, { Layout } from 'react-grid-layout';
+import GridLayout, { Layout, LayoutItem } from 'react-grid-layout';
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
 import NavBar from '@/components/NavBar';
@@ -64,7 +64,7 @@ export default function TemplateEditorPage() {
     onClose();
   };
 
-  const handleLayoutChange = async (layout: Layout[]) => {
+  const handleLayoutChange = async (layout: LayoutItem[]) => {
     if (!data) return;
     for (const item of layout) {
       const comp = data.components.find(c => c.id === item.i);
@@ -93,7 +93,7 @@ export default function TemplateEditorPage() {
 
   if (!data) return <><NavBar /><Box p={8}><Text>Loading…</Text></Box></>;
 
-  const layout: Layout[] = data.components.map(c => ({
+  const layout: LayoutItem[] = data.components.map(c => ({
     i: c.id, x: c.grid_x, y: c.grid_y, w: c.grid_w, h: c.grid_h, minW: 1, minH: 1,
   }));
 
