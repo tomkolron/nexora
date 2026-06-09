@@ -1,0 +1,146 @@
+use diesel::prelude::*;
+use diesel::sqlite::SqliteConnection;
+use uuid::Uuid;
+
+use crate::schema::{managed_devices, template_components, templates};
+use super::models::{
+    ManagedDevice, NewManagedDevice, NewTemplate, NewTemplateComponent, Template, TemplateComponent,
+};
+
+// ── Templates ─────────────────────────────────────────────────────────────────
+
+pub fn create_template(conn: &mut SqliteConnection, user_id: &str, name: &str) -> QueryResult<Template> {
+    let new = NewTemplate { id: Uuid::new_v4().to_string(), user_id: user_id.to_string(), name: name.to_string() };
+    diesel::insert_into(templates::table).values(&new).execute(conn)?;
+    templates::table.find(&new.id).first(conn)
+}
+
+pub fn list_templates(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Vec<Template>> {
+    templates::table
+        .filter(templates::user_id.eq(user_id))
+        .order(templates::created_at.desc())
+        .load(conn)
+}
+
+pub fn get_template(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<Option<Template>> {
+    templates::table
+        .filter(templates::id.eq(id).and(templates::user_id.eq(user_id)))
+        .first(conn)
+        .optional()
+}
+
+pub fn update_template(conn: &mut SqliteConnection, id: &str, user_id: &str, name: &str) -> QueryResult<usize> {
+    diesel::update(templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))))
+        .set(templates::name.eq(name))
+        .execute(conn)
+}
+
+pub fn delete_template(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<usize> {
+    diesel::delete(templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))))
+        .execute(conn)
+}
+
+// ── Components ────────────────────────────────────────────────────────────────
+
+pub fn list_components(conn: &mut SqliteConnection, template_id: &str) -> QueryResult<Vec<TemplateComponent>> {
+    template_components::table
+        .filter(template_components::template_id.eq(template_id))
+        .order(template_components::created_at.asc())
+        .load(conn)
+}
+
+pub fn create_component(
+    conn: &mut SqliteConnection,
+    template_id: &str,
+    component_type: &str,
+    label: &str,
+    topic_suffix: &str,
+    cmd_suffix: Option<&str>,
+    config: &str,
+    x: i32, y: i32, w: i32, h: i32,
+) -> QueryResult<TemplateComponent> {
+    let new = NewTemplateComponent {
+        id: Uuid::new_v4().to_string(),
+        template_id: template_id.to_string(),
+        component_type: component_type.to_string(),
+        label: label.to_string(),
+        topic_suffix: topic_suffix.to_string(),
+        cmd_suffix: cmd_suffix.map(str::to_string),
+        config: config.to_string(),
+        grid_x: x, grid_y: y, grid_w: w, grid_h: h,
+    };
+    diesel::insert_into(template_components::table).values(&new).execute(conn)?;
+    template_components::table.find(&new.id).first(conn)
+}
+
+pub fn update_component(
+    conn: &mut SqliteConnection,
+    id: &str,
+    component_type: &str,
+    label: &str,
+    topic_suffix: &str,
+    cmd_suffix: Option<&str>,
+    config: &str,
+    x: i32, y: i32, w: i32, h: i32,
+) -> QueryResult<usize> {
+    diesel::update(template_components::table.find(id))
+        .set((
+            template_components::component_type.eq(component_type),
+            template_components::label.eq(label),
+            template_components::topic_suffix.eq(topic_suffix),
+            template_components::cmd_suffix.eq(cmd_suffix),
+            template_components::config.eq(config),
+            template_components::grid_x.eq(x),
+            template_components::grid_y.eq(y),
+            template_components::grid_w.eq(w),
+            template_components::grid_h.eq(h),
+        ))
+        .execute(conn)
+}
+
+pub fn delete_component(conn: &mut SqliteConnection, id: &str) -> QueryResult<usize> {
+    diesel::delete(template_components::table.find(id)).execute(conn)
+}
+
+// ── Managed devices ───────────────────────────────────────────────────────────
+
+pub fn create_managed_device(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    template_id: &str,
+    name: &str,
+) -> QueryResult<ManagedDevice> {
+    let new = NewManagedDevice {
+        id: Uuid::new_v4().to_string(),
+        user_id: user_id.to_string(),
+        template_id: template_id.to_string(),
+        name: name.to_string(),
+    };
+    diesel::insert_into(managed_devices::table).values(&new).execute(conn)?;
+    managed_devices::table.find(&new.id).first(conn)
+}
+
+pub fn list_managed_devices(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Vec<ManagedDevice>> {
+    managed_devices::table
+        .filter(managed_devices::user_id.eq(user_id))
+        .order(managed_devices::created_at.desc())
+        .load(conn)
+}
+
+pub fn get_managed_device(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<Option<ManagedDevice>> {
+    managed_devices::table
+        .filter(managed_devices::id.eq(id).and(managed_devices::user_id.eq(user_id)))
+        .first(conn)
+        .optional()
+}
+
+pub fn update_managed_device(conn: &mut SqliteConnection, id: &str, user_id: &str, name: &str, template_id: &str) -> QueryResult<usize> {
+    diesel::update(managed_devices::table.filter(managed_devices::id.eq(id).and(managed_devices::user_id.eq(user_id))))
+        .set((managed_devices::name.eq(name), managed_devices::template_id.eq(template_id)))
+        .execute(conn)
+}
+
+pub fn delete_managed_device(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<usize> {
+    diesel::delete(managed_devices::table.filter(managed_devices::id.eq(id).and(managed_devices::user_id.eq(user_id))))
+        .execute(conn)
+}

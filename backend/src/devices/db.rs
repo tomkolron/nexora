@@ -31,3 +31,18 @@ pub fn get_device_states(
         .filter(device_states::user_id.eq(user_id))
         .load::<DeviceState>(conn)
 }
+
+// Returns all states whose device_id starts with "{device_id}/"
+pub fn get_device_states_for_device(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    device_id: &str,
+) -> Result<Vec<DeviceState>, diesel::result::Error> {
+    let prefix = format!("{}/", device_id);
+    device_states::table
+        .filter(
+            device_states::user_id.eq(user_id)
+                .and(device_states::device_id.like(format!("{}%", prefix))),
+        )
+        .load::<DeviceState>(conn)
+}

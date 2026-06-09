@@ -1,0 +1,233 @@
+use actix_web::{web, HttpRequest, HttpResponse};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::HashMap;
+
+use crate::db::DbPool;
+use crate::devices::db::get_device_states_for_device;
+use crate::users::require_auth;
+use super::db::{
+    create_component, create_managed_device, create_template, delete_component,
+    delete_managed_device, delete_template, get_managed_device, get_template,
+    list_components, list_managed_devices, list_templates, update_component,
+    update_managed_device, update_template,
+};
+
+// ── Request bodies ────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct CreateTemplateBody { pub name: String }
+
+fn default_config() -> String { "{}".to_string() }
+fn default_grid_size() -> i32 { 2 }
+
+#[derive(Deserialize)]
+pub struct CreateComponentBody {
+    pub component_type: String,
+    pub label: String,
+    pub topic_suffix: String,
+    pub cmd_suffix: Option<String>,
+    #[serde(default = "default_config")]
+    pub config: String,
+    #[serde(default)] pub grid_x: i32,
+    #[serde(default)] pub grid_y: i32,
+    #[serde(default = "default_grid_size")] pub grid_w: i32,
+    #[serde(default = "default_grid_size")] pub grid_h: i32,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateComponentBody {
+    pub component_type: String,
+    pub label: String,
+    pub topic_suffix: String,
+    pub cmd_suffix: Option<String>,
+    #[serde(default = "default_config")]
+    pub config: String,
+    pub grid_x: i32,
+    pub grid_y: i32,
+    pub grid_w: i32,
+    pub grid_h: i32,
+}
+
+#[derive(Deserialize)]
+pub struct CreateDeviceBody {
+    pub name: String,
+    pub template_id: String,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateDeviceBody {
+    pub name: String,
+    pub template_id: String,
+}
+
+// ── Templates ─────────────────────────────────────────────────────────────────
+
+pub async fn list_templates_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    match list_templates(conn, &user.id) {
+        Ok(ts) => HttpResponse::Ok().json(ts),
+        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+    }
+}
+
+pub async fn create_template_api(pool: web::Data<DbPool>, req: HttpRequest, body: web::Json<CreateTemplateBody>) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    match create_template(conn, &user.id, &body.name) {
+        Ok(t) => HttpResponse::Created().json(t),
+        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+    }
+}
+
+pub async fn get_template_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    let id = path.into_inner();
+    match get_template(conn, &id, &user.id) {
+        Ok(Some(t)) => {
+            let components = list_components(conn, &t.id).unwrap_or_default();
+            HttpResponse::Ok().json(json!({ "template": t, "components": components }))
+        }
+        Ok(None) => HttpResponse::NotFound().finish(),
+        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+    }
+}
+
+pub async fn update_template_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>, body: web::Json<CreateTemplateBody>) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    match update_template(conn, &path.into_inner(), &user.id, &body.name) {
+        Ok(0) => HttpResponse::NotFound().finish(),
+        Ok(_) => HttpResponse::NoContent().finish(),
+        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+    }
+}
+
+pub async fn delete_template_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    match delete_template(conn, &path.into_inner(), &user.id) {
+        Ok(0) => HttpResponse::NotFound().finish(),
+        Ok(_) => HttpResponse::NoContent().finish(),
+        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+    }
+}
+
+// ── Components ────────────────────────────────────────────────────────────────
+
+pub async fn create_component_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>, body: web::Json<CreateComponentBody>) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    let template_id = path.into_inner();
+    // Verify template belongs to user
+    match get_template(conn, &template_id, &user.id) {
+        Ok(None) => return HttpResponse::NotFound().finish(),
+        Err(e) => { log::error!("{e}"); return HttpResponse::InternalServerError().finish(); }
+        Ok(Some(_)) => {}
+    }
+    let b = &body;
+    match create_component(conn, &template_id, &b.component_type, &b.label, &b.topic_suffix, b.cmd_suffix.as_deref(), &b.config, b.grid_x, b.grid_y, b.grid_w, b.grid_h) {
+        Ok(c) => HttpResponse::Created().json(c),
+        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+    }
+}
+
+pub async fn update_component_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>, body: web::Json<UpdateComponentBody>) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    // Auth check (any authenticated user can update their components)
+    match require_auth(&req, conn) { Ok(_) => {} Err(r) => return r };
+    let b = &body;
+    match update_component(conn, &path.into_inner(), &b.component_type, &b.label, &b.topic_suffix, b.cmd_suffix.as_deref(), &b.config, b.grid_x, b.grid_y, b.grid_w, b.grid_h) {
+        Ok(0) => HttpResponse::NotFound().finish(),
+        Ok(_) => HttpResponse::NoContent().finish(),
+        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+    }
+}
+
+pub async fn delete_component_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    match require_auth(&req, conn) { Ok(_) => {} Err(r) => return r };
+    match delete_component(conn, &path.into_inner()) {
+        Ok(0) => HttpResponse::NotFound().finish(),
+        Ok(_) => HttpResponse::NoContent().finish(),
+        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+    }
+}
+
+// ── Managed devices ───────────────────────────────────────────────────────────
+
+pub async fn list_devices_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    match list_managed_devices(conn, &user.id) {
+        Ok(ds) => HttpResponse::Ok().json(ds),
+        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+    }
+}
+
+pub async fn create_device_api(pool: web::Data<DbPool>, req: HttpRequest, body: web::Json<CreateDeviceBody>) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    match create_managed_device(conn, &user.id, &body.template_id, &body.name) {
+        Ok(d) => HttpResponse::Created().json(d),
+        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+    }
+}
+
+pub async fn get_device_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    let device_id = path.into_inner();
+
+    let device = match get_managed_device(conn, &device_id, &user.id) {
+        Ok(Some(d)) => d,
+        Ok(None) => return HttpResponse::NotFound().finish(),
+        Err(e) => { log::error!("{e}"); return HttpResponse::InternalServerError().finish(); }
+    };
+
+    let template = match get_template(conn, &device.template_id, &user.id) {
+        Ok(Some(t)) => t,
+        _ => return HttpResponse::InternalServerError().finish(),
+    };
+
+    let components = list_components(conn, &template.id).unwrap_or_default();
+
+    // Build state map: topic_suffix -> state
+    let raw_states = get_device_states_for_device(conn, &user.id, &device.id).unwrap_or_default();
+    let prefix = format!("{}/", device.id);
+    let states: HashMap<String, String> = raw_states
+        .into_iter()
+        .filter_map(|s| {
+            s.device_id.strip_prefix(&prefix).map(|suffix| (suffix.to_string(), s.state))
+        })
+        .collect();
+
+    HttpResponse::Ok().json(json!({
+        "device": device,
+        "template": template,
+        "components": components,
+        "states": states,
+    }))
+}
+
+pub async fn update_device_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>, body: web::Json<UpdateDeviceBody>) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    match update_managed_device(conn, &path.into_inner(), &user.id, &body.name, &body.template_id) {
+        Ok(0) => HttpResponse::NotFound().finish(),
+        Ok(_) => HttpResponse::NoContent().finish(),
+        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+    }
+}
+
+pub async fn delete_device_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    match delete_managed_device(conn, &path.into_inner(), &user.id) {
+        Ok(0) => HttpResponse::NotFound().finish(),
+        Ok(_) => HttpResponse::NoContent().finish(),
+        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+    }
+}

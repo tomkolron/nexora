@@ -4,6 +4,13 @@ use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
 
 use crate::db::{build_pool, run_migrations};
 use crate::devices::{control_led_api, get_device_states_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api, upsert_device_state};
+use crate::templates::{
+    create_component_api, create_device_api, create_template_api,
+    delete_component_api, delete_device_api, delete_template_api,
+    get_device_api, get_template_api,
+    list_devices_api, list_templates_api,
+    update_component_api, update_device_api, update_template_api,
+};
 use crate::users::{get_user_api, google_auth_callback, google_auth_start, signout};
 
 async fn health() -> HttpResponse {
@@ -16,10 +23,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
 
     // ── MQTT client ───────────────────────────────────────────────────────────
     let mqtt_host = std::env::var("MQTT_HOST").unwrap_or_else(|_| "localhost".to_string());
-    let mqtt_port: u16 = std::env::var("MQTT_PORT")
-        .unwrap_or_else(|_| "1883".to_string())
-        .parse()
-        .unwrap_or(1883);
+    let mqtt_port: u16 = std::env::var("MQTT_PORT").unwrap_or_else(|_| "1883".to_string()).parse().unwrap_or(1883);
     let mqtt_user = std::env::var("MQTT_USER").unwrap_or_else(|_| "homeuser".to_string());
     let mqtt_pass = std::env::var("MQTT_PASSWORD").expect("MQTT_PASSWORD must be set");
 
@@ -36,26 +40,19 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             match eventloop.poll().await {
                 Ok(Event::Incoming(Packet::ConnAck(_))) => {
                     log::info!("MQTT connected — subscribing to home/#");
-                    if let Err(e) = subscriber.subscribe("home/#", QoS::AtMostOnce).await {
-                        log::error!("MQTT subscribe error: {}", e);
-                    }
+                    subscriber.subscribe("home/#", QoS::AtMostOnce).await.ok();
                 }
                 Ok(Event::Incoming(Packet::Publish(msg))) => {
-                    // Persist state messages: home/{user_id}/devices/{type}/{name}/state
-                    let parts: Vec<&str> = msg.topic.splitn(7, '/').collect();
-                    if parts.len() == 6
-                        && parts[0] == "home"
-                        && parts[2] == "devices"
-                        && parts[5] == "state"
-                    {
+                    // Persist all device messages: home/{user_id}/devices/{device_id}/{suffix}
+                    // Key stored: "{device_id}/{suffix}"  (LIKE query: "device_id/%")
+                    let parts: Vec<&str> = msg.topic.splitn(5, '/').collect();
+                    if parts.len() == 5 && parts[0] == "home" && parts[2] == "devices" {
                         let user_id = parts[1];
-                        let device_id = format!("{}/{}", parts[3], parts[4]);
+                        let key = format!("{}/{}", parts[3], parts[4]);
                         let state = std::str::from_utf8(&msg.payload).unwrap_or("").trim();
                         if !state.is_empty() {
                             if let Ok(mut conn) = pool_for_mqtt.get() {
-                                if let Err(e) = upsert_device_state(&mut conn, user_id, &device_id, state) {
-                                    log::error!("Failed to save device state: {}", e);
-                                }
+                                upsert_device_state(&mut conn, user_id, &key, state).ok();
                             }
                         }
                     }
@@ -74,18 +71,13 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     log::info!("Starting Nexora API at http://{}:{}", host, port);
 
     HttpServer::new(move || {
-        let frontend_url = std::env::var("FRONTEND_URL")
-            .unwrap_or_else(|_| "http://localhost:3000".to_string());
+        let frontend_url = std::env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".to_string());
 
         let cors = Cors::default()
             .allowed_origin(&frontend_url)
             .allowed_origin("http://localhost:3000")
             .allowed_methods(vec!["GET", "POST", "PUT", "DELETE", "OPTIONS"])
-            .allowed_headers(vec![
-                http::header::AUTHORIZATION,
-                http::header::ACCEPT,
-                http::header::CONTENT_TYPE,
-            ])
+            .allowed_headers(vec![http::header::AUTHORIZATION, http::header::ACCEPT, http::header::CONTENT_TYPE])
             .supports_credentials()
             .max_age(3600);
 
@@ -102,10 +94,26 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .route("/auth/signout", web::get().to(signout))
             // Users
             .route("/users/me", web::get().to(get_user_api))
-            // Devices
+            // Legacy device control + states (fixed paths before /:id)
             .route("/devices/led", web::post().to(control_led_api))
             .route("/devices/state", web::get().to(get_device_states_api))
-            // MQTT auth — called internally by mosquitto-go-auth, not exposed to internet
+            // Templates
+            .route("/templates", web::get().to(list_templates_api))
+            .route("/templates", web::post().to(create_template_api))
+            .route("/templates/{id}", web::get().to(get_template_api))
+            .route("/templates/{id}", web::put().to(update_template_api))
+            .route("/templates/{id}", web::delete().to(delete_template_api))
+            .route("/templates/{id}/components", web::post().to(create_component_api))
+            // Components
+            .route("/components/{id}", web::put().to(update_component_api))
+            .route("/components/{id}", web::delete().to(delete_component_api))
+            // Managed devices
+            .route("/devices", web::get().to(list_devices_api))
+            .route("/devices", web::post().to(create_device_api))
+            .route("/devices/{id}", web::get().to(get_device_api))
+            .route("/devices/{id}", web::put().to(update_device_api))
+            .route("/devices/{id}", web::delete().to(delete_device_api))
+            // MQTT auth (internal — called by mosquitto-go-auth)
             .route("/mqtt/auth", web::post().to(mqtt_auth_api))
             .route("/mqtt/superuser", web::post().to(mqtt_superuser_api))
             .route("/mqtt/acl", web::post().to(mqtt_acl_api))

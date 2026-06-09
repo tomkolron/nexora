@@ -39,10 +39,12 @@ export default function DashboardPage() {
     setLedState(state);
   };
 
-  if (isLoading) return <Box p={8}><Text>Loading...</Text></Box>;
+  if (isLoading) return <><NavBar /><Box p={8}><Text>Loading...</Text></Box></>;
   if (!user) return null;
 
   return (
+    <>
+    <NavBar />
     <Box p={8} maxW="600px" mx="auto">
       <VStack align="start" spacing={8}>
 
@@ -98,5 +100,6 @@ export default function DashboardPage() {
 
       </VStack>
     </Box>
+    </>
   );
 }
