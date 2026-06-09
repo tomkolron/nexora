@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { Badge, Box, Heading, HStack, Text } from '@chakra-ui/react';
 import { useParams } from 'next/navigation';
-import GridLayout, { Layout, LayoutItem } from 'react-grid-layout';
+import GridLayout, { Layout } from 'react-grid-layout';
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
 import NavBar from '@/components/NavBar';
@@ -53,7 +53,7 @@ export default function DeviceDashboardPage() {
   if (!dashboard) return <><NavBar /><Box p={8}><Text>Loading…</Text></Box></>;
 
   const { device, template, components } = dashboard;
-  const layout: LayoutItem[] = components.map(c => ({
+  const layout: Layout = components.map(c => ({
     i: c.id, x: c.grid_x, y: c.grid_y, w: c.grid_w, h: c.grid_h, static: true,
   }));
 
