@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Badge, Box, Button, Code, Heading, HStack, Text, VStack } from '@chakra-ui/react';
+import NavBar from '@/components/NavBar';
 import { getDeviceStates, useGetUser } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
 
