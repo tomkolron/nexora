@@ -2,6 +2,37 @@
 import { Badge, Box, Button, HStack, Text } from '@chakra-ui/react';
 import { TemplateComponent } from '@/lib/api';
 
+type GaugeConfig =
+  | { preset: 'percentage' }
+  | { preset: 'temperature'; scale: 'C' | 'F' }
+  | { preset: 'range'; min: number; max: number; unit?: string };
+
+function parseGaugeConfig(raw: string): GaugeConfig {
+  try {
+    const cfg = JSON.parse(raw);
+    if (cfg.preset === 'temperature') return cfg as GaugeConfig;
+    if (cfg.preset === 'range') return cfg as GaugeConfig;
+    return { preset: 'percentage' };
+  } catch {
+    return { preset: 'percentage' };
+  }
+}
+
+function gaugeDisplay(cfg: GaugeConfig, value: string | undefined): { label: string; pct: number | null; lo: string; hi: string } {
+  const num = value !== undefined ? parseFloat(value) : NaN;
+  if (cfg.preset === 'percentage') {
+    return { label: value !== undefined ? `${value}%` : '—', pct: isNaN(num) ? null : Math.min(100, Math.max(0, num)), lo: '0', hi: '100' };
+  }
+  if (cfg.preset === 'temperature') {
+    const unit = cfg.scale === 'F' ? '°F' : '°C';
+    const [lo, hi] = cfg.scale === 'F' ? [32, 212] : [-40, 100];
+    return { label: value !== undefined ? `${value}${unit}` : '—', pct: isNaN(num) ? null : Math.min(100, Math.max(0, ((num - lo) / (hi - lo)) * 100)), lo: `${lo}${unit}`, hi: `${hi}${unit}` };
+  }
+  // range
+  const { min, max, unit = '' } = cfg;
+  return { label: value !== undefined ? `${value}${unit ? ` ${unit}` : ''}` : '—', pct: isNaN(num) ? null : Math.min(100, Math.max(0, ((num - min) / (max - min)) * 100)), lo: `${min}`, hi: `${max}` };
+}
+
 type Props = {
   component: TemplateComponent;
   state: string | undefined;
@@ -10,52 +41,66 @@ type Props = {
 };
 
 export default function DeviceWidget({ component, state, connected, onCommand }: Props) {
-  const cfg = (() => { try { return JSON.parse(component.config); } catch { return {}; } })();
-
   return (
-    <Box h="full" p={4} borderWidth={1} borderRadius="lg" display="flex" flexDirection="column" justifyContent="space-between">
-      <Text fontSize="sm" color="gray.400" mb={2}>{component.label}</Text>
+    <Box h="full" p={4} display="flex" flexDirection="column">
+      <Text fontSize="sm" fontWeight="medium" mb={3}>{component.label}</Text>
 
       {component.component_type === 'toggle' && (
-        <>
-          <Badge colorScheme={state === 'ON' ? 'yellow' : 'gray'} alignSelf="start" mb={3}>
+        <Box flex={1} display="flex" flexDirection="column" justifyContent="space-between">
+          <Badge
+            alignSelf="start"
+            colorScheme={state === 'ON' ? 'yellow' : 'gray'}
+            px={3}
+            py={1}
+            fontSize="sm"
+            borderRadius="full"
+          >
             {state ?? '—'}
           </Badge>
-          {component.cmd_suffix && (
-            <HStack>
-              <Button size="sm" colorScheme="green" isDisabled={!connected || state === 'ON'} onClick={() => onCommand(component.cmd_suffix!, 'ON')}>ON</Button>
-              <Button size="sm" colorScheme="red"   isDisabled={!connected || state === 'OFF'} onClick={() => onCommand(component.cmd_suffix!, 'OFF')}>OFF</Button>
-            </HStack>
-          )}
-        </>
-      )}
-
-      {component.component_type === 'gauge' && (
-        <Box>
-          <Text fontSize="2xl" fontWeight="bold">
-            {state ?? '—'}{cfg.unit ? ` ${cfg.unit}` : ''}
-          </Text>
-          {cfg.min !== undefined && cfg.max !== undefined && state && (
-            <Box mt={2} h={2} bg="gray.600" borderRadius="full" overflow="hidden">
-              <Box
-                h="full"
-                bg="blue.400"
-                borderRadius="full"
-                w={`${Math.min(100, Math.max(0, ((parseFloat(state) - cfg.min) / (cfg.max - cfg.min)) * 100))}%`}
-              />
-            </Box>
-          )}
-          {cfg.min !== undefined && cfg.max !== undefined && (
-            <HStack justify="space-between" mt={1}>
-              <Text fontSize="xs" color="gray.500">{cfg.min}</Text>
-              <Text fontSize="xs" color="gray.500">{cfg.max}</Text>
-            </HStack>
-          )}
+          <HStack mt={3}>
+            <Button
+              size="sm"
+              colorScheme="green"
+              flex={1}
+              isDisabled={!connected || state === 'ON'}
+              onClick={() => onCommand(component.cmd_suffix ?? 'cmd', 'ON')}
+            >
+              ON
+            </Button>
+            <Button
+              size="sm"
+              colorScheme="red"
+              flex={1}
+              isDisabled={!connected || state === 'OFF'}
+              onClick={() => onCommand(component.cmd_suffix ?? 'cmd', 'OFF')}
+            >
+              OFF
+            </Button>
+          </HStack>
         </Box>
       )}
 
+      {component.component_type === 'gauge' && (() => {
+        const cfg = parseGaugeConfig(component.config);
+        const { label, pct, lo, hi } = gaugeDisplay(cfg, state);
+        return (
+          <Box flex={1}>
+            <Text fontSize="2xl" fontWeight="bold" mb={2}>{label}</Text>
+            <Box h={2} bg="gray.600" borderRadius="full" overflow="hidden">
+              <Box h="full" bg="blue.400" borderRadius="full" w={`${pct ?? 0}%`} transition="width 0.3s" />
+            </Box>
+            <HStack justify="space-between" mt={1}>
+              <Text fontSize="xs" color="gray.500">{lo}</Text>
+              <Text fontSize="xs" color="gray.500">{hi}</Text>
+            </HStack>
+          </Box>
+        );
+      })()}
+
       {component.component_type === 'sensor' && (
-        <Text fontSize="xl" fontWeight="semibold">{state ?? '—'}</Text>
+        <Box flex={1} display="flex" alignItems="center">
+          <Text fontSize="xl" fontWeight="semibold">{state ?? '—'}</Text>
+        </Box>
       )}
     </Box>
   );

@@ -1,17 +1,18 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { Badge, Box, Heading, HStack, Text } from '@chakra-ui/react';
+import { Badge, Box, Button, Heading, HStack, Text } from '@chakra-ui/react';
 import { useParams } from 'next/navigation';
 import { GridLayout, Layout } from 'react-grid-layout';
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
+import NextLink from 'next/link';
 import NavBar from '@/components/NavBar';
 import DeviceWidget from '@/components/DeviceWidget';
 import { DeviceDashboard, getDeviceDashboard, useGetUser } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
 
 const COLS = 6;
-const ROW_H = 140;
+const ROW_H = 200;
 
 export default function DeviceDashboardPage() {
   const { id } = useParams<{ id: string }>();
@@ -20,10 +21,9 @@ export default function DeviceDashboardPage() {
   const [dashboard, setDashboard] = useState<DeviceDashboard | null>(null);
   const [liveStates, setLiveStates] = useState<Record<string, string>>({});
 
-  useEffect(() => {
-    getDeviceDashboard(id).then(setDashboard);
-  }, [id]);
+  useEffect(() => { getDeviceDashboard(id).then(setDashboard); }, [id]);
 
+  // Merge incoming MQTT messages for this device into liveStates
   useEffect(() => {
     if (!user || !dashboard) return;
     const base = `home/${user.id}/devices/${dashboard.device.id}/`;
@@ -34,15 +34,18 @@ export default function DeviceDashboardPage() {
     if (Object.keys(updated).length) setLiveStates(prev => ({ ...prev, ...updated }));
   }, [messages, user, dashboard]);
 
-  const getState = (suffix: string) => liveStates[suffix] ?? dashboard?.states[suffix];
+  const getState = (topicSuffix: string) => liveStates[topicSuffix] ?? dashboard?.states[topicSuffix];
 
   const handleCommand = (cmdSuffix: string, value: string) => {
     if (!user || !dashboard) return;
     const base = `home/${user.id}/devices/${dashboard.device.id}`;
+    // Send the command
     publish(`${base}/${cmdSuffix}`, value);
-    // Mirror to state topic for persistence without a device
-    const stateSuffix = cmdSuffix.replace(/\/cmd$/, '/state').replace(/_cmd$/, '');
+    // Mirror to state topic — ESP32 does this in production; we do it for testing without hardware
+    const stateSuffix = cmdSuffix === 'cmd' ? 'state' : cmdSuffix.replace(/cmd$/, 'state');
     publish(`${base}/${stateSuffix}`, value);
+    // Optimistic local update so UI reacts immediately
+    setLiveStates(prev => ({ ...prev, [stateSuffix]: value }));
   };
 
   if (!dashboard) return <><NavBar /><Box p={8}><Text>Loading…</Text></Box></>;
@@ -58,17 +61,22 @@ export default function DeviceDashboardPage() {
       <Box p={8}>
         <HStack justify="space-between" mb={6}>
           <Box>
-            <Heading size="lg">{device.name}</Heading>
-            <Text color="gray.500" fontSize="sm">Template: {template.name}</Text>
+            <HStack mb={1}>
+              <Heading size="lg">{device.name}</Heading>
+              <Badge colorScheme={connected ? 'green' : 'red'} px={2} borderRadius="full">
+                {connected ? 'Connected' : 'Disconnected'}
+              </Badge>
+            </HStack>
+            <Text color="gray.500" fontSize="sm">
+              Template: {template.name} · <Button as={NextLink} href={`/templates/${template.id}`} variant="link" size="sm" color="blue.400">Edit template</Button>
+            </Text>
           </Box>
-          <Badge colorScheme={connected ? 'green' : 'red'} px={3} py={1} borderRadius="full">
-            {connected ? 'Connected' : 'Disconnected'}
-          </Badge>
         </HStack>
 
         {components.length === 0 ? (
           <Box p={12} borderWidth={1} borderRadius="lg" borderStyle="dashed" textAlign="center">
-            <Text color="gray.500">This template has no components yet.</Text>
+            <Text color="gray.500">No components in this template yet.</Text>
+            <Button mt={4} as={NextLink} href={`/templates/${template.id}`} colorScheme="blue">Edit template</Button>
           </Box>
         ) : (
           <GridLayout
@@ -79,7 +87,7 @@ export default function DeviceDashboardPage() {
             resizeConfig={{ enabled: false }}
           >
             {components.map(c => (
-              <Box key={c.id}>
+              <Box key={c.id} borderWidth={1} borderRadius="lg" overflow="hidden">
                 <DeviceWidget
                   component={c}
                   state={getState(c.topic_suffix)}
@@ -93,12 +101,10 @@ export default function DeviceDashboardPage() {
 
         <Box mt={8} p={4} borderWidth={1} borderRadius="lg">
           <Text fontSize="sm" fontWeight="semibold" mb={2}>ESP32 credentials</Text>
-          <Text fontSize="xs" color="gray.500" fontFamily="mono">MQTT_USER: {user?.id}</Text>
-          <Text fontSize="xs" color="gray.500" fontFamily="mono">MQTT_PASSWORD: {user?.mqtt_secret}</Text>
-          <Text fontSize="xs" color="gray.500" fontFamily="mono" mt={1}>Device ID: {device.id}</Text>
-          <Text fontSize="xs" color="gray.400" mt={2}>
-            Topic base: home/{user?.id}/devices/{device.id}/…
-          </Text>
+          <Text fontSize="xs" fontFamily="mono" color="gray.400">MQTT_USER: {user?.id}</Text>
+          <Text fontSize="xs" fontFamily="mono" color="gray.400">MQTT_PASSWORD: {user?.mqtt_secret}</Text>
+          <Text fontSize="xs" fontFamily="mono" color="gray.400" mt={1}>Device ID: {device.id}</Text>
+          <Text fontSize="xs" fontFamily="mono" color="gray.400">Topic: home/{user?.id}/devices/{device.id}/state · /cmd</Text>
         </Box>
       </Box>
     </>
