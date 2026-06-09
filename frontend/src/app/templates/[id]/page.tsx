@@ -58,7 +58,7 @@ export default function TemplateEditorPage() {
   const reloadDevices = () => listDevices().then(ds => setDevices(ds.filter(d => d.template_id === id)));
 
   useEffect(() => {
-    reload().then(d => { if (d) { setName((d as TemplateWithComponents).template.name); } });
+    getTemplate(id).then(d => { setData(d); setName(d.template.name); });
     reloadDevices();
   }, [id]);
 
