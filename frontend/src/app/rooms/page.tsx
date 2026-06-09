@@ -5,29 +5,38 @@ import {
   Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter,
   ModalHeader, ModalOverlay, Text, VStack, useDisclosure,
 } from '@chakra-ui/react';
+import { useRouter } from 'next/navigation';
 import NextLink from 'next/link';
 import NavBar from '@/components/NavBar';
-import { createTemplate, deleteTemplate, listTemplates, Template } from '@/lib/api';
+import {
+  createDevice, createTemplate, deleteDevice, deleteTemplate,
+  listDevices, listTemplates, Template,
+} from '@/lib/api';
 
-export default function TemplatesPage() {
-  const [templates, setTemplates] = useState<Template[]>([]);
+export default function RoomsPage() {
+  const [rooms, setRooms] = useState<Template[]>([]);
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState('');
+  const router = useRouter();
   const { isOpen, onOpen, onClose } = useDisclosure();
 
-  useEffect(() => { listTemplates().then(setTemplates).finally(() => setLoading(false)); }, []);
+  useEffect(() => { listTemplates().then(setRooms).finally(() => setLoading(false)); }, []);
 
   const handleCreate = async () => {
     if (!name.trim()) return;
-    const t = await createTemplate(name.trim());
-    setTemplates(prev => [t, ...prev]);
+    const template = await createTemplate(name.trim());
+    await createDevice(name.trim(), template.id);
     setName('');
     onClose();
+    router.push(`/rooms/${template.id}`);
   };
 
   const handleDelete = async (id: string) => {
+    const allDevices = await listDevices();
+    const device = allDevices.find(d => d.template_id === id);
+    if (device) await deleteDevice(device.id);
     await deleteTemplate(id);
-    setTemplates(prev => prev.filter(t => t.id !== id));
+    setRooms(prev => prev.filter(r => r.id !== id));
   };
 
   return (
@@ -35,27 +44,27 @@ export default function TemplatesPage() {
       <NavBar />
       <Box p={8} maxW="700px" mx="auto">
         <HStack justify="space-between" mb={6}>
-          <Heading size="lg">Templates</Heading>
-          <Button colorScheme="blue" onClick={onOpen}>+ New template</Button>
+          <Heading size="lg">Rooms</Heading>
+          <Button colorScheme="blue" onClick={onOpen}>+ New room</Button>
         </HStack>
 
         {loading ? <Text color="gray.500">Loading…</Text> : (
           <VStack align="stretch" spacing={3}>
-            {templates.length === 0 && (
+            {rooms.length === 0 && (
               <Box p={10} borderWidth={1} borderRadius="lg" borderStyle="dashed" textAlign="center">
-                <Text color="gray.500">No templates yet.</Text>
-                <Button mt={4} colorScheme="blue" onClick={onOpen}>Create your first template</Button>
+                <Text color="gray.500">No rooms yet.</Text>
+                <Button mt={4} colorScheme="blue" onClick={onOpen}>Create your first room</Button>
               </Box>
             )}
-            {templates.map(t => (
-              <HStack key={t.id} p={4} borderWidth={1} borderRadius="lg" justify="space-between">
+            {rooms.map(r => (
+              <HStack key={r.id} p={4} borderWidth={1} borderRadius="lg" justify="space-between">
                 <Box>
-                  <Text fontWeight="semibold">{t.name}</Text>
-                  <Text fontSize="xs" color="gray.500" fontFamily="mono">{t.id}</Text>
+                  <Text fontWeight="semibold">{r.name}</Text>
+                  <Text fontSize="xs" color="gray.500" fontFamily="mono">{r.id}</Text>
                 </Box>
                 <HStack>
-                  <Button size="sm" as={NextLink} href={`/templates/${t.id}`}>Open</Button>
-                  <Button size="sm" colorScheme="red" variant="ghost" onClick={() => handleDelete(t.id)}>Delete</Button>
+                  <Button size="sm" as={NextLink} href={`/rooms/${r.id}`}>Open</Button>
+                  <Button size="sm" colorScheme="red" variant="ghost" onClick={() => handleDelete(r.id)}>Delete</Button>
                 </HStack>
               </HStack>
             ))}
@@ -63,16 +72,16 @@ export default function TemplatesPage() {
         )}
       </Box>
 
-      <Modal isOpen={isOpen} onClose={onClose} initialFocusRef={undefined}>
+      <Modal isOpen={isOpen} onClose={onClose}>
         <ModalOverlay />
         <ModalContent>
-          <ModalHeader>New template</ModalHeader>
+          <ModalHeader>New room</ModalHeader>
           <ModalCloseButton />
           <ModalBody>
             <FormControl>
               <FormLabel>Name</FormLabel>
               <Input
-                placeholder="e.g. 3-Channel LED Controller"
+                placeholder="e.g. Living Room"
                 value={name}
                 onChange={e => setName(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && handleCreate()}
