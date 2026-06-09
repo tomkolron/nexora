@@ -6,7 +6,7 @@ import {
   ModalHeader, ModalOverlay, Select, Text, VStack, useDisclosure,
 } from '@chakra-ui/react';
 import { useParams, useRouter } from 'next/navigation';
-import GridLayout, { Layout } from 'react-grid-layout';
+import { GridLayout, Layout } from 'react-grid-layout';
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
 import NavBar from '@/components/NavBar';
@@ -56,7 +56,7 @@ export default function TemplateEditorPage() {
       cmd_suffix: form.cmd_suffix || undefined,
       grid_x: 0,
       grid_y: data ? data.components.length * 2 : 0,
-      grid_w: form.component_type === 'toggle' ? 2 : form.component_type === 'gauge' ? 2 : 2,
+      grid_w: 2,
       grid_h: 2,
     });
     await reload();
@@ -129,12 +129,12 @@ export default function TemplateEditorPage() {
         ) : (
           <Box ref={containerRef}>
             <GridLayout
-              layout={layout}
-              cols={COLS}
-              rowHeight={ROW_H}
               width={width}
+              layout={layout}
+              gridConfig={{ cols: COLS, rowHeight: ROW_H, margin: [8, 8], containerPadding: null, maxRows: Infinity }}
+              dragConfig={{ enabled: true, handle: '.drag-handle' }}
+              resizeConfig={{ enabled: true }}
               onLayoutChange={handleLayoutChange}
-              draggableHandle=".drag-handle"
             >
               {data.components.map(c => (
                 <Box key={c.id} borderWidth={1} borderRadius="lg" overflow="hidden">
@@ -160,9 +160,6 @@ export default function TemplateEditorPage() {
           <Text fontSize="sm" fontWeight="semibold" mb={2}>ESP32 topic structure</Text>
           <Text fontSize="xs" color="gray.500" fontFamily="mono">
             home/<em>user_id</em>/devices/<em>device_id</em>/<em>topic_suffix</em>
-          </Text>
-          <Text fontSize="xs" color="gray.400" mt={1}>
-            Devices using this template will pub/sub to the topic_suffix you define per component.
           </Text>
         </Box>
       </Box>
