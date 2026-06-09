@@ -1,0 +1,62 @@
+# Dev compose — run with:
+# docker compose --env-file .env.development -f docker-compose.dev.yml up -d --build
+
+services:
+  backend:
+    build: ./backend
+    ports:
+      - "8080:8080"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8080
+      DATABASE_URL: /data/nexora.db
+      MQTT_HOST: mosquitto
+      MQTT_PORT: 1883
+      MQTT_USER: ${MQTT_USER}
+      MQTT_PASSWORD: ${MQTT_PASSWORD}
+      FRONTEND_URL: http://localhost:3000
+      SESSION_SECRET_KEY: ${SESSION_SECRET_KEY}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
+      REDIRECT_URI: http://localhost:8080/auth/google/callback
+    volumes:
+      - db_data_dev:/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  mosquitto:
+    image: iegomez/mosquitto-go-auth:latest
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - ./mosquitto/config/mosquitto.conf:/etc/mosquitto/mosquitto.conf
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8080
+        NEXT_PUBLIC_MQTT_URL: ws://localhost:9001
+        NEXT_PUBLIC_MQTT_USER: ${MQTT_USER}
+        NEXT_PUBLIC_MQTT_PASSWORD: ${MQTT_PASSWORD}
+        NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
+        NEXT_PUBLIC_REDIRECT_SIGN_IN: http://localhost:3000
+        NEXT_PUBLIC_REDIRECT_SIGN_OUT: http://localhost:3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  db_data_dev:

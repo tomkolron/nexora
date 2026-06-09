@@ -1,5 +1,7 @@
 # Credentials — never commit these
 .env
+.env.development
+.env.production
 backend/.env.development
 backend/.env.production
 backend/.env
