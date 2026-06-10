@@ -1,0 +1,61 @@
+stages:
+  - test
+  - deploy
+
+# ── Test ──────────────────────────────────────────────────────────────────────
+# Catches type errors on every push before anything reaches the server.
+
+frontend:typecheck:
+  stage: test
+  image: node:24-alpine
+  cache:
+    key: npm-$CI_COMMIT_REF_SLUG
+    paths:
+      - frontend/node_modules/
+  script:
+    - cd frontend
+    - npm ci --prefer-offline
+    - npx tsc --noEmit
+  rules:
+    - changes:
+        - frontend/**/*
+      when: always
+    - when: never
+
+# ── Deploy ────────────────────────────────────────────────────────────────────
+# Runs only on main. Requires these CI/CD variables (Settings → CI/CD → Variables):
+#
+#   SSH_PRIVATE_KEY   — private key whose public key is in ~/.ssh/authorized_keys on the server
+#   DEPLOY_HOST       — server hostname or IP
+#   DEPLOY_USER       — SSH user on the server (e.g. ubuntu)
+#   DEPLOY_PATH       — absolute path to the repo on the server (e.g. /home/ubuntu/nexora)
+#
+# The server must have Docker + Docker Compose installed and an .env.production
+# file at $DEPLOY_PATH before the first deploy.
+
+deploy:production:
+  stage: deploy
+  image: alpine:3.20
+  before_script:
+    - apk add --no-cache openssh-client
+    - eval $(ssh-agent -s)
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+    - ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+  script:
+    - |
+      ssh "$DEPLOY_USER@$DEPLOY_HOST" bash << 'ENDSSH'
+        set -e
+        cd $DEPLOY_PATH
+        echo "==> Pulling latest code..."
+        git pull origin main
+        echo "==> Rebuilding and restarting services..."
+        docker compose --env-file .env.production up -d --build --remove-orphans
+        echo "==> Removing unused images..."
+        docker image prune -f
+        echo "==> Done."
+ENDSSH
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+  environment:
+    name: production
