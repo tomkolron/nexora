@@ -49,7 +49,7 @@ function buildConfig(form: typeof defaultForm) {
 }
 
 function generateCode(user: User, device: ManagedDevice, components: TemplateComponent[], roomName: string): string {
-  const mqttUrl   = process.env.NEXT_PUBLIC_MQTT_URL ?? '';
+  const mqttUrl    = process.env.NEXT_PUBLIC_MQTT_URL ?? '';
   const brokerHost = mqttUrl.replace(/^wss?:\/\//, '').split('/')[0].split(':')[0] || 'YOUR_BROKER_HOST';
   const wsPath     = '/' + (mqttUrl.replace(/^wss?:\/\//, '').split('/').slice(1).join('/') || 'mqtt');
   const base = `home/${user.id}/devices/${device.id}`;
@@ -65,7 +65,7 @@ function generateCode(user: User, device: ManagedDevice, components: TemplateCom
     }),
   ].join('\n');
 
-  const toggles = components.filter(c => c.component_type === 'toggle');
+  const toggles  = components.filter(c => c.component_type === 'toggle');
   const readOnly = components.filter(c => c.component_type !== 'toggle');
 
   const callbackBody = [
@@ -87,12 +87,10 @@ function generateCode(user: User, device: ManagedDevice, components: TemplateCom
   ).join('\n\n');
 
   return `// Room: ${roomName}
-// Required libraries (install via Arduino Library Manager):
-//   - "MQTT" by Joel Gaehwiler
-//   - "WebSockets" by Markus Sattler
+// Requires: "PubSubClient" by Nick O'Leary (Library Manager). WiFiClientSecure is built-in.
 #include <WiFi.h>
-#include <WebSocketsClient.h>
-#include <MQTTClient.h>
+#include <WiFiClientSecure.h>
+#include <PubSubClient.h>
 
 // WiFi
 const char* WIFI_SSID = "YOUR_WIFI_SSID";
@@ -109,35 +107,87 @@ const char* DEVICE_ID   = "${device.id}";
 // Topics
 ${topicLines}
 
-WebSocketsClient ws;
-MQTTClient       client(1024);
+// ── MQTT-over-WebSocket-Secure client ────────────────────────────────────────
+class WSSClient : public WiFiClientSecure {
+  const char* _path;
+  uint8_t _buf[1024]; size_t _bLen=0, _bPos=0;
+  void _readFrame() {
+    if (WiFiClientSecure::available()<2) return;
+    uint8_t b0=WiFiClientSecure::read(), b1=WiFiClientSecure::read();
+    uint8_t op=b0&0x0F; size_t len=b1&0x7F;
+    if (len==126){while(WiFiClientSecure::available()<2)delay(1);len=((uint16_t)WiFiClientSecure::read()<<8)|WiFiClientSecure::read();}
+    if (op==0x8){stop();return;}
+    if (op==0x9){uint8_t p[6]={0x8A,0x80,0,0,0,0};WiFiClientSecure::write(p,6);return;}
+    size_t n=min(len,sizeof(_buf)); unsigned long t=millis()+3000; size_t i=0;
+    while(i<n&&millis()<t) if(WiFiClientSecure::available()) _buf[i++]=WiFiClientSecure::read();
+    _bLen=i; _bPos=0;
+  }
+public:
+  WSSClient(const char* path):_path(path){setInsecure();}
+  int connect(const char* host, uint16_t port) override {
+    if(!WiFiClientSecure::connect(host,port)) return 0;
+    String hs=String("GET ")+_path+" HTTP/1.1\\r\\nHost: "+host+"\\r\\n"
+      +"Upgrade: websocket\\r\\nConnection: Upgrade\\r\\n"
+      +"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\\r\\n"
+      +"Sec-WebSocket-Protocol: mqtt\\r\\nSec-WebSocket-Version: 13\\r\\n\\r\\n";
+    WiFiClientSecure::print(hs);
+    String resp=""; unsigned long t=millis()+5000;
+    while(millis()<t){while(WiFiClientSecure::available())resp+=(char)WiFiClientSecure::read();if(resp.indexOf("\\r\\n\\r\\n")>=0)break;delay(10);}
+    return resp.indexOf("101")>=0?1:0;
+  }
+  size_t write(const uint8_t* buf, size_t size) override {
+    static const uint8_t mk[4]={0xAB,0xCD,0xEF,0x12};
+    uint8_t hdr[6]; size_t hl;
+    hdr[0]=0x82;
+    if(size<=125){hdr[1]=0x80|size;hl=2;}else{hdr[1]=0x80|126;hdr[2]=size>>8;hdr[3]=size&0xFF;hl=4;}
+    memcpy(hdr+hl,mk,4);hl+=4; WiFiClientSecure::write(hdr,hl);
+    uint8_t tmp[64]; size_t sent=0;
+    while(sent<size){size_t c=min(size-sent,sizeof(tmp));for(size_t i=0;i<c;i++)tmp[i]=buf[sent+i]^mk[(sent+i)%4];WiFiClientSecure::write(tmp,c);sent+=c;}
+    return sent;
+  }
+  size_t write(uint8_t b) override {return write(&b,1);}
+  int available() override {
+    if(_bPos<_bLen) return _bLen-_bPos;
+    if(WiFiClientSecure::available()>=2) _readFrame();
+    return _bLen-_bPos;
+  }
+  int read() override {
+    if(_bPos>=_bLen){unsigned long t=millis()+3000;while(millis()<t){if(WiFiClientSecure::available()>=2){_readFrame();break;}delay(1);}}
+    return _bPos<_bLen?_buf[_bPos++]:-1;
+  }
+  int read(uint8_t* buf, size_t size) override {size_t n=0;while(n<size){int b=read();if(b<0)break;buf[n++]=b;}return n;}
+};
+// ─────────────────────────────────────────────────────────────────────────────
 
-void messageReceived(String& topic, String& payload) {
+WSSClient    net(MQTT_PATH);
+PubSubClient client(net);
+
+void callback(char* topic, byte* payload, unsigned int length) {
+  String msg = "";
+  for (unsigned int i = 0; i < length; i++) msg += (char)payload[i];
 ${callbackBody}
 }
 ${publishHelpers ? `\n// Sensor helpers\n${publishHelpers}\n` : ''}
-void connect() {
-  client.setWill(TOPIC_STATUS, "offline", true, 0);
-  while (!client.connect(DEVICE_ID, MQTT_USER, MQTT_PASS)) { delay(1000); }
-  client.subscribe(TOPIC_PING);
+void reconnect() {
+  while (!client.connected()) {
+    if (client.connect(DEVICE_ID, MQTT_USER, MQTT_PASS, TOPIC_STATUS, 0, true, "offline")) {
+      client.subscribe(TOPIC_PING);
 ${subscribeLines}
+    } else { delay(2000); }
+  }
 }
 
 void setup() {
   Serial.begin(115200);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   while (WiFi.status() != WL_CONNECTED) delay(500);
-  ws.beginSSL(MQTT_BROKER, MQTT_PORT, MQTT_PATH, nullptr, "mqtt");
-  ws.setReconnectInterval(5000);
-  client.begin(ws);
-  client.onMessage(messageReceived);
-  connect();
+  client.setServer(MQTT_BROKER, MQTT_PORT);
+  client.setCallback(callback);
 }
 
 void loop() {
-  ws.loop();
+  if (!client.connected()) reconnect();
   client.loop();
-  if (!client.connected()) connect();
 
   // TODO: read sensors and publish here
 }`;
