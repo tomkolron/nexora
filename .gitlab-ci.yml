@@ -43,18 +43,13 @@ deploy:production:
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
   script:
-    - |
-      ssh "$DEPLOY_USER@$DEPLOY_HOST" bash << 'ENDSSH'
-        set -e
-        cd $DEPLOY_PATH
-        echo "==> Pulling latest code..."
-        git pull origin main
-        echo "==> Rebuilding and restarting services..."
-        docker compose --env-file .env.production up -d --build --remove-orphans
-        echo "==> Removing unused images..."
-        docker image prune -f
-        echo "==> Done."
-ENDSSH
+    - ssh "$DEPLOY_USER@$DEPLOY_HOST"
+        "set -e &&
+        cd $DEPLOY_PATH &&
+        git pull origin main &&
+        docker compose --env-file .env.production up -d --build --remove-orphans &&
+        docker image prune -f &&
+        echo '==> Done.'"
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
   environment:
