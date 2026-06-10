@@ -12,9 +12,9 @@ const links = [
 export default function NavBar() {
   const pathname = usePathname();
   return (
-    <Box borderBottomWidth={1} px={8} py={3}>
-      <HStack spacing={6}>
-        <Link as={NextLink} href="/dashboard" fontWeight="bold" fontSize="lg" color="white" _hover={{ textDecoration: 'none' }}>
+    <Box borderBottomWidth={1} px={{ base: 4, md: 8 }} py={3}>
+      <HStack spacing={{ base: 4, md: 6 }}>
+        <Link as={NextLink} href="/dashboard" fontWeight="bold" fontSize="lg" color="white" _hover={{ textDecoration: 'none' }} flexShrink={0}>
           Nexora
         </Link>
         {links.map(l => (
@@ -22,9 +22,11 @@ export default function NavBar() {
             as={NextLink}
             key={l.href}
             href={l.href}
+            fontSize="sm"
             fontWeight={pathname.startsWith(l.href) ? 'semibold' : 'normal'}
             color={pathname.startsWith(l.href) ? 'white' : 'gray.400'}
             _hover={{ color: 'white' }}
+            flexShrink={0}
           >
             {l.label}
           </Link>

@@ -38,7 +38,6 @@ export default function DashboardPage() {
         results.forEach((r, i) => {
           if (r.status === 'fulfilled') {
             const board = r.value;
-            // Key by template/room ID — one board per room (first device wins)
             if (!boardMap[board.device.template_id]) {
               boardMap[board.device.template_id] = board;
             }
@@ -64,7 +63,6 @@ export default function DashboardPage() {
     return undefined;
   };
 
-  // Ping all devices on connect and every 30 s
   const deviceIds = useMemo(() => Object.values(dashboards).map(b => b.device.id), [dashboards]);
   useEffect(() => {
     if (!user || !connected || deviceIds.length === 0) return;
@@ -93,67 +91,73 @@ export default function DashboardPage() {
     [rooms, dashboards]
   );
 
-  if (isLoading || loading) return <><NavBar /><Box p={8}><Text color="gray.500">Loading…</Text></Box></>;
+  if (isLoading || loading) return <><NavBar /><Box p={6}><Text color="gray.500">Loading…</Text></Box></>;
   if (!user) return null;
 
   return (
     <>
       <NavBar />
-      <Box p={8}>
-        <HStack mb={6}>
+      <Box px={{ base: 4, md: 6, lg: 8 }} py={{ base: 4, md: 6 }} maxW="1600px" mx="auto">
+        <HStack mb={5}>
           <Heading size="lg">Dashboard</Heading>
-          <Badge colorScheme={connected ? 'green' : 'red'} px={2} borderRadius="full">
-            {connected ? 'Connected' : 'Disconnected'}
+          <Badge colorScheme={connected ? 'green' : 'red'} px={2} borderRadius="full" variant="subtle">
+            {connected ? '● Broker' : '○ Broker'}
           </Badge>
         </HStack>
 
         {roomBoards.length === 0 ? (
           <Box p={16} borderWidth={1} borderRadius="xl" borderStyle="dashed" textAlign="center">
             <Text color="gray.400" mb={2}>No rooms yet.</Text>
-            <Text color="gray.500" fontSize="sm">
-              Go to Rooms and create your first room.
-            </Text>
+            <Text color="gray.500" fontSize="sm">Go to Rooms and create your first room.</Text>
           </Box>
         ) : (
-          <VStack align="stretch" spacing={6}>
+          /* Rooms side-by-side on wide screens, stacked on narrow */
+          <SimpleGrid columns={{ base: 1, xl: 2 }} spacing={5}>
             {roomBoards.map(({ room, board }) => {
               const devStatus = getDeviceStatus(board.device.id);
               const devOnline = devStatus === 'online';
               const statusLabel = devStatus === 'online' ? 'Device online' : devStatus === 'offline' ? 'Device offline' : 'Device unknown';
               return (
-              <Box key={room.id} borderWidth={1} borderRadius="xl" overflow="hidden">
-                <HStack px={5} py={3} borderBottomWidth={1} bg="gray.800" spacing={2}>
-                  <Text fontWeight="semibold">{room.name}</Text>
-                  <Tooltip label={statusLabel} placement="top">
-                    <Box
-                      w={2} h={2} borderRadius="full" flexShrink={0}
-                      bg={devStatus === 'online' ? 'green.400' : devStatus === 'offline' ? 'orange.400' : 'gray.600'}
-                      transition="background 0.3s"
-                    />
-                  </Tooltip>
-                </HStack>
-                <Box p={4}>
-                  {board.components.length === 0 ? (
-                    <Text fontSize="sm" color="gray.500">No components in this room yet.</Text>
-                  ) : (
-                    <SimpleGrid columns={{ base: 1, sm: 2, md: 3, lg: 4 }} spacing={3}>
-                      {board.components.map(c => (
-                        <Box key={c.id} borderWidth={1} borderRadius="lg" minH="140px" opacity={!devOnline && devStatus !== undefined ? 0.45 : 1} transition="opacity 0.3s">
-                          <DeviceWidget
-                            component={c}
-                            state={getState(board.device.id, c.topic_suffix)}
-                            connected={connected && devOnline}
-                            onCommand={(cmd, val) => handleCommand(board.device.id, cmd, val)}
-                          />
-                        </Box>
-                      ))}
-                    </SimpleGrid>
-                  )}
+                <Box key={room.id} borderWidth={1} borderRadius="xl" overflow="hidden">
+                  <HStack px={4} py={3} borderBottomWidth={1} bg="gray.800" spacing={2}>
+                    <Text fontWeight="semibold" fontSize="sm">{room.name}</Text>
+                    <Tooltip label={statusLabel} placement="top">
+                      <Box
+                        w={2} h={2} borderRadius="full" flexShrink={0}
+                        bg={devStatus === 'online' ? 'green.400' : devStatus === 'offline' ? 'orange.400' : 'gray.600'}
+                        transition="background 0.3s"
+                      />
+                    </Tooltip>
+                  </HStack>
+                  <Box p={3}>
+                    {board.components.length === 0 ? (
+                      <Text fontSize="sm" color="gray.500" py={2}>No components in this room yet.</Text>
+                    ) : (
+                      /* Auto-fit: 2 per row on mobile, more as the card grows */
+                      <SimpleGrid minChildWidth="150px" spacing={3}>
+                        {board.components.map(c => (
+                          <Box
+                            key={c.id}
+                            borderWidth={1} borderRadius="lg"
+                            minH="155px"
+                            opacity={!devOnline && devStatus !== undefined ? 0.45 : 1}
+                            transition="opacity 0.3s"
+                          >
+                            <DeviceWidget
+                              component={c}
+                              state={getState(board.device.id, c.topic_suffix)}
+                              connected={connected && devOnline}
+                              onCommand={(cmd, val) => handleCommand(board.device.id, cmd, val)}
+                            />
+                          </Box>
+                        ))}
+                      </SimpleGrid>
+                    )}
+                  </Box>
                 </Box>
-              </Box>
-            );
-          })}
-          </VStack>
+              );
+            })}
+          </SimpleGrid>
         )}
       </Box>
     </>
