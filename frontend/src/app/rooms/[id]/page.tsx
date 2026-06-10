@@ -49,8 +49,8 @@ function buildConfig(form: typeof defaultForm) {
 }
 
 function generateCode(user: User, device: ManagedDevice, components: TemplateComponent[], roomName: string): string {
-  const brokerIp = (process.env.NEXT_PUBLIC_MQTT_URL ?? '')
-    .replace(/^wss?:\/\//, '').replace(/:.*$/, '') || 'YOUR_BROKER_IP';
+  const brokerHost = (process.env.NEXT_PUBLIC_MQTT_URL ?? '')
+    .replace(/^wss?:\/\//, '').replace(/\/.*$/, '').replace(/:.*$/, '') || 'YOUR_BROKER_HOST';
   const base = `home/${user.id}/devices/${device.id}`;
 
   const topicLines = [
@@ -86,7 +86,9 @@ function generateCode(user: User, device: ManagedDevice, components: TemplateCom
   ).join('\n\n');
 
   return `// Room: ${roomName}
+// Requires libraries: PubSubClient, WiFiClientSecure (both built into ESP32 Arduino core)
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <PubSubClient.h>
 
 // WiFi
@@ -94,8 +96,8 @@ const char* WIFI_SSID = "YOUR_WIFI_SSID";
 const char* WIFI_PASS = "YOUR_WIFI_PASSWORD";
 
 // Nexora credentials
-const char* MQTT_BROKER = "${brokerIp}";
-const int   MQTT_PORT   = 1883;
+const char* MQTT_BROKER = "${brokerHost}";
+const int   MQTT_PORT   = 8883;          // MQTTS — TLS encrypted
 const char* MQTT_USER   = "${user.id}";
 const char* MQTT_PASS   = "${user.mqtt_secret}";
 const char* DEVICE_ID   = "${device.id}";
@@ -103,8 +105,8 @@ const char* DEVICE_ID   = "${device.id}";
 // Topics
 ${topicLines}
 
-WiFiClient   espClient;
-PubSubClient client(espClient);
+WiFiClientSecure net;
+PubSubClient     client(net);
 
 void callback(char* topic, byte* payload, unsigned int length) {
   String msg = "";
@@ -114,7 +116,6 @@ ${callbackBody}
 ${publishHelpers ? `\n// Sensor helpers\n${publishHelpers}\n` : ''}
 void reconnect() {
   while (!client.connected()) {
-    // LWT: broker publishes "offline" (retained) if connection drops
     if (client.connect(DEVICE_ID, MQTT_USER, MQTT_PASS, TOPIC_STATUS, 0, true, "offline")) {
       client.subscribe(TOPIC_PING);
 ${subscribeLines}
@@ -126,6 +127,7 @@ void setup() {
   Serial.begin(115200);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   while (WiFi.status() != WL_CONNECTED) delay(500);
+  net.setInsecure(); // encrypts the connection; add net.setCACert(...) to also verify identity
   client.setServer(MQTT_BROKER, MQTT_PORT);
   client.setCallback(callback);
 }
