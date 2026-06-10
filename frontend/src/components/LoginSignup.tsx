@@ -23,8 +23,8 @@ export default function LoginSignup() {
       <Box bg="white" p={10} borderRadius="xl" boxShadow="lg" w="full" maxW="400px">
         <VStack spacing={8}>
           <VStack spacing={2}>
-            <Heading size="lg" textAlign="center">Nexora</Heading>
-            <Text color="gray.500" textAlign="center">Sign in to control your home</Text>
+            <Heading size="lg" textAlign="center" color="gray.800">Nexora</Heading>
+            <Text color="gray.600" textAlign="center">Sign in to control your home</Text>
           </VStack>
 
           <Button
@@ -34,6 +34,7 @@ export default function LoginSignup() {
             leftIcon={<GoogleIcon />}
             onClick={handleGoogleLogin}
             borderColor="gray.300"
+            color="gray.700"
             _hover={{ bg: 'gray.50' }}
           >
             Continue with Google

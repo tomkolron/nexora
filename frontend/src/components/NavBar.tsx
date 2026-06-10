@@ -1,7 +1,8 @@
 'use client';
-import { Box, HStack, Link, Text } from '@chakra-ui/react';
+import { Box, HStack, Link, Spacer } from '@chakra-ui/react';
 import NextLink from 'next/link';
 import { usePathname } from 'next/navigation';
+import LogoutButton from '@/components/LogoutButton';
 
 const links = [
   { href: '/dashboard', label: 'Home' },
@@ -13,7 +14,9 @@ export default function NavBar() {
   return (
     <Box borderBottomWidth={1} px={8} py={3}>
       <HStack spacing={6}>
-        <Text fontWeight="bold" fontSize="lg">Nexora</Text>
+        <Link as={NextLink} href="/dashboard" fontWeight="bold" fontSize="lg" color="white" _hover={{ textDecoration: 'none' }}>
+          Nexora
+        </Link>
         {links.map(l => (
           <Link
             as={NextLink}
@@ -26,6 +29,8 @@ export default function NavBar() {
             {l.label}
           </Link>
         ))}
+        <Spacer />
+        <LogoutButton />
       </HStack>
     </Box>
   );

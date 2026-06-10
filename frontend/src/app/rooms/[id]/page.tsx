@@ -3,8 +3,9 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Badge, Box, Button, Code, FormControl, FormLabel, Heading, HStack,
   Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter,
-  ModalHeader, ModalOverlay, NumberInput, NumberInputField, Radio, RadioGroup,
-  Select, SimpleGrid, Stack, Tab, TabList, TabPanel, TabPanels, Tabs,
+  ModalHeader, ModalOverlay, NumberInput, NumberInputField,
+  Popover, PopoverBody, PopoverContent, PopoverTrigger,
+  Radio, RadioGroup, Select, Stack, Tab, TabList, TabPanel, TabPanels, Tabs,
   Text, VStack, useDisclosure,
 } from '@chakra-ui/react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
@@ -12,11 +13,11 @@ import { GridLayout, Layout } from 'react-grid-layout';
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
 import NavBar from '@/components/NavBar';
-import DeviceWidget from '@/components/DeviceWidget';
+import DeviceWidget, { parseComponentColor } from '@/components/DeviceWidget';
 import {
   ComponentType, ManagedDevice, TemplateComponent, TemplateWithComponents,
   User, createComponent, createDevice, deleteComponent,
-  getTemplate, listDevices, updateComponent, updateTemplate, useGetUser,
+  getDeviceDashboard, getTemplate, listDevices, updateComponent, updateTemplate, useGetUser,
 } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
 
@@ -28,19 +29,23 @@ const COLS = 6;
 const ROW_H = 180;
 type GaugePreset = 'percentage' | 'temperature' | 'range';
 
+const PRESET_COLORS = ['#68D391', '#63B3ED', '#FC8181', '#F6AD55', '#B794F4', '#76E4F7', '#F687B3', '#FBD38D'];
+
 const defaultForm = {
   component_type: 'toggle' as ComponentType,
   label: '',
   gaugePreset: 'percentage' as GaugePreset,
   tempScale: 'C' as 'C' | 'F',
   rangeMin: '0', rangeMax: '100', rangeUnit: '',
+  color: '#68D391',
 };
 
 function buildConfig(form: typeof defaultForm) {
-  if (form.component_type !== 'gauge') return '{}';
-  if (form.gaugePreset === 'percentage') return JSON.stringify({ preset: 'percentage' });
-  if (form.gaugePreset === 'temperature') return JSON.stringify({ preset: 'temperature', scale: form.tempScale });
-  return JSON.stringify({ preset: 'range', min: Number(form.rangeMin), max: Number(form.rangeMax), unit: form.rangeUnit });
+  const base = { color: form.color };
+  if (form.component_type !== 'gauge') return JSON.stringify(base);
+  if (form.gaugePreset === 'percentage') return JSON.stringify({ ...base, preset: 'percentage' });
+  if (form.gaugePreset === 'temperature') return JSON.stringify({ ...base, preset: 'temperature', scale: form.tempScale });
+  return JSON.stringify({ ...base, preset: 'range', min: Number(form.rangeMin), max: Number(form.rangeMax), unit: form.rangeUnit });
 }
 
 function generateCode(user: User, device: ManagedDevice, components: TemplateComponent[], roomName: string): string {
@@ -48,21 +53,29 @@ function generateCode(user: User, device: ManagedDevice, components: TemplateCom
     .replace(/^wss?:\/\//, '').replace(/:.*$/, '') || 'YOUR_BROKER_IP';
   const base = `home/${user.id}/devices/${device.id}`;
 
-  const topicLines = components.flatMap(c => {
-    const lines = [`const char* TOPIC_${slugify(c.label).toUpperCase()} = "${base}/${c.topic_suffix}";`];
-    if (c.cmd_suffix) lines.push(`const char* TOPIC_${slugify(c.label).toUpperCase()}_CMD = "${base}/${c.cmd_suffix}";`);
-    return lines;
-  }).join('\n');
+  const topicLines = [
+    `const char* TOPIC_STATUS = "${base}/status";`,
+    `const char* TOPIC_PING   = "${base}/ping";`,
+    `const char* TOPIC_PONG   = "${base}/pong";`,
+    ...components.flatMap(c => {
+      const lines = [`const char* TOPIC_${slugify(c.label).toUpperCase()} = "${base}/${c.topic_suffix}";`];
+      if (c.cmd_suffix) lines.push(`const char* TOPIC_${slugify(c.label).toUpperCase()}_CMD = "${base}/${c.cmd_suffix}";`);
+      return lines;
+    }),
+  ].join('\n');
 
   const toggles = components.filter(c => c.component_type === 'toggle');
   const readOnly = components.filter(c => c.component_type !== 'toggle');
 
-  const callbackBody = toggles.length
-    ? toggles.map(c => {
-        const v = slugify(c.label).toUpperCase();
-        return `  if (String(topic) == TOPIC_${v}_CMD) {\n    if (msg == "ON") { /* TODO: turn on */ }\n    else             { /* TODO: turn off */ }\n    client.publish(TOPIC_${v}, msg.c_str());\n  }`;
-      }).join('\n')
-    : '  // No command topics in this room';
+  const callbackBody = [
+    `  if (String(topic) == TOPIC_PING) { client.publish(TOPIC_PONG, "1", false); return; }`,
+    ...(toggles.length
+      ? toggles.map(c => {
+          const v = slugify(c.label).toUpperCase();
+          return `  if (String(topic) == TOPIC_${v}_CMD) {\n    if (msg == "ON") { /* TODO: turn on */ }\n    else             { /* TODO: turn off */ }\n    client.publish(TOPIC_${v}, msg.c_str());\n  }`;
+        })
+      : ['  // No command topics in this room']),
+  ].join('\n');
 
   const subscribeLines = toggles.map(c =>
     `    client.subscribe(TOPIC_${slugify(c.label).toUpperCase()}_CMD);`
@@ -101,7 +114,9 @@ ${callbackBody}
 ${publishHelpers ? `\n// Sensor helpers\n${publishHelpers}\n` : ''}
 void reconnect() {
   while (!client.connected()) {
-    if (client.connect(DEVICE_ID, MQTT_USER, MQTT_PASS)) {
+    // LWT: broker publishes "offline" (retained) if connection drops
+    if (client.connect(DEVICE_ID, MQTT_USER, MQTT_PASS, TOPIC_STATUS, 0, true, "offline")) {
+      client.subscribe(TOPIC_PING);
 ${subscribeLines}
     } else { delay(2000); }
   }
@@ -118,6 +133,7 @@ void setup() {
 void loop() {
   if (!client.connected()) reconnect();
   client.loop();
+
   // TODO: read sensors and call publish helpers here
 }`;
 }
@@ -127,7 +143,13 @@ export default function RoomPage() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { user } = useGetUser();
-  const { connected, messages, publish } = useMqtt(user?.id);
+  const { connected, messages, timestamps, publish } = useMqtt(user?.id);
+  const [, setTick] = useState(0);
+  // Re-render every 10 s so stale-status checks update without needing an MQTT message
+  useEffect(() => {
+    const id = setInterval(() => setTick(t => t + 1), 10_000);
+    return () => clearInterval(id);
+  }, []);
 
   const tabParam = searchParams.get('tab');
   const tabIndex = tabParam === 'code' ? 1 : 0;
@@ -148,12 +170,21 @@ export default function RoomPage() {
       setRoomName(d.template.name);
       const allDevices = await listDevices();
       const existing = allDevices.find(dev => dev.template_id === id);
-      if (existing) {
-        setDevice(existing);
-      } else {
-        const newDevice = await createDevice(d.template.name, id);
-        setDevice(newDevice);
+      const dev = existing ?? await createDevice(d.template.name, id);
+      setDevice(dev);
+      const dashboard = await getDeviceDashboard(dev.id);
+      // The backend stores commands under cmd_suffix keys (e.g. "light_cmd").
+      // Map each component's cmd key → state key so getState("light") finds the value.
+      const seeded: Record<string, string> = { ...dashboard.states };
+      for (const comp of d.components) {
+        if (comp.cmd_suffix) {
+          const cmdVal = dashboard.states[comp.cmd_suffix];
+          if (cmdVal !== undefined && seeded[comp.topic_suffix] === undefined) {
+            seeded[comp.topic_suffix] = cmdVal;
+          }
+        }
       }
+      setOptimisticStates(seeded);
     });
   }, [id]);
 
@@ -178,6 +209,39 @@ export default function RoomPage() {
     const stateSuffix = cmdSuffix.endsWith('_cmd') ? cmdSuffix.slice(0, -4) : 'state';
     setOptimisticStates(prev => ({ ...prev, [stateSuffix]: value }));
   };
+
+  // pong is a separate topic that is NEVER retained, so its timestamp is always
+  // from a live device response — no retained-message confusion possible.
+  // Timeout is 35 s (slightly over the 30 s ping interval).
+  const PONG_TIMEOUT_MS = 35_000;
+  const deviceStatus: 'online' | 'offline' | undefined = (() => {
+    if (!device || !user) return undefined;
+    const pongTopic   = `home/${user.id}/devices/${device.id}/pong`;
+    const statusTopic = `home/${user.id}/devices/${device.id}/status`;
+    // Explicit offline from LWT takes priority
+    if (messages[statusTopic] === 'offline') return 'offline';
+    // Live pong response
+    const pongTs = timestamps[pongTopic];
+    if (pongTs) return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
+    // No pong yet (page just loaded) — use DB-stored offline as early signal
+    if (optimisticStates['status'] === 'offline') return 'offline';
+    return undefined;
+  })();
+  const deviceOnline = deviceStatus === 'online';
+
+  // Ping the device on connect and every 30 s to detect live presence
+  useEffect(() => {
+    if (!device || !user || !connected) return;
+    publish(`home/${user.id}/devices/${device.id}/ping`, '1');
+  }, [device?.id, connected]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!device || !user) return;
+    const id = setInterval(() => {
+      if (connected) publish(`home/${user.id}/devices/${device.id}/ping`, '1');
+    }, 30_000);
+    return () => clearInterval(id);
+  }, [device?.id, user?.id, connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveName = async () => { await updateTemplate(id, roomName); setEditingName(false); };
 
@@ -217,6 +281,18 @@ export default function RoomPage() {
 
   const handleDeleteComponent = async (cid: string) => { await deleteComponent(cid); await reload(); };
 
+  const handleColorChange = async (c: TemplateComponent, color: string) => {
+    let currentCfg: Record<string, unknown> = {};
+    try { currentCfg = JSON.parse(c.config) ?? {}; } catch { /* ignore */ }
+    await updateComponent(c.id, {
+      component_type: c.component_type, label: c.label,
+      topic_suffix: c.topic_suffix, cmd_suffix: c.cmd_suffix ?? undefined,
+      config: JSON.stringify({ ...currentCfg, color }),
+      grid_x: c.grid_x, grid_y: c.grid_y, grid_w: c.grid_w, grid_h: c.grid_h,
+    });
+    await reload();
+  };
+
   if (!data) return <><NavBar /><Box p={8}><Text>Loading…</Text></Box></>;
 
   const layout: Layout = data.components.map(c => ({
@@ -244,8 +320,14 @@ export default function RoomPage() {
                 <Button size="sm" variant="ghost" onClick={() => setEditingName(true)}>Rename</Button>
               </>
             )}
-            <Badge colorScheme={connected ? 'green' : 'red'} px={2} borderRadius="full">
-              {connected ? 'Connected' : 'Disconnected'}
+            <Badge colorScheme={connected ? 'green' : 'red'} px={2} borderRadius="full" variant="subtle">
+              {connected ? '● Broker' : '○ Broker'}
+            </Badge>
+            <Badge
+              colorScheme={deviceStatus === 'online' ? 'green' : deviceStatus === 'offline' ? 'orange' : 'gray'}
+              px={2} borderRadius="full" variant="subtle"
+            >
+              {deviceStatus === 'online' ? '● Device online' : deviceStatus === 'offline' ? '○ Device offline' : '○ Device unknown'}
             </Badge>
           </HStack>
           <Button variant="ghost" onClick={() => router.push('/rooms')}>← Rooms</Button>
@@ -281,20 +363,69 @@ export default function RoomPage() {
                     onLayoutChange={handleLayoutChange}
                   >
                     {data.components.map(c => (
-                      <Box key={c.id} display="flex" flexDirection="column" borderWidth={1} borderRadius="lg" overflow="hidden">
+                      <Box key={c.id} display="flex" flexDirection="column" borderWidth={1} borderRadius="lg" overflow="hidden" opacity={!deviceOnline && deviceStatus !== undefined ? 0.45 : 1} transition="opacity 0.3s">
                         <HStack className="drag-handle" cursor="grab" px={3} py={1} bg="gray.800" justify="space-between" flexShrink={0}>
                           <HStack spacing={2}>
                             <Text fontSize="xs" color="gray.500" userSelect="none">⠿</Text>
                             <Text fontSize="sm" userSelect="none">{c.label}</Text>
                             <Badge fontSize="xs">{c.component_type}</Badge>
                           </HStack>
-                          <Button size="xs" colorScheme="red" variant="ghost" onClick={() => handleDeleteComponent(c.id)}>✕</Button>
+                          <HStack spacing={1}>
+                            <Popover placement="bottom-end">
+                              <PopoverTrigger>
+                                <Box
+                                  as="button"
+                                  w="14px" h="14px"
+                                  borderRadius="full"
+                                  bg={parseComponentColor(c.config)}
+                                  border="1.5px solid"
+                                  borderColor="whiteAlpha.400"
+                                  cursor="pointer"
+                                  className="nodrag"
+                                  flexShrink={0}
+                                />
+                              </PopoverTrigger>
+                              <PopoverContent w="auto" minW={0} p={0} className="nodrag">
+                                <PopoverBody p={2}>
+                                  <HStack spacing={1}>
+                                    {PRESET_COLORS.map(clr => (
+                                      <Box
+                                        key={clr}
+                                        as="button"
+                                        w="20px" h="20px"
+                                        borderRadius="full"
+                                        bg={clr}
+                                        border="2px solid"
+                                        borderColor={parseComponentColor(c.config) === clr ? 'white' : 'transparent'}
+                                        cursor="pointer"
+                                        onClick={() => handleColorChange(c, clr)}
+                                        flexShrink={0}
+                                      />
+                                    ))}
+                                    <Box
+                                      as="input"
+                                      type="color"
+                                      value={parseComponentColor(c.config)}
+                                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleColorChange(c, e.target.value)}
+                                      w="20px" h="20px"
+                                      borderRadius="full"
+                                      cursor="pointer"
+                                      border="none"
+                                      p={0}
+                                      title="Custom color"
+                                    />
+                                  </HStack>
+                                </PopoverBody>
+                              </PopoverContent>
+                            </Popover>
+                            <Button size="xs" colorScheme="red" variant="ghost" className="nodrag" onClick={() => handleDeleteComponent(c.id)}>✕</Button>
+                          </HStack>
                         </HStack>
                         <Box flex={1} minH={0}>
                           <DeviceWidget
                             component={c}
                             state={getState(c.topic_suffix)}
-                            connected={connected}
+                            connected={connected && deviceOnline}
                             onCommand={handleCommand}
                           />
                         </Box>
@@ -396,6 +527,35 @@ export default function RoomPage() {
                   )}
                 </>
               )}
+              <FormControl>
+                <FormLabel>Color</FormLabel>
+                <HStack spacing={2} flexWrap="wrap">
+                  {PRESET_COLORS.map(c => (
+                    <Box
+                      key={c}
+                      w={6} h={6}
+                      bg={c}
+                      borderRadius="full"
+                      cursor="pointer"
+                      border="2px solid"
+                      borderColor={form.color === c ? 'white' : 'transparent'}
+                      onClick={() => setForm(f => ({ ...f, color: c }))}
+                    />
+                  ))}
+                  <Box
+                    as="input"
+                    type="color"
+                    value={form.color}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => setForm(f => ({ ...f, color: e.target.value }))}
+                    w={6} h={6}
+                    borderRadius="full"
+                    cursor="pointer"
+                    border="none"
+                    p={0}
+                    title="Custom color"
+                  />
+                </HStack>
+              </FormControl>
             </VStack>
           </ModalBody>
           <ModalFooter>

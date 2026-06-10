@@ -2,20 +2,20 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import mqtt, { MqttClient } from 'mqtt';
 
 export type Messages = Record<string, string>;
+export type Timestamps = Record<string, number>;
 
 export function useMqtt(userId: string | undefined) {
   const clientRef = useRef<MqttClient | null>(null);
   const [connected, setConnected] = useState(false);
   const [messages, setMessages] = useState<Messages>({});
+  const [timestamps, setTimestamps] = useState<Timestamps>({});
 
   useEffect(() => {
     if (!userId) return;
 
-    const brokerUrl  = process.env.NEXT_PUBLIC_MQTT_URL!;
-    const mqttUser   = process.env.NEXT_PUBLIC_MQTT_USER!;
-    const mqttPass   = process.env.NEXT_PUBLIC_MQTT_PASSWORD!;
-
-    console.log('[MQTT] connecting to', brokerUrl, 'as', mqttUser);
+    const brokerUrl = process.env.NEXT_PUBLIC_MQTT_URL!;
+    const mqttUser  = process.env.NEXT_PUBLIC_MQTT_USER!;
+    const mqttPass  = process.env.NEXT_PUBLIC_MQTT_PASSWORD!;
 
     const client = mqtt.connect(brokerUrl, {
       username: mqttUser,
@@ -25,29 +25,23 @@ export function useMqtt(userId: string | undefined) {
     });
 
     client.on('connect', () => {
-      console.log('[MQTT] connected');
       setConnected(true);
-      const topic = `home/${userId}/#`;
-      client.subscribe(topic, (err) => {
+      client.subscribe(`home/${userId}/#`, (err) => {
         if (err) console.error('[MQTT] subscribe error:', err);
-        else console.log('[MQTT] subscribed to', topic);
       });
     });
 
     client.on('message', (topic, payload) => {
-      const value = payload.toString();
-      console.log('[MQTT] message:', topic, value);
-      setMessages(prev => ({ ...prev, [topic]: value }));
+      setMessages(prev => ({ ...prev, [topic]: payload.toString() }));
+      setTimestamps(prev => ({ ...prev, [topic]: Date.now() }));
     });
 
     client.on('error', (err) => console.error('[MQTT] error:', err));
-    client.on('close', () => { console.log('[MQTT] closed'); setConnected(false); });
-    client.on('disconnect', () => { console.log('[MQTT] disconnected'); setConnected(false); });
+    client.on('close', () => setConnected(false));
+    client.on('disconnect', () => setConnected(false));
 
     clientRef.current = client;
-
     return () => {
-      console.log('[MQTT] cleanup');
       client.end();
       clientRef.current = null;
       setConnected(false);
@@ -55,15 +49,10 @@ export function useMqtt(userId: string | undefined) {
   }, [userId]);
 
   const publish = useCallback((topic: string, message: string) => {
-    if (!clientRef.current) {
-      console.warn('[MQTT] publish called but client is null');
-      return;
-    }
-    console.log('[MQTT] publishing:', topic, message);
-    clientRef.current.publish(topic, message, (err) => {
+    clientRef.current?.publish(topic, message, (err) => {
       if (err) console.error('[MQTT] publish error:', err);
     });
   }, []);
 
-  return { connected, messages, publish };
+  return { connected, messages, timestamps, publish };
 }

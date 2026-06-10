@@ -1,36 +1,25 @@
 'use client';
-import { Badge, Box, Button, HStack, Text } from '@chakra-ui/react';
+import { Box, HStack, Text } from '@chakra-ui/react';
 import { TemplateComponent } from '@/lib/api';
 
-type GaugeConfig =
-  | { preset: 'percentage' }
-  | { preset: 'temperature'; scale: 'C' | 'F' }
-  | { preset: 'range'; min: number; max: number; unit?: string };
-
-function parseGaugeConfig(raw: string): GaugeConfig {
-  try {
-    const cfg = JSON.parse(raw);
-    if (cfg.preset === 'temperature') return cfg as GaugeConfig;
-    if (cfg.preset === 'range') return cfg as GaugeConfig;
-    return { preset: 'percentage' };
-  } catch {
-    return { preset: 'percentage' };
-  }
+export function parseComponentColor(config: string): string {
+  try { return JSON.parse(config)?.color || '#63B3ED'; } catch { return '#63B3ED'; }
 }
 
-function gaugeDisplay(cfg: GaugeConfig, value: string | undefined): { label: string; pct: number | null; lo: string; hi: string } {
-  const num = value !== undefined ? parseFloat(value) : NaN;
-  if (cfg.preset === 'percentage') {
-    return { label: value !== undefined ? `${value}%` : '—', pct: isNaN(num) ? null : Math.min(100, Math.max(0, num)), lo: '0', hi: '100' };
-  }
-  if (cfg.preset === 'temperature') {
-    const unit = cfg.scale === 'F' ? '°F' : '°C';
-    const [lo, hi] = cfg.scale === 'F' ? [32, 212] : [-40, 100];
-    return { label: value !== undefined ? `${value}${unit}` : '—', pct: isNaN(num) ? null : Math.min(100, Math.max(0, ((num - lo) / (hi - lo)) * 100)), lo: `${lo}${unit}`, hi: `${hi}${unit}` };
-  }
-  // range
-  const { min, max, unit = '' } = cfg;
-  return { label: value !== undefined ? `${value}${unit ? ` ${unit}` : ''}` : '—', pct: isNaN(num) ? null : Math.min(100, Math.max(0, ((num - min) / (max - min)) * 100)), lo: `${min}`, hi: `${max}` };
+function parseConfig(raw: string): Record<string, unknown> {
+  try { return JSON.parse(raw) ?? {}; } catch { return {}; }
+}
+
+function polarToCartesian(cx: number, cy: number, r: number, deg: number) {
+  const rad = ((deg - 90) * Math.PI) / 180;
+  return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
+}
+
+function arcPath(cx: number, cy: number, r: number, startDeg: number, endDeg: number) {
+  const s = polarToCartesian(cx, cy, r, startDeg);
+  const e = polarToCartesian(cx, cy, r, endDeg);
+  const large = (endDeg - startDeg) > 180 ? 1 : 0;
+  return `M ${s.x.toFixed(2)} ${s.y.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${e.x.toFixed(2)} ${e.y.toFixed(2)}`;
 }
 
 type Props = {
@@ -41,67 +30,107 @@ type Props = {
 };
 
 export default function DeviceWidget({ component, state, connected, onCommand }: Props) {
-  return (
-    <Box h="full" p={4} display="flex" flexDirection="column">
-      <Text fontSize="sm" fontWeight="medium" mb={3}>{component.label}</Text>
+  const cfg = parseConfig(component.config);
+  const color = (cfg.color as string) || '#63B3ED';
 
-      {component.component_type === 'toggle' && (
-        <Box flex={1} display="flex" flexDirection="column" justifyContent="space-between">
-          <Badge
-            alignSelf="start"
-            colorScheme={state === 'ON' ? 'yellow' : 'gray'}
-            px={3}
-            py={1}
-            fontSize="sm"
-            borderRadius="full"
-          >
+  if (component.component_type === 'toggle') {
+    const isOn = state === 'ON';
+    return (
+      <Box h="full" p={4} display="flex" flexDirection="column">
+        <Box flex={1} display="flex" flexDirection="column" justifyContent="center" alignItems="center" gap={4}>
+          <Text fontSize="sm" fontWeight="semibold" color={isOn ? color : 'gray.500'}>
             {state ?? '—'}
-          </Badge>
-          <HStack mt={3}>
-            <Button
-              size="sm"
-              colorScheme="green"
-              flex={1}
-              isDisabled={!connected || state === 'ON'}
-              onClick={() => onCommand(component.cmd_suffix ?? 'cmd', 'ON')}
-            >
-              ON
-            </Button>
-            <Button
-              size="sm"
-              colorScheme="red"
-              flex={1}
-              isDisabled={!connected || state === 'OFF'}
-              onClick={() => onCommand(component.cmd_suffix ?? 'cmd', 'OFF')}
-            >
-              OFF
-            </Button>
+          </Text>
+          <Box
+            as="button"
+            onClick={() => connected && onCommand(component.cmd_suffix ?? 'cmd', isOn ? 'OFF' : 'ON')}
+            w="90px" h="46px"
+            borderRadius="full"
+            bg={isOn ? color : 'gray.600'}
+            position="relative"
+            transition="background 0.2s"
+            opacity={connected ? 1 : 0.45}
+            cursor={connected ? 'pointer' : 'not-allowed'}
+            border="none"
+            p={0}
+            flexShrink={0}
+          >
+            <Box
+              position="absolute"
+              top="5px"
+              left={isOn ? '49px' : '5px'}
+              w="36px" h="36px"
+              borderRadius="full"
+              bg="white"
+              transition="left 0.2s"
+              boxShadow="0 2px 4px rgba(0,0,0,0.4)"
+            />
+          </Box>
+        </Box>
+      </Box>
+    );
+  }
+
+  if (component.component_type === 'gauge') {
+    const preset = (cfg.preset as string) ?? 'percentage';
+    const num = state !== undefined ? parseFloat(state) : NaN;
+    let label = '—', pct: number | null = null, lo = '0', hi = '100';
+
+    if (preset === 'temperature') {
+      const scale = (cfg.scale as string) === 'F' ? 'F' : 'C';
+      const unit = scale === 'F' ? '°F' : '°C';
+      const [tlo, thi] = scale === 'F' ? [32, 212] : [-40, 100];
+      label = state !== undefined ? `${state}${unit}` : '—';
+      pct = isNaN(num) ? null : Math.min(100, Math.max(0, ((num - tlo) / (thi - tlo)) * 100));
+      lo = `${tlo}${unit}`; hi = `${thi}${unit}`;
+    } else if (preset === 'range') {
+      const min = (cfg.min as number) ?? 0;
+      const max = (cfg.max as number) ?? 100;
+      const unit = (cfg.unit as string) ?? '';
+      label = state !== undefined ? `${state}${unit ? ` ${unit}` : ''}` : '—';
+      pct = isNaN(num) ? null : Math.min(100, Math.max(0, ((num - min) / (max - min)) * 100));
+      lo = `${min}`; hi = `${max}`;
+    } else {
+      label = state !== undefined ? `${state}%` : '—';
+      pct = isNaN(num) ? null : Math.min(100, Math.max(0, num));
+    }
+
+    const CX = 70, CY = 65, R = 50, SW = 8;
+    const START = 225, SWEEP = 270;
+    const fillEnd = pct !== null ? START + SWEEP * (pct / 100) : START;
+
+    return (
+      <Box h="full" p={4} display="flex" flexDirection="column">
+        <Box flex={1} display="flex" flexDirection="column" alignItems="center" justifyContent="center">
+          <svg viewBox="0 0 140 115" width="100%" style={{ maxWidth: 160 }}>
+            <path
+              d={arcPath(CX, CY, R, START, START + SWEEP)}
+              fill="none" stroke="#4A5568" strokeWidth={SW} strokeLinecap="round"
+            />
+            {pct !== null && pct > 0 && (
+              <path
+                d={arcPath(CX, CY, R, START, fillEnd)}
+                fill="none" stroke={color} strokeWidth={SW} strokeLinecap="round"
+              />
+            )}
+            <text x={CX} y={CY + 7} textAnchor="middle" fill="white" fontSize="15" fontWeight="bold">
+              {label}
+            </text>
+          </svg>
+          <HStack justify="space-between" w="100%" maxW="160px" mt={-2} px={3}>
+            <Text fontSize="xs" color="gray.500">{lo}</Text>
+            <Text fontSize="xs" color="gray.500">{hi}</Text>
           </HStack>
         </Box>
-      )}
+      </Box>
+    );
+  }
 
-      {component.component_type === 'gauge' && (() => {
-        const cfg = parseGaugeConfig(component.config);
-        const { label, pct, lo, hi } = gaugeDisplay(cfg, state);
-        return (
-          <Box flex={1}>
-            <Text fontSize="2xl" fontWeight="bold" mb={2}>{label}</Text>
-            <Box h={2} bg="gray.600" borderRadius="full" overflow="hidden">
-              <Box h="full" bg="blue.400" borderRadius="full" w={`${pct ?? 0}%`} transition="width 0.3s" />
-            </Box>
-            <HStack justify="space-between" mt={1}>
-              <Text fontSize="xs" color="gray.500">{lo}</Text>
-              <Text fontSize="xs" color="gray.500">{hi}</Text>
-            </HStack>
-          </Box>
-        );
-      })()}
-
-      {component.component_type === 'sensor' && (
-        <Box flex={1} display="flex" alignItems="center">
-          <Text fontSize="xl" fontWeight="semibold">{state ?? '—'}</Text>
-        </Box>
-      )}
+  return (
+    <Box h="full" p={4} display="flex" flexDirection="column">
+      <Box flex={1} display="flex" alignItems="center">
+        <Text fontSize="xl" fontWeight="semibold" color={color}>{state ?? '—'}</Text>
+      </Box>
     </Box>
   );
 }

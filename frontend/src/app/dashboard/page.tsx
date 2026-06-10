@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Badge, Box, Heading, HStack, SimpleGrid, Text, VStack,
+  Badge, Box, Heading, HStack, SimpleGrid, Text, Tooltip, VStack,
 } from '@chakra-ui/react';
 import NavBar from '@/components/NavBar';
 import DeviceWidget from '@/components/DeviceWidget';
@@ -12,12 +12,19 @@ import { useMqtt } from '@/hooks/useMqtt';
 
 export default function DashboardPage() {
   const { user, isLoading } = useGetUser();
-  const { connected, messages, publish } = useMqtt(user?.id);
+  const { connected, messages, timestamps, publish } = useMqtt(user?.id);
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setTick(t => t + 1), 10_000);
+    return () => clearInterval(id);
+  }, []);
 
   const [rooms, setRooms] = useState<Template[]>([]);
   const [dashboards, setDashboards] = useState<Record<string, DeviceDashboard>>({});
   const [optimisticStates, setOptimisticStates] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+
+  const PONG_TIMEOUT_MS = 35_000;
 
   useEffect(() => {
     if (!user) return;
@@ -46,6 +53,31 @@ export default function DashboardPage() {
     messages[`home/${user?.id}/devices/${deviceId}/${topicSuffix}`]
     ?? optimisticStates[`${deviceId}/${topicSuffix}`]
     ?? dashboards[Object.keys(dashboards).find(k => dashboards[k].device.id === deviceId) ?? '']?.states[topicSuffix];
+
+  const getDeviceStatus = (deviceId: string): 'online' | 'offline' | undefined => {
+    const pongTopic   = `home/${user?.id}/devices/${deviceId}/pong`;
+    const statusTopic = `home/${user?.id}/devices/${deviceId}/status`;
+    if (messages[statusTopic] === 'offline') return 'offline';
+    const pongTs = timestamps[pongTopic];
+    if (pongTs) return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
+    if (getState(deviceId, 'status') === 'offline') return 'offline';
+    return undefined;
+  };
+
+  // Ping all devices on connect and every 30 s
+  const deviceIds = useMemo(() => Object.values(dashboards).map(b => b.device.id), [dashboards]);
+  useEffect(() => {
+    if (!user || !connected || deviceIds.length === 0) return;
+    deviceIds.forEach(id => publish(`home/${user.id}/devices/${id}/ping`, '1'));
+  }, [connected, deviceIds.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!user || deviceIds.length === 0) return;
+    const interval = setInterval(() => {
+      if (connected) deviceIds.forEach(id => publish(`home/${user.id}/devices/${id}/ping`, '1'));
+    }, 30_000);
+    return () => clearInterval(interval);
+  }, [deviceIds.join(','), connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleCommand = (deviceId: string, cmdSuffix: string, value: string) => {
     if (!user) return;
@@ -84,10 +116,21 @@ export default function DashboardPage() {
           </Box>
         ) : (
           <VStack align="stretch" spacing={6}>
-            {roomBoards.map(({ room, board }) => (
+            {roomBoards.map(({ room, board }) => {
+              const devStatus = getDeviceStatus(board.device.id);
+              const devOnline = devStatus === 'online';
+              const statusLabel = devStatus === 'online' ? 'Device online' : devStatus === 'offline' ? 'Device offline' : 'Device unknown';
+              return (
               <Box key={room.id} borderWidth={1} borderRadius="xl" overflow="hidden">
-                <HStack px={5} py={3} borderBottomWidth={1} bg="gray.800">
+                <HStack px={5} py={3} borderBottomWidth={1} bg="gray.800" spacing={2}>
                   <Text fontWeight="semibold">{room.name}</Text>
+                  <Tooltip label={statusLabel} placement="top">
+                    <Box
+                      w={2} h={2} borderRadius="full" flexShrink={0}
+                      bg={devStatus === 'online' ? 'green.400' : devStatus === 'offline' ? 'orange.400' : 'gray.600'}
+                      transition="background 0.3s"
+                    />
+                  </Tooltip>
                 </HStack>
                 <Box p={4}>
                   {board.components.length === 0 ? (
@@ -95,11 +138,11 @@ export default function DashboardPage() {
                   ) : (
                     <SimpleGrid columns={{ base: 1, sm: 2, md: 3, lg: 4 }} spacing={3}>
                       {board.components.map(c => (
-                        <Box key={c.id} borderWidth={1} borderRadius="lg" minH="140px">
+                        <Box key={c.id} borderWidth={1} borderRadius="lg" minH="140px" opacity={!devOnline && devStatus !== undefined ? 0.45 : 1} transition="opacity 0.3s">
                           <DeviceWidget
                             component={c}
                             state={getState(board.device.id, c.topic_suffix)}
-                            connected={connected}
+                            connected={connected && devOnline}
                             onCommand={(cmd, val) => handleCommand(board.device.id, cmd, val)}
                           />
                         </Box>
@@ -108,7 +151,8 @@ export default function DashboardPage() {
                   )}
                 </Box>
               </Box>
-            ))}
+            );
+          })}
           </VStack>
         )}
       </Box>

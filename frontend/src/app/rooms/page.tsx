@@ -3,24 +3,40 @@ import { useEffect, useState } from 'react';
 import {
   Box, Button, FormControl, FormLabel, Heading, HStack, Input,
   Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter,
-  ModalHeader, ModalOverlay, Text, VStack, useDisclosure,
+  ModalHeader, ModalOverlay, Text, Tooltip, VStack, useDisclosure,
 } from '@chakra-ui/react';
 import { useRouter } from 'next/navigation';
 import NextLink from 'next/link';
 import NavBar from '@/components/NavBar';
 import {
   createDevice, createTemplate, deleteDevice, deleteTemplate,
-  listDevices, listTemplates, Template,
+  getDeviceDashboard, listDevices, listTemplates, Template,
 } from '@/lib/api';
 
 export default function RoomsPage() {
   const [rooms, setRooms] = useState<Template[]>([]);
+  const [statuses, setStatuses] = useState<Record<string, 'online' | 'offline' | undefined>>({});
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState('');
   const router = useRouter();
   const { isOpen, onOpen, onClose } = useDisclosure();
 
-  useEffect(() => { listTemplates().then(setRooms).finally(() => setLoading(false)); }, []);
+  useEffect(() => {
+    Promise.all([listTemplates(), listDevices()])
+      .then(async ([tmpls, devices]) => {
+        setRooms(tmpls);
+        const entries = await Promise.allSettled(devices.map(d => getDeviceDashboard(d.id)));
+        const map: Record<string, 'online' | 'offline' | undefined> = {};
+        entries.forEach((r, i) => {
+          if (r.status === 'fulfilled') {
+            const s = r.value.states['status'];
+            map[devices[i].template_id] = s === 'online' ? 'online' : s === 'offline' ? 'offline' : undefined;
+          }
+        });
+        setStatuses(map);
+      })
+      .finally(() => setLoading(false));
+  }, []);
 
   const handleCreate = async () => {
     if (!name.trim()) return;
@@ -59,7 +75,18 @@ export default function RoomsPage() {
             {rooms.map(r => (
               <HStack key={r.id} p={4} borderWidth={1} borderRadius="lg" justify="space-between">
                 <Box>
-                  <Text fontWeight="semibold">{r.name}</Text>
+                  <HStack spacing={2} align="center">
+                    <Text fontWeight="semibold">{r.name}</Text>
+                    <Tooltip
+                      label={statuses[r.id] === 'online' ? 'Device online' : statuses[r.id] === 'offline' ? 'Device offline' : 'Device unknown'}
+                      placement="top"
+                    >
+                      <Box
+                        w={2} h={2} borderRadius="full" flexShrink={0}
+                        bg={statuses[r.id] === 'online' ? 'green.400' : statuses[r.id] === 'offline' ? 'orange.400' : 'gray.600'}
+                      />
+                    </Tooltip>
+                  </HStack>
                   <Text fontSize="xs" color="gray.500" fontFamily="mono">{r.id}</Text>
                 </Box>
                 <HStack>
