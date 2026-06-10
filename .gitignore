@@ -25,6 +25,9 @@ frontend/out/
 # macOS
 .DS_Store
 
+# TLS certificates
+certs/
+
 # IDE
 .vscode/
 .idea/
