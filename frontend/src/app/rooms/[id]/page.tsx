@@ -49,8 +49,9 @@ function buildConfig(form: typeof defaultForm) {
 }
 
 function generateCode(user: User, device: ManagedDevice, components: TemplateComponent[], roomName: string): string {
-  const brokerHost = (process.env.NEXT_PUBLIC_MQTT_URL ?? '')
-    .replace(/^wss?:\/\//, '').replace(/\/.*$/, '').replace(/:.*$/, '') || 'YOUR_BROKER_HOST';
+  const mqttUrl   = process.env.NEXT_PUBLIC_MQTT_URL ?? '';
+  const brokerHost = mqttUrl.replace(/^wss?:\/\//, '').split('/')[0].split(':')[0] || 'YOUR_BROKER_HOST';
+  const wsPath     = '/' + (mqttUrl.replace(/^wss?:\/\//, '').split('/').slice(1).join('/') || 'mqtt');
   const base = `home/${user.id}/devices/${device.id}`;
 
   const topicLines = [
@@ -86,10 +87,12 @@ function generateCode(user: User, device: ManagedDevice, components: TemplateCom
   ).join('\n\n');
 
   return `// Room: ${roomName}
-// Requires libraries: PubSubClient, WiFiClientSecure (both built into ESP32 Arduino core)
+// Required libraries (install via Arduino Library Manager):
+//   - "MQTT" by Joel Gaehwiler
+//   - "WebSockets" by Markus Sattler
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
-#include <PubSubClient.h>
+#include <WebSocketsClient.h>
+#include <MQTTClient.h>
 
 // WiFi
 const char* WIFI_SSID = "YOUR_WIFI_SSID";
@@ -97,7 +100,8 @@ const char* WIFI_PASS = "YOUR_WIFI_PASSWORD";
 
 // Nexora credentials
 const char* MQTT_BROKER = "${brokerHost}";
-const int   MQTT_PORT   = 8883;          // MQTTS — TLS encrypted
+const char* MQTT_PATH   = "${wsPath}";
+const int   MQTT_PORT   = 443;
 const char* MQTT_USER   = "${user.id}";
 const char* MQTT_PASS   = "${user.mqtt_secret}";
 const char* DEVICE_ID   = "${device.id}";
@@ -105,38 +109,37 @@ const char* DEVICE_ID   = "${device.id}";
 // Topics
 ${topicLines}
 
-WiFiClientSecure net;
-PubSubClient     client(net);
+WebSocketsClient ws;
+MQTTClient       client(1024);
 
-void callback(char* topic, byte* payload, unsigned int length) {
-  String msg = "";
-  for (unsigned int i = 0; i < length; i++) msg += (char)payload[i];
+void messageReceived(String& topic, String& payload) {
 ${callbackBody}
 }
 ${publishHelpers ? `\n// Sensor helpers\n${publishHelpers}\n` : ''}
-void reconnect() {
-  while (!client.connected()) {
-    if (client.connect(DEVICE_ID, MQTT_USER, MQTT_PASS, TOPIC_STATUS, 0, true, "offline")) {
-      client.subscribe(TOPIC_PING);
+void connect() {
+  client.setWill(TOPIC_STATUS, "offline", true, 0);
+  while (!client.connect(DEVICE_ID, MQTT_USER, MQTT_PASS)) { delay(1000); }
+  client.subscribe(TOPIC_PING);
 ${subscribeLines}
-    } else { delay(2000); }
-  }
 }
 
 void setup() {
   Serial.begin(115200);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   while (WiFi.status() != WL_CONNECTED) delay(500);
-  net.setInsecure(); // encrypts the connection; add net.setCACert(...) to also verify identity
-  client.setServer(MQTT_BROKER, MQTT_PORT);
-  client.setCallback(callback);
+  ws.beginSSL(MQTT_BROKER, MQTT_PORT, MQTT_PATH, nullptr, "mqtt");
+  ws.setReconnectInterval(5000);
+  client.begin(ws);
+  client.onMessage(messageReceived);
+  connect();
 }
 
 void loop() {
-  if (!client.connected()) reconnect();
+  ws.loop();
   client.loop();
+  if (!client.connected()) connect();
 
-  // TODO: read sensors and call publish helpers here
+  // TODO: read sensors and publish here
 }`;
 }
 
