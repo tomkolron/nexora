@@ -214,18 +214,15 @@ export default function RoomPage() {
   // from a live device response — no retained-message confusion possible.
   // Timeout is 35 s (slightly over the 30 s ping interval).
   const PONG_TIMEOUT_MS = 35_000;
-  const deviceStatus: 'online' | 'offline' | undefined = (() => {
-    if (!device || !user) return undefined;
+  const deviceStatus: 'online' | 'offline' = (() => {
+    if (!device || !user) return 'offline';
     const pongTopic   = `home/${user.id}/devices/${device.id}/pong`;
     const statusTopic = `home/${user.id}/devices/${device.id}/status`;
-    // Explicit offline from LWT takes priority
     if (messages[statusTopic] === 'offline') return 'offline';
-    // Live pong response
     const pongTs = timestamps[pongTopic];
     if (pongTs) return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
-    // No pong yet (page just loaded) — use DB-stored offline as early signal
     if (optimisticStates['status'] === 'offline') return 'offline';
-    return undefined;
+    return 'offline';
   })();
   const deviceOnline = deviceStatus === 'online';
 
@@ -320,14 +317,11 @@ export default function RoomPage() {
                 <Button size="sm" variant="ghost" onClick={() => setEditingName(true)}>Rename</Button>
               </>
             )}
-            <Badge colorScheme={connected ? 'green' : 'red'} px={2} borderRadius="full" variant="subtle">
-              {connected ? '● Broker' : '○ Broker'}
-            </Badge>
             <Badge
-              colorScheme={deviceStatus === 'online' ? 'green' : deviceStatus === 'offline' ? 'orange' : 'gray'}
+              colorScheme={deviceStatus === 'online' ? 'green' : 'orange'}
               px={2} borderRadius="full" variant="subtle"
             >
-              {deviceStatus === 'online' ? '● Device online' : deviceStatus === 'offline' ? '○ Device offline' : '○ Device unknown'}
+              {deviceStatus === 'online' ? '● Device online' : '○ Device offline'}
             </Badge>
           </HStack>
           <Button variant="ghost" onClick={() => router.push('/rooms')}>← Rooms</Button>
@@ -363,7 +357,7 @@ export default function RoomPage() {
                     onLayoutChange={handleLayoutChange}
                   >
                     {data.components.map(c => (
-                      <Box key={c.id} display="flex" flexDirection="column" borderWidth={1} borderRadius="lg" overflow="hidden" opacity={!deviceOnline && deviceStatus !== undefined ? 0.45 : 1} transition="opacity 0.3s">
+                      <Box key={c.id} display="flex" flexDirection="column" borderWidth={1} borderRadius="lg" overflow="hidden" opacity={deviceOnline ? 1 : 0.45} transition="opacity 0.3s">
                         <HStack className="drag-handle" cursor="grab" px={3} py={1} bg="gray.800" justify="space-between" flexShrink={0}>
                           <HStack spacing={2}>
                             <Text fontSize="xs" color="gray.500" userSelect="none">⠿</Text>

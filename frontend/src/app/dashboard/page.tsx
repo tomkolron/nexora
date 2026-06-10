@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Badge, Box, Heading, HStack, SimpleGrid, Text, Tooltip, VStack,
+  Box, Heading, HStack, SimpleGrid, Text, Tooltip, VStack,
 } from '@chakra-ui/react';
 import NavBar from '@/components/NavBar';
 import DeviceWidget from '@/components/DeviceWidget';
@@ -53,14 +53,14 @@ export default function DashboardPage() {
     ?? optimisticStates[`${deviceId}/${topicSuffix}`]
     ?? dashboards[Object.keys(dashboards).find(k => dashboards[k].device.id === deviceId) ?? '']?.states[topicSuffix];
 
-  const getDeviceStatus = (deviceId: string): 'online' | 'offline' | undefined => {
+  const getDeviceStatus = (deviceId: string): 'online' | 'offline' => {
     const pongTopic   = `home/${user?.id}/devices/${deviceId}/pong`;
     const statusTopic = `home/${user?.id}/devices/${deviceId}/status`;
     if (messages[statusTopic] === 'offline') return 'offline';
     const pongTs = timestamps[pongTopic];
     if (pongTs) return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
     if (getState(deviceId, 'status') === 'offline') return 'offline';
-    return undefined;
+    return 'offline';
   };
 
   const deviceIds = useMemo(() => Object.values(dashboards).map(b => b.device.id), [dashboards]);
@@ -98,12 +98,7 @@ export default function DashboardPage() {
     <>
       <NavBar />
       <Box px={{ base: 4, md: 6, lg: 8 }} py={{ base: 4, md: 6 }} maxW="1600px" mx="auto">
-        <HStack mb={5}>
-          <Heading size="lg">Dashboard</Heading>
-          <Badge colorScheme={connected ? 'green' : 'red'} px={2} borderRadius="full" variant="subtle">
-            {connected ? '● Broker' : '○ Broker'}
-          </Badge>
-        </HStack>
+        <Heading size="lg" mb={5}>Dashboard</Heading>
 
         {roomBoards.length === 0 ? (
           <Box p={16} borderWidth={1} borderRadius="xl" borderStyle="dashed" textAlign="center">
@@ -116,15 +111,18 @@ export default function DashboardPage() {
             {roomBoards.map(({ room, board }) => {
               const devStatus = getDeviceStatus(board.device.id);
               const devOnline = devStatus === 'online';
-              const statusLabel = devStatus === 'online' ? 'Device online' : devStatus === 'offline' ? 'Device offline' : 'Device unknown';
+              // Respect the order set by drag-and-drop in the room editor
+              const sortedComponents = [...board.components].sort((a, b) =>
+                a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x
+              );
               return (
                 <Box key={room.id} borderWidth={1} borderRadius="xl" overflow="hidden">
                   <HStack px={4} py={3} borderBottomWidth={1} bg="gray.800" spacing={2}>
                     <Text fontWeight="semibold" fontSize="sm">{room.name}</Text>
-                    <Tooltip label={statusLabel} placement="top">
+                    <Tooltip label={devOnline ? 'Device online' : 'Device offline'} placement="top">
                       <Box
                         w={2} h={2} borderRadius="full" flexShrink={0}
-                        bg={devStatus === 'online' ? 'green.400' : devStatus === 'offline' ? 'orange.400' : 'gray.600'}
+                        bg={devOnline ? 'green.400' : 'orange.400'}
                         transition="background 0.3s"
                       />
                     </Tooltip>
@@ -133,14 +131,13 @@ export default function DashboardPage() {
                     {board.components.length === 0 ? (
                       <Text fontSize="sm" color="gray.500" py={2}>No components in this room yet.</Text>
                     ) : (
-                      /* Auto-fit: 2 per row on mobile, more as the card grows */
                       <SimpleGrid minChildWidth="150px" spacing={3}>
-                        {board.components.map(c => (
+                        {sortedComponents.map(c => (
                           <Box
                             key={c.id}
                             borderWidth={1} borderRadius="lg"
                             minH="155px"
-                            opacity={!devOnline && devStatus !== undefined ? 0.45 : 1}
+                            opacity={devOnline ? 1 : 0.45}
                             transition="opacity 0.3s"
                           >
                             <DeviceWidget

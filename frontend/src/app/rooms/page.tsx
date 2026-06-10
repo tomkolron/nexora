@@ -15,7 +15,7 @@ import {
 
 export default function RoomsPage() {
   const [rooms, setRooms] = useState<Template[]>([]);
-  const [statuses, setStatuses] = useState<Record<string, 'online' | 'offline' | undefined>>({});
+  const [statuses, setStatuses] = useState<Record<string, 'online' | 'offline'>>({});
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState('');
   const router = useRouter();
@@ -26,11 +26,11 @@ export default function RoomsPage() {
       .then(async ([tmpls, devices]) => {
         setRooms(tmpls);
         const entries = await Promise.allSettled(devices.map(d => getDeviceDashboard(d.id)));
-        const map: Record<string, 'online' | 'offline' | undefined> = {};
+        const map: Record<string, 'online' | 'offline'> = {};
         entries.forEach((r, i) => {
           if (r.status === 'fulfilled') {
             const s = r.value.states['status'];
-            map[devices[i].template_id] = s === 'online' ? 'online' : s === 'offline' ? 'offline' : undefined;
+            map[devices[i].template_id] = s === 'online' ? 'online' : 'offline';
           }
         });
         setStatuses(map);
@@ -85,12 +85,12 @@ export default function RoomsPage() {
                         <HStack spacing={2} mb={1} align="center">
                           <Text fontWeight="semibold" fontSize="md" noOfLines={1}>{r.name}</Text>
                           <Tooltip
-                            label={status === 'online' ? 'Device online' : status === 'offline' ? 'Device offline' : 'Device unknown'}
+                            label={status === 'online' ? 'Device online' : 'Device offline'}
                             placement="top"
                           >
                             <Box
                               w={2} h={2} borderRadius="full" flexShrink={0}
-                              bg={status === 'online' ? 'green.400' : status === 'offline' ? 'orange.400' : 'gray.600'}
+                              bg={status === 'online' ? 'green.400' : 'orange.400'}
                             />
                           </Tooltip>
                         </HStack>

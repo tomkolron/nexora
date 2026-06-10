@@ -36,8 +36,11 @@ export default function DeviceWidget({ component, state, connected, onCommand }:
   if (component.component_type === 'toggle') {
     const isOn = state === 'ON';
     return (
-      <Box h="full" p={4} display="flex" flexDirection="column">
-        <Box flex={1} display="flex" flexDirection="column" justifyContent="center" alignItems="center" gap={4}>
+      <Box h="full" px={3} pt={2} pb={3} display="flex" flexDirection="column">
+        <Text fontSize="xs" color="gray.400" fontWeight="medium" noOfLines={1} mb={1}>
+          {component.label}
+        </Text>
+        <Box flex={1} display="flex" flexDirection="column" justifyContent="center" alignItems="center" gap={3}>
           <Text fontSize="sm" fontWeight="semibold" color={isOn ? color : 'gray.500'}>
             {state ?? '—'}
           </Text>
@@ -100,7 +103,10 @@ export default function DeviceWidget({ component, state, connected, onCommand }:
     const fillEnd = pct !== null ? START + SWEEP * (pct / 100) : START;
 
     return (
-      <Box h="full" p={4} display="flex" flexDirection="column">
+      <Box h="full" px={3} pt={2} pb={2} display="flex" flexDirection="column">
+        <Text fontSize="xs" color="gray.400" fontWeight="medium" noOfLines={1} mb={0}>
+          {component.label}
+        </Text>
         <Box flex={1} display="flex" flexDirection="column" alignItems="center" justifyContent="center">
           <svg viewBox="0 0 140 115" width="100%" style={{ maxWidth: 160 }}>
             <path
@@ -127,7 +133,10 @@ export default function DeviceWidget({ component, state, connected, onCommand }:
   }
 
   return (
-    <Box h="full" p={4} display="flex" flexDirection="column">
+    <Box h="full" px={3} pt={2} pb={3} display="flex" flexDirection="column">
+      <Text fontSize="xs" color="gray.400" fontWeight="medium" noOfLines={1} mb={1}>
+        {component.label}
+      </Text>
       <Box flex={1} display="flex" alignItems="center">
         <Text fontSize="xl" fontWeight="semibold" color={color}>{state ?? '—'}</Text>
       </Box>
