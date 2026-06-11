@@ -137,7 +137,7 @@ public:
   }
   size_t write(const uint8_t* buf, size_t size) override {
     static const uint8_t mk[4]={0xAB,0xCD,0xEF,0x12};
-    uint8_t hdr[6]; size_t hl;
+    uint8_t hdr[10]; size_t hl;
     hdr[0]=0x82;
     if(size<=125){hdr[1]=0x80|size;hl=2;}else{hdr[1]=0x80|126;hdr[2]=size>>8;hdr[3]=size&0xFF;hl=4;}
     memcpy(hdr+hl,mk,4);hl+=4; WiFiClientSecure::write(hdr,hl);
