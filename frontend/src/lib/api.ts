@@ -1,5 +1,6 @@
 import axios from 'axios';
 import useSWR from 'swr';
+import { isNative, getSessionToken } from '@/lib/mobileSession';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
 
@@ -7,6 +8,15 @@ export const api = axios.create({
   baseURL: API_BASE_URL,
   headers: { 'Content-Type': 'application/json' },
   withCredentials: true,
+});
+
+// On native, inject the stored Bearer token instead of relying on cookies
+api.interceptors.request.use(async (config) => {
+  if (isNative()) {
+    const token = await getSessionToken();
+    if (token) config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
 });
 
 // ── User ──────────────────────────────────────────────────────────────────────

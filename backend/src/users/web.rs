@@ -14,11 +14,26 @@ use super::models::{NewUser, User};
 // ── Auth helper ───────────────────────────────────────────────────────────────
 
 pub fn require_auth(req: &HttpRequest, conn: &mut SqliteConnection) -> Result<User, HttpResponse> {
+    // Cookie auth (web)
     if let Some(cookie) = req.cookie("session_token") {
         if let Ok(session) = verify_token(cookie.value()) {
             if let Some(user_id) = session.user_id {
                 if let Ok(Some(user)) = get_user_by_id(conn, &user_id) {
                     return Ok(user);
+                }
+            }
+        }
+    }
+    // Bearer token auth (mobile)
+    if let Some(auth_header) = req.headers().get("Authorization") {
+        if let Ok(auth_str) = auth_header.to_str() {
+            if let Some(bearer) = auth_str.strip_prefix("Bearer ") {
+                if let Ok(session) = verify_token(bearer) {
+                    if let Some(user_id) = session.user_id {
+                        if let Ok(Some(user)) = get_user_by_id(conn, &user_id) {
+                            return Ok(user);
+                        }
+                    }
                 }
             }
         }
@@ -167,7 +182,7 @@ pub async fn google_auth_callback(
     let is_mobile = query.get("state").map(|s| s == "mobile").unwrap_or(false);
 
     let token = create_token(&user.id);
-    let cookie = Cookie::build("session_token", token)
+    let cookie = Cookie::build("session_token", token.clone())
         .http_only(true)
         .same_site(SameSite::None)
         .secure(true)
@@ -176,7 +191,7 @@ pub async fn google_auth_callback(
         .finish();
 
     let redirect_to = if is_mobile {
-        "com.nexora.app://callback".to_string()
+        format!("com.nexora.app://callback?token={}", token)
     } else {
         format!("{}/dashboard", frontend_url)
     };

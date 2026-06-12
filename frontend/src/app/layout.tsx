@@ -7,6 +7,7 @@ import { ChakraProvider, ColorModeScript } from '@chakra-ui/react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
+import { storeSessionToken } from '@/lib/mobileSession';
 import theme from '@/theme';
 
 const inter = Inter({
@@ -23,6 +24,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 
     const listenerPromise = CapApp.addListener('appUrlOpen', async (event) => {
       if (event.url.startsWith('com.nexora.app://callback')) {
+        const url = new URL(event.url);
+        const token = url.searchParams.get('token');
+        if (token) await storeSessionToken(token);
         await Browser.close();
         router.replace('/dashboard');
       }
