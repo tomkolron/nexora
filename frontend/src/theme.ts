@@ -6,9 +6,9 @@ const theme = extendTheme({
     useSystemColorMode: false,
   },
   fonts: {
-    heading: 'var(--font-inter), system-ui, sans-serif',
-    display: 'var(--font-inter), system-ui, sans-serif',
-    body: 'var(--font-inter), system-ui, sans-serif',
+    heading: 'var(--font-manrope), system-ui, sans-serif',
+    display: 'var(--font-manrope), system-ui, sans-serif',
+    body: 'var(--font-manrope), system-ui, sans-serif',
     mono: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
   },
   fontSizes: {
@@ -44,41 +44,57 @@ const theme = extendTheme({
   },
   colors: {
     brand: {
-      50: '#E5F0FF',
-      100: '#B8D5FF',
-      200: '#8ABBFF',
-      300: '#5CA1FF',
-      400: '#2E87FF',
-      500: '#006DFF',
-      600: '#0057CC',
-      700: '#004199',
-      800: '#002B66',
-      900: '#001533',
+      50: '#f3f0ff',
+      100: '#e5deff',
+      200: '#c4b5fd',
+      300: '#a78bfa',  // primary accent
+      400: '#8b5cf6',
+      500: '#7c3aed',
+      600: '#6d28d9',
+      700: '#5b21b6',
+      800: '#4c1d95',
+      900: '#2e1065',
+    },
+    // Design token surfaces
+    surface: {
+      app: '#0e0f13',
+      card: '#15171d',
+      swatch: '#272b34',
+    },
+    // Semantic border colors
+    border: {
+      default: '#2c313c',
+      active: '#a78bfa',
+      divider: '#21242c',
     },
     gray: {
       750: '#1e2837',
+      800: '#1a1d24',
+      850: '#15171d',
+      900: '#0e0f13',
     },
   },
   styles: {
-    global: (props: { colorMode: string }) => ({
+    global: () => ({
       body: {
-        bg: props.colorMode === 'dark' ? 'gray.900' : 'gray.50',
-        color: props.colorMode === 'dark' ? 'white' : 'gray.800',
+        bg: '#0e0f13',
+        color: '#ffffff',
       },
     }),
   },
   components: {
     Drawer: {
-      baseStyle: (props: { colorMode: string }) => ({
+      baseStyle: () => ({
         dialog: {
-          bg: props.colorMode === 'dark' ? 'gray.800' : 'white',
-          boxShadow: 'xl',
+          bg: '#15171d',
+          boxShadow: 'none',
+          border: '2px solid #2c313c',
         },
       }),
     },
     Button: {
       baseStyle: {
-        fontWeight: 'semibold',
+        fontWeight: 'bold',
         borderRadius: 'lg',
         fontFamily: 'body',
       },
@@ -86,39 +102,18 @@ const theme = extendTheme({
     Heading: {
       baseStyle: {
         fontFamily: 'heading',
-        fontWeight: 'semibold',
+        fontWeight: 'extrabold',
         lineHeight: 'tight',
         letterSpacing: '-0.025em',
       },
       sizes: {
-        '4xl': {
-          fontSize: '2xl',
-          fontWeight: 'bold',
-        },
-        '3xl': {
-          fontSize: 'xl',
-          fontWeight: 'bold',
-        },
-        '2xl': {
-          fontSize: 'lg',
-          fontWeight: 'semibold',
-        },
-        'xl': {
-          fontSize: 'md',
-          fontWeight: 'semibold',
-        },
-        'lg': {
-          fontSize: 'sm',
-          fontWeight: 'semibold',
-        },
-        'md': {
-          fontSize: 'xs',
-          fontWeight: 'medium',
-        },
-        'sm': {
-          fontSize: 'xs',
-          fontWeight: 'medium',
-        },
+        '4xl': { fontSize: '2xl', fontWeight: 'extrabold' },
+        '3xl': { fontSize: 'xl', fontWeight: 'extrabold' },
+        '2xl': { fontSize: 'lg', fontWeight: 'extrabold' },
+        'xl':  { fontSize: 'md', fontWeight: 'bold' },
+        'lg':  { fontSize: 'sm', fontWeight: 'bold' },
+        'md':  { fontSize: 'xs', fontWeight: 'semibold' },
+        'sm':  { fontSize: 'xs', fontWeight: 'semibold' },
       },
     },
     Text: {
@@ -128,10 +123,10 @@ const theme = extendTheme({
       },
     },
     FormLabel: {
-      baseStyle: (props: { colorMode: string }) => ({
-        color: props.colorMode === 'dark' ? 'gray.300' : 'gray.600',
+      baseStyle: () => ({
+        color: '#c6cad4',
         fontFamily: 'body',
-        fontWeight: 'medium',
+        fontWeight: 'semibold',
         fontSize: 'sm',
       }),
     },
@@ -140,38 +135,46 @@ const theme = extendTheme({
         fontFamily: 'body',
         fontSize: 'md',
       },
+      variants: {
+        outline: {
+          field: {
+            bg: '#15171d',
+            borderColor: '#2c313c',
+            borderWidth: '2px',
+            color: '#e8eaf0',
+            _hover: { borderColor: '#a78bfa' },
+            _focus: { borderColor: '#a78bfa', boxShadow: 'none' },
+          },
+        },
+      },
+      defaultProps: { variant: 'outline' },
     },
     Select: {
-      baseStyle: (props: { colorMode: string }) => ({
+      baseStyle: () => ({
         field: {
-          bg: props.colorMode === 'dark' ? 'gray.700' : 'white',
-          borderColor: props.colorMode === 'dark' ? 'gray.600' : 'gray.200',
+          bg: '#15171d',
+          borderColor: '#2c313c',
           fontFamily: 'body',
           fontSize: 'md',
-          _hover: {
-            borderColor: props.colorMode === 'dark' ? 'gray.500' : 'gray.300',
-          },
+          _hover: { borderColor: '#a78bfa' },
         },
       }),
     },
     Switch: {
-      baseStyle: (props: { colorMode: string }) => ({
+      baseStyle: () => ({
         track: {
-          bg: props.colorMode === 'dark' ? 'gray.700' : 'gray.200',
-          _checked: {
-            bg: 'brand.500',
-          },
+          bg: '#373d49',
+          _checked: { bg: '#a78bfa' },
         },
       }),
     },
     Card: {
-      baseStyle: (props: { colorMode: string }) => ({
+      baseStyle: () => ({
         container: {
-          bg: props.colorMode === 'dark' ? 'gray.800' : 'white',
-          borderRadius: 'xl',
-          boxShadow: 'lg',
-          border: '1px solid',
-          borderColor: props.colorMode === 'dark' ? 'gray.700' : 'gray.100',
+          bg: '#15171d',
+          borderRadius: '12px',
+          boxShadow: 'none',
+          border: '2px solid #2c313c',
         },
       }),
     },
@@ -180,13 +183,28 @@ const theme = extendTheme({
         borderRadius: 'md',
       },
       variants: {
-        solid: (props: { colorMode: string }) => ({
-          bg: props.colorMode === 'dark' ? 'purple.400' : 'purple.500',
-          color: 'white',
+        solid: () => ({
+          bg: '#a78bfa',
+          color: '#16181f',
+        }),
+        subtle: () => ({
+          bg: 'rgba(167,139,250,0.15)',
+          color: '#a78bfa',
         }),
       },
+    },
+    Modal: {
+      baseStyle: () => ({
+        dialog: {
+          bg: '#15171d',
+          border: '2px solid #2c313c',
+          boxShadow: 'none',
+        },
+        header: { color: '#ffffff' },
+        body: { color: '#e8eaf0' },
+      }),
     },
   },
 });
 
-export default theme; 
+export default theme;

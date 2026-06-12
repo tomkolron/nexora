@@ -1,8 +1,8 @@
 'use client';
-import { Box, HStack, Link, Spacer } from '@chakra-ui/react';
 import NextLink from 'next/link';
 import { usePathname } from 'next/navigation';
 import LogoutButton from '@/components/LogoutButton';
+import NexoraLogo from '@/components/NexoraLogo';
 
 const links = [
   { href: '/dashboard', label: 'Home' },
@@ -12,28 +12,35 @@ const links = [
 export default function NavBar() {
   const pathname = usePathname();
   return (
-    <Box borderBottomWidth={1} px={{ base: 4, md: 8 }} py={3}>
-      <HStack spacing={{ base: 4, md: 6 }}>
-        <Link as={NextLink} href="/dashboard" fontWeight="bold" fontSize="lg" color="white" _hover={{ textDecoration: 'none' }} flexShrink={0}>
-          Nexora
-        </Link>
-        {links.map(l => (
-          <Link
-            as={NextLink}
-            key={l.href}
-            href={l.href}
-            fontSize="sm"
-            fontWeight={pathname.startsWith(l.href) ? 'semibold' : 'normal'}
-            color={pathname.startsWith(l.href) ? 'white' : 'gray.400'}
-            _hover={{ color: 'white' }}
-            flexShrink={0}
-          >
-            {l.label}
-          </Link>
-        ))}
-        <Spacer />
+    <nav style={{
+      display: 'flex', alignItems: 'center',
+      padding: '16px 24px', borderBottom: '2px solid #21242c',
+      gap: 0, background: '#0e0f13',
+    }}>
+      <NextLink href="/dashboard" style={{ textDecoration: 'none', marginRight: 12 }}>
+        <NexoraLogo />
+      </NextLink>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 0, marginLeft: 12 }}>
+        {links.map(l => {
+          const active = pathname.startsWith(l.href);
+          return (
+            <NextLink
+              key={l.href} href={l.href}
+              style={{
+                textDecoration: 'none', fontSize: 14,
+                fontWeight: active ? 800 : 700,
+                color: active ? '#ffffff' : '#666d7a',
+                marginRight: 24,
+              }}
+            >
+              {l.label}
+            </NextLink>
+          );
+        })}
+      </div>
+      <div style={{ marginLeft: 'auto' }}>
         <LogoutButton />
-      </HStack>
-    </Box>
+      </div>
+    </nav>
   );
 }

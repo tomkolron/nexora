@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { Inter } from 'next/font/google';
+import { Manrope, Space_Grotesk } from 'next/font/google';
 import { ChakraProvider, ColorModeScript } from '@chakra-ui/react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
@@ -10,10 +10,17 @@ import { Browser } from '@capacitor/browser';
 import { storeSessionToken } from '@/lib/mobileSession';
 import theme from '@/theme';
 
-const inter = Inter({
+const manrope = Manrope({
   subsets: ['latin'],
-  variable: '--font-inter',
+  variable: '--font-manrope',
   display: 'swap',
+});
+
+const spaceGrotesk = Space_Grotesk({
+  subsets: ['latin'],
+  variable: '--font-space-grotesk',
+  display: 'swap',
+  weight: ['700'],
 });
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -39,8 +46,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en">
       <head>
         <title>Nexora</title>
+        <link rel="icon" href="/favicon.png" type="image/png" />
+        <link rel="apple-touch-icon" href="/logo/nexora-icon-180.png" />
       </head>
-      <body className={inter.variable}>
+      <body className={`${manrope.variable} ${spaceGrotesk.variable}`}>
         <ColorModeScript initialColorMode={theme.config.initialColorMode} />
         <ChakraProvider theme={theme}>
           {children}

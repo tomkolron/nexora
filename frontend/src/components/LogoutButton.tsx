@@ -18,7 +18,13 @@ export default function LogoutButton() {
   };
 
   return (
-    <Button size="sm" variant="ghost" color="gray.400" _hover={{ color: 'white' }} onClick={handleLogout}>
+    <Button
+      size="sm" variant="ghost"
+      color="#9aa1ad" fontSize="14px" fontWeight="700"
+      _hover={{ color: '#ffffff', bg: 'transparent' }}
+      px={2}
+      onClick={handleLogout}
+    >
       Sign out
     </Button>
   );
