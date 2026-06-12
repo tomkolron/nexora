@@ -183,7 +183,18 @@ export default function DeviceWidget({ component, state, getState, connected, on
 
   const toggleAcPower = (e?: React.MouseEvent) => {
     e?.stopPropagation();
-    onCommand(`${base}/power_cmd`, acOn ? 'OFF' : 'ON');
+    if (acOn) {
+      onCommand(`${base}/power_cmd`, 'OFF');
+      return;
+    }
+    // Turning on: the unit can't report its real settings back, so push the
+    // values shown in the app too — otherwise the app may read 24°C while the
+    // unit is still on its last physical setting. This keeps display ⇄ unit in sync.
+    onCommand(`${base}/power_cmd`, 'ON');
+    onCommand(`${base}/temp_cmd`, String(acTemp));
+    onCommand(`${base}/mode_cmd`, acMode);
+    onCommand(`${base}/fan_cmd`, acFan);
+    onCommand(`${base}/swing_cmd`, acSwing);
   };
   const toggleTvPower = (e?: React.MouseEvent) => {
     e?.stopPropagation();
