@@ -37,12 +37,19 @@ type Props = {
   layout?: 'wide' | 'narrow';
 };
 
+function hexToRgba(hex: string, alpha: number): string {
+  const m = hex.match(/^#([0-9a-f]{6})$/i);
+  if (!m) return `rgba(167,139,250,${alpha})`;
+  const n = parseInt(m[1], 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+}
+
 // ─── Flat pill toggle (visual only, used in wide layout) ─────────────────────
-function PillToggle({ isOn }: { isOn: boolean }) {
+function PillToggle({ isOn, color }: { isOn: boolean; color: string }) {
   return (
     <div style={{
       width: 52, height: 28, borderRadius: 999, flexShrink: 0,
-      background: isOn ? '#a78bfa' : '#373d49',
+      background: isOn ? color : '#373d49',
       position: 'relative',
       transition: 'background 0.18s ease',
     }}>
@@ -98,11 +105,11 @@ export default function DeviceWidget({ component, state, connected, onCommand, l
             <span style={{ fontSize: 15, fontWeight: 700, color: '#e8eaf0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {component.label}
             </span>
-            <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: '0.1em', color: isOn ? '#a78bfa' : '#6f7787', transition: 'color 0.18s ease' }}>
+            <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: '0.1em', color: isOn ? color : '#6f7787', transition: 'color 0.18s ease' }}>
               {isOn ? 'ON' : 'OFF'}
             </span>
           </div>
-          <PillToggle isOn={isOn} />
+          <PillToggle isOn={isOn} color={color} />
         </button>
       );
     }
@@ -160,15 +167,15 @@ export default function DeviceWidget({ component, state, connected, onCommand, l
             padding: 14, borderRadius: 14, minHeight: 118,
             cursor: connected ? 'pointer' : 'default',
             width: '100%', textAlign: 'left',
-            background: isOn ? 'rgba(167,139,250,0.10)' : '#15171d',
-            border: `2px solid ${isOn ? '#a78bfa' : '#2c313c'}`,
+            background: isOn ? hexToRgba(color, 0.10) : '#15171d',
+            border: `2px solid ${isOn ? color : '#2c313c'}`,
             opacity: connected ? 1 : 0.45,
             transition: 'background 0.18s ease, border-color 0.18s ease, opacity 0.18s ease',
           }}
         >
           <div style={{
             width: 38, height: 38, borderRadius: 11, flexShrink: 0,
-            background: isOn ? '#a78bfa' : '#272b34',
+            background: isOn ? color : '#272b34',
             transition: 'background 0.18s ease',
           }} />
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -181,7 +188,7 @@ export default function DeviceWidget({ component, state, connected, onCommand, l
             </span>
             <span style={{
               fontSize: 15, fontWeight: 800, letterSpacing: '0.06em',
-              color: isOn ? '#a78bfa' : '#6f7787',
+              color: isOn ? color : '#6f7787',
               transition: 'color 0.18s ease',
             }}>
               {isOn ? 'ON' : 'OFF'}

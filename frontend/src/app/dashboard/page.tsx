@@ -174,21 +174,10 @@ export default function DashboardPage() {
         <div style={{
           height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden',
         }}>
-          {/* Status bar */}
-          <div style={{ padding: '15px 22px 2px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0 }}>
-            <span style={{ fontSize: 13, fontWeight: 800, color: '#ffffff' }}>9:41</span>
-            <BatteryGlyph />
-          </div>
-
           {/* Brand row */}
-          <div style={{ padding: '10px 18px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0 }}>
+          <div style={{ padding: '16px 18px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0, borderBottom: '2px solid #21242c' }}>
             <NexoraLogo />
-            <div style={{ width: 34, height: 34, borderRadius: '50%', border: '2px solid #2c313c', flexShrink: 0 }} />
-          </div>
-
-          {/* Title */}
-          <div style={{ padding: '0 18px', flexShrink: 0 }}>
-            <h1 style={{ fontSize: 24, fontWeight: 800, color: '#ffffff', letterSpacing: '-0.01em', margin: 0 }}>Dashboard</h1>
+            <LogoutButton />
           </div>
 
           {/* Scrollable content */}
@@ -238,15 +227,6 @@ export default function DashboardPage() {
   );
 }
 
-function BatteryGlyph() {
-  return (
-    <svg width="22" height="11" viewBox="0 0 22 11" fill="none">
-      <rect x="0.75" y="0.75" width="18.5" height="9.5" rx="2.25" stroke="#cfd3da" strokeWidth="1.5" />
-      <rect x="2" y="2" width="10" height="7" rx="1" fill="#cfd3da" />
-      <rect x="20" y="3.5" width="1.5" height="4" rx="0.75" fill="#cfd3da" />
-    </svg>
-  );
-}
 
 function MobileTabBar() {
   const pathname = usePathname();
