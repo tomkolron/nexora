@@ -1,7 +1,9 @@
 /** @type {import('next').NextConfig} */
+const isMobile = process.env.BUILD_MODE === 'mobile';
+
 const nextConfig = {
-  output: 'export',
-  trailingSlash: true,
+  output: isMobile ? 'export' : 'standalone',
+  trailingSlash: isMobile,
   transpilePackages: ['@emotion/react'],
   webpack: (config) => {
     config.resolve.alias = {
