@@ -48,7 +48,7 @@ deploy:production:
         cd $DEPLOY_PATH &&
         git pull origin main &&
         docker compose --env-file .env.production down &&
-        bash $DEPLOY_PATH/scripts/cleanup &&
+        sh $DEPLOY_PATH/scripts/cleanup &&
         docker compose --env-file .env.production build &&
         docker compose --env-file .env.production up -d --remove-orphans &&
         echo '==> Done.'"
