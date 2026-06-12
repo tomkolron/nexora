@@ -1,7 +1,12 @@
 'use client';
 
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import { Inter } from 'next/font/google';
 import { ChakraProvider, ColorModeScript } from '@chakra-ui/react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapApp } from '@capacitor/app';
+import { Browser } from '@capacitor/browser';
 import theme from '@/theme';
 
 const inter = Inter({
@@ -11,6 +16,21 @@ const inter = Inter({
 });
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    const listenerPromise = CapApp.addListener('appUrlOpen', async (event) => {
+      if (event.url.startsWith('com.nexora.app://callback')) {
+        await Browser.close();
+        router.replace('/dashboard');
+      }
+    });
+
+    return () => { listenerPromise.then(l => l.remove()); };
+  }, [router]);
+
   return (
     <html lang="en">
       <head>

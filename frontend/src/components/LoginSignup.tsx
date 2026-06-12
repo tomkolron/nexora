@@ -1,6 +1,8 @@
 'use client';
 
 import { Box, Button, Heading, Text, VStack } from '@chakra-ui/react';
+import { Capacitor } from '@capacitor/core';
+import { Browser } from '@capacitor/browser';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
 
@@ -14,8 +16,12 @@ const GoogleIcon = () => (
 );
 
 export default function LoginSignup() {
-  const handleGoogleLogin = () => {
-    window.location.href = `${API_BASE_URL}/auth/google/login`;
+  const handleGoogleLogin = async () => {
+    if (Capacitor.isNativePlatform()) {
+      await Browser.open({ url: `${API_BASE_URL}/auth/google/login?mobile=true` });
+    } else {
+      window.location.href = `${API_BASE_URL}/auth/google/login`;
+    }
   };
 
   return (

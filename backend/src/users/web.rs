@@ -1,4 +1,4 @@
-use actix_web::{cookie::{time::Duration, Cookie}, web, HttpRequest, HttpResponse};
+use actix_web::{cookie::{time::Duration, Cookie, SameSite}, web, HttpRequest, HttpResponse};
 use diesel::r2d2::{self, ConnectionManager};
 use diesel::sqlite::SqliteConnection;
 use serde::Deserialize;
@@ -78,9 +78,15 @@ async fn get_google_user_info(access_token: &str) -> Result<GoogleUserInfo, Stri
     resp.json::<GoogleUserInfo>().await.map_err(|e| e.to_string())
 }
 
-pub async fn google_auth_start() -> HttpResponse {
+#[derive(Deserialize)]
+pub struct AuthStartQuery {
+    mobile: Option<String>,
+}
+
+pub async fn google_auth_start(query: web::Query<AuthStartQuery>) -> HttpResponse {
     let client_id = std::env::var("GOOGLE_CLIENT_ID").expect("GOOGLE_CLIENT_ID must be set");
     let redirect_uri = std::env::var("REDIRECT_URI").expect("REDIRECT_URI must be set");
+    let state = if query.mobile.as_deref() == Some("true") { "mobile" } else { "web" };
 
     let auth_url = format!(
         "https://accounts.google.com/o/oauth2/v2/auth?{}",
@@ -91,6 +97,7 @@ pub async fn google_auth_start() -> HttpResponse {
             ("scope", &"openid email profile".to_string()),
             ("access_type", &"online".to_string()),
             ("prompt", &"select_account".to_string()),
+            ("state", &state.to_string()),
         ]).unwrap()
     );
 
@@ -157,16 +164,26 @@ pub async fn google_auth_callback(
         }
     };
 
+    let is_mobile = query.get("state").map(|s| s == "mobile").unwrap_or(false);
+
     let token = create_token(&user.id);
     let cookie = Cookie::build("session_token", token)
         .http_only(true)
+        .same_site(SameSite::None)
+        .secure(true)
         .max_age(Duration::days(7))
         .path("/")
         .finish();
 
+    let redirect_to = if is_mobile {
+        "com.nexora.app://callback".to_string()
+    } else {
+        format!("{}/dashboard", frontend_url)
+    };
+
     HttpResponse::Found()
         .cookie(cookie)
-        .append_header(("Location", format!("{}/dashboard", frontend_url)))
+        .append_header(("Location", redirect_to))
         .finish()
 }
 

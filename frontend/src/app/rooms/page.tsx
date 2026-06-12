@@ -30,7 +30,7 @@ export default function RoomsPage() {
     await createDevice(name.trim(), template.id);
     setName('');
     onClose();
-    router.push(`/rooms/${template.id}`);
+    router.push(`/rooms/view?id=${template.id}`);
   };
 
   const handleDelete = async (id: string) => {
@@ -70,7 +70,7 @@ export default function RoomsPage() {
                         <Text fontSize="xs" color="gray.600" fontFamily="mono" noOfLines={1}>{r.id}</Text>
                       </Box>
                       <HStack px={4} pb={4} spacing={2}>
-                        <Button size="sm" colorScheme="blue" as={NextLink} href={`/rooms/${r.id}`} flex={1}>
+                        <Button size="sm" colorScheme="blue" as={NextLink} href={`/rooms/view?id=${r.id}`} flex={1}>
                           Open
                         </Button>
                         <Button size="sm" colorScheme="red" variant="ghost" onClick={() => handleDelete(r.id)}>

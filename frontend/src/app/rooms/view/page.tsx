@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import {
   Badge, Box, Button, Code, FormControl, FormLabel, Heading, HStack,
   Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter,
@@ -8,7 +8,7 @@ import {
   Radio, RadioGroup, Select, Stack, Tab, TabList, TabPanel, TabPanels, Tabs,
   Text, VStack, useDisclosure,
 } from '@chakra-ui/react';
-import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { GridLayout, Layout } from 'react-grid-layout';
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
@@ -140,16 +140,16 @@ void loop() {
 }`;
 }
 
-export default function RoomPage() {
-  const { id } = useParams<{ id: string }>();
+function RoomPageContent() {
   const searchParams = useSearchParams();
+  const id = searchParams.get('id') ?? '';
   const router = useRouter();
   const { user } = useGetUser();
   const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret);
   const [, setTick] = useState(0);
   useEffect(() => {
-    const id = setInterval(() => setTick(t => t + 1), STATUS_TICK_MS);
-    return () => clearInterval(id);
+    const timer = setInterval(() => setTick(t => t + 1), STATUS_TICK_MS);
+    return () => clearInterval(timer);
   }, []);
 
   const tabParam = searchParams.get('tab');
@@ -166,6 +166,7 @@ export default function RoomPage() {
   const { isOpen: isCompOpen, onOpen: onCompOpen, onClose: onCompClose } = useDisclosure();
 
   useEffect(() => {
+    if (!id) { router.replace('/rooms'); return; }
     getTemplate(id).then(async d => {
       setData(d);
       setRoomName(d.template.name);
@@ -174,8 +175,6 @@ export default function RoomPage() {
       const dev = existing ?? await createDevice(d.template.name, id);
       setDevice(dev);
       const dashboard = await getDeviceDashboard(dev.id);
-      // The backend stores commands under cmd_suffix keys (e.g. "light_cmd").
-      // Map each component's cmd key → state key so getState("light") finds the value.
       const seeded: Record<string, string> = { ...dashboard.states };
       for (const comp of d.components) {
         if (comp.cmd_suffix) {
@@ -187,7 +186,7 @@ export default function RoomPage() {
       }
       setOptimisticStates(seeded);
     });
-  }, [id]);
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -219,7 +218,6 @@ export default function RoomPage() {
   })();
   const deviceOnline = deviceStatus === 'online';
 
-  // Ping the device on connect and every 30 s to detect live presence
   useEffect(() => {
     if (!device || !user || !connected) return;
     publish(`home/${user.id}/devices/${device.id}/ping`, '1');
@@ -227,10 +225,10 @@ export default function RoomPage() {
 
   useEffect(() => {
     if (!device || !user) return;
-    const id = setInterval(() => {
+    const timer = setInterval(() => {
       if (connected) publish(`home/${user.id}/devices/${device.id}/ping`, '1');
     }, PING_INTERVAL_MS);
-    return () => clearInterval(id);
+    return () => clearInterval(timer);
   }, [device?.id, user?.id, connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveName = async () => { await updateTemplate(id, roomName); setEditingName(false); };
@@ -321,7 +319,7 @@ export default function RoomPage() {
         </HStack>
 
         <Tabs index={tabIndex} onChange={i => {
-          router.push(`/rooms/${id}?tab=${i === 0 ? 'edit' : 'code'}`, { scroll: false });
+          router.push(`/rooms/view?id=${id}&tab=${i === 0 ? 'edit' : 'code'}`, { scroll: false });
         }}>
           <TabList mb={4}>
             <Tab>Edit layout</Tab>
@@ -552,5 +550,13 @@ export default function RoomPage() {
         </ModalContent>
       </Modal>
     </>
+  );
+}
+
+export default function RoomPage() {
+  return (
+    <Suspense fallback={<><NavBar /><Box p={8}><Text>Loading…</Text></Box></>}>
+      <RoomPageContent />
+    </Suspense>
   );
 }
