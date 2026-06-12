@@ -1,22 +1,21 @@
 #!/bin/bash
 
 echo "Stopping all running Docker containers..."
-docker stop $(docker ps -q)
+docker ps -q | xargs -r docker stop
 
 echo "Removing all Docker containers..."
-docker rm $(docker ps -aq)
+docker ps -aq | xargs -r docker rm
 
 echo "Removing all Docker images..."
-docker rmi -f $(docker images -aq)
-
-echo "Removing all Docker volumes..."
-docker volume rm $(docker volume ls -q)
+docker images -aq | xargs -r docker rmi -f
 
 echo "Pruning Docker build cache..."
 docker builder prune -af
+
+echo "Pruning unused Docker volumes..."
+docker volume prune -f
 
 echo "Pruning Docker networks..."
 docker network prune -f
 
 echo "Docker cleanup complete."
-

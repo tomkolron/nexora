@@ -1,9 +1,9 @@
 use actix_cors::Cors;
 use actix_web::{http, web, App, HttpResponse, HttpServer};
-use rumqttc::{AsyncClient, MqttOptions, QoS};
+use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
 
 use crate::db::{build_pool, run_migrations};
-use crate::devices::{control_led_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api};
+use crate::devices::{control_led_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api, upsert_device_state};
 use crate::templates::{
     create_component_api, create_device_api, create_template_api,
     delete_component_api, delete_device_api, delete_template_api,
@@ -32,15 +32,36 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     mqtt_options.set_keep_alive(std::time::Duration::from_secs(30));
 
     let (mqtt_client, mut eventloop) = AsyncClient::new(mqtt_options, 10);
+    let subscriber = mqtt_client.clone();
+    let pool_for_mqtt = pool.clone();
 
     tokio::spawn(async move {
         loop {
             match eventloop.poll().await {
+                Ok(Event::Incoming(Packet::ConnAck(_))) => {
+                    subscriber.subscribe("home/#", QoS::AtMostOnce).await.ok();
+                }
+                Ok(Event::Incoming(Packet::Publish(msg))) => {
+                    let parts: Vec<&str> = msg.topic.splitn(5, '/').collect();
+                    if parts.len() == 5 && parts[0] == "home" && parts[2] == "devices" {
+                        let suffix = parts[4];
+                        if suffix != "status" && suffix != "pong" {
+                            let user_id = parts[1];
+                            let key = format!("{}/{}", parts[3], suffix);
+                            let state = std::str::from_utf8(&msg.payload).unwrap_or("").trim();
+                            if !state.is_empty() {
+                                if let Ok(mut conn) = pool_for_mqtt.get() {
+                                    upsert_device_state(&mut conn, user_id, &key, state).ok();
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(_) => {}
                 Err(e) => {
                     log::error!("MQTT event loop error: {}", e);
                     tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
                 }
-                _ => {}
             }
         }
     });

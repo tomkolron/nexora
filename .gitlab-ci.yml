@@ -47,9 +47,10 @@ deploy:production:
         "set -e &&
         cd $DEPLOY_PATH &&
         git pull origin main &&
+        docker compose --env-file .env.production down &&
+        bash $DEPLOY_PATH/scripts/cleanup &&
         docker compose --env-file .env.production build &&
-        docker compose --env-file .env.production up -d --force-recreate --remove-orphans &&
-        docker image prune -f &&
+        docker compose --env-file .env.production up -d --remove-orphans &&
         echo '==> Done.'"
   rules:
     - if: $CI_COMMIT_BRANCH == "main"

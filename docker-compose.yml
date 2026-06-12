@@ -33,7 +33,7 @@ services:
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
       REDIRECT_URI: ${REDIRECT_URI}
     volumes:
-      - db_data:/data
+      - ./data:/data
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8080/health"]
       interval: 5s
@@ -74,9 +74,6 @@ services:
     restart: unless-stopped
     networks:
       - app-network
-
-volumes:
-  db_data:
 
 networks:
   app-network:
