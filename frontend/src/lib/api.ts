@@ -72,7 +72,7 @@ export type Template = {
   created_at: string;
 };
 
-export type ComponentType = 'toggle' | 'gauge' | 'sensor';
+export type ComponentType = 'toggle' | 'gauge' | 'sensor' | 'ac' | 'tv';
 
 export type TemplateComponent = {
   id: string;

@@ -20,7 +20,7 @@ import {
   getDeviceDashboard, getTemplate, listDevices, updateComponent, updateTemplate, useGetUser,
 } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
-import { PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
+import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 
 function slugify(s: string) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'component';
@@ -57,28 +57,82 @@ function generateCode(user: User, device: ManagedDevice, components: TemplateCom
     `const char* TOPIC_PING = "${base}/ping";`,
     `const char* TOPIC_PONG = "${base}/pong";`,
     ...components.flatMap(c => {
-      const lines = [`const char* TOPIC_${slugify(c.label).toUpperCase()} = "${base}/${c.topic_suffix}";`];
-      if (c.cmd_suffix) lines.push(`const char* TOPIC_${slugify(c.label).toUpperCase()}_CMD = "${base}/${c.cmd_suffix}";`);
+      const pfx = slugify(c.label).toUpperCase();
+      const p   = `${base}/${c.topic_suffix}`;
+      if (c.component_type === 'ac') return [
+        `// AC: ${c.label}`,
+        `const char* TOPIC_${pfx}_POWER     = "${p}/power";`,
+        `const char* TOPIC_${pfx}_POWER_CMD = "${p}/power_cmd";`,
+        `const char* TOPIC_${pfx}_TEMP      = "${p}/temp";`,
+        `const char* TOPIC_${pfx}_TEMP_CMD  = "${p}/temp_cmd";`,
+        `const char* TOPIC_${pfx}_MODE      = "${p}/mode";`,
+        `const char* TOPIC_${pfx}_MODE_CMD  = "${p}/mode_cmd";`,
+        `const char* TOPIC_${pfx}_FAN       = "${p}/fan";`,
+        `const char* TOPIC_${pfx}_FAN_CMD   = "${p}/fan_cmd";`,
+        `const char* TOPIC_${pfx}_SWING     = "${p}/swing";`,
+        `const char* TOPIC_${pfx}_SWING_CMD = "${p}/swing_cmd";`,
+      ];
+      if (c.component_type === 'tv') return [
+        `// TV: ${c.label}`,
+        `const char* TOPIC_${pfx}_POWER     = "${p}/power";`,
+        `const char* TOPIC_${pfx}_POWER_CMD = "${p}/power_cmd";`,
+        `const char* TOPIC_${pfx}_VOLUME    = "${p}/volume";`,
+        `const char* TOPIC_${pfx}_VOLUME_CMD = "${p}/volume_cmd";`,
+        `const char* TOPIC_${pfx}_APP       = "${p}/app";`,
+        `const char* TOPIC_${pfx}_APP_CMD   = "${p}/app_cmd";`,
+      ];
+      const lines = [`const char* TOPIC_${pfx} = "${p}";`];
+      if (c.cmd_suffix) lines.push(`const char* TOPIC_${pfx}_CMD = "${base}/${c.cmd_suffix}";`);
       return lines;
     }),
   ].join('\n');
 
   const toggles  = components.filter(c => c.component_type === 'toggle');
-  const readOnly = components.filter(c => c.component_type !== 'toggle');
+  const acComps  = components.filter(c => c.component_type === 'ac');
+  const tvComps  = components.filter(c => c.component_type === 'tv');
+  const readOnly = components.filter(c => c.component_type === 'gauge' || c.component_type === 'sensor');
 
   const callbackBody = [
     `  if (String(topic) == TOPIC_PING) { client.publish(TOPIC_PONG, "1", false); return; }`,
-    ...(toggles.length
-      ? toggles.map(c => {
-          const v = slugify(c.label).toUpperCase();
-          return `  if (String(topic) == TOPIC_${v}_CMD) {\n    if (msg == "ON") { /* TODO: turn on */ }\n    else             { /* TODO: turn off */ }\n    client.publish(TOPIC_${v}, msg.c_str());\n  }`;
-        })
-      : ['  // No command topics in this room']),
+    ...toggles.map(c => {
+      const v = slugify(c.label).toUpperCase();
+      return `  if (String(topic) == TOPIC_${v}_CMD) {\n    if (msg == "ON") { /* TODO: turn on */ }\n    else             { /* TODO: turn off */ }\n    client.publish(TOPIC_${v}, msg.c_str());\n  }`;
+    }),
+    ...acComps.flatMap(c => {
+      const v = slugify(c.label).toUpperCase();
+      return [
+        `  if (String(topic) == TOPIC_${v}_POWER_CMD)  { /* TODO: power on/off */ client.publish(TOPIC_${v}_POWER, msg.c_str()); }`,
+        `  if (String(topic) == TOPIC_${v}_TEMP_CMD)   { /* TODO: set temp to msg.toInt() */ client.publish(TOPIC_${v}_TEMP, msg.c_str()); }`,
+        `  if (String(topic) == TOPIC_${v}_MODE_CMD)   { /* Cool/Heat/Dry/Fan/Auto */ client.publish(TOPIC_${v}_MODE, msg.c_str()); }`,
+        `  if (String(topic) == TOPIC_${v}_FAN_CMD)    { /* Low/Mid/High/Auto */      client.publish(TOPIC_${v}_FAN, msg.c_str()); }`,
+        `  if (String(topic) == TOPIC_${v}_SWING_CMD)  { /* Off/Horizontal/Vertical/Both */ client.publish(TOPIC_${v}_SWING, msg.c_str()); }`,
+      ];
+    }),
+    ...tvComps.flatMap(c => {
+      const v = slugify(c.label).toUpperCase();
+      return [
+        `  if (String(topic) == TOPIC_${v}_POWER_CMD)  { /* TODO: power on/off */ client.publish(TOPIC_${v}_POWER, msg.c_str()); }`,
+        `  if (String(topic) == TOPIC_${v}_VOLUME_CMD) { /* TODO: set volume to msg.toInt() (0-30) */ client.publish(TOPIC_${v}_VOLUME, msg.c_str()); }`,
+        `  if (String(topic) == TOPIC_${v}_APP_CMD)    { /* TODO: launch app (Spotify/YouTube/Netflix) */ client.publish(TOPIC_${v}_APP, msg.c_str()); }`,
+      ];
+    }),
+    ...(!toggles.length && !acComps.length && !tvComps.length ? ['  // No command topics in this room'] : []),
   ].join('\n');
 
-  const subscribeLines = toggles.map(c =>
-    `    client.subscribe(TOPIC_${slugify(c.label).toUpperCase()}_CMD);`
-  ).join('\n') || '    // No subscriptions';
+  const subscribeLines = [
+    ...toggles.map(c => `    client.subscribe(TOPIC_${slugify(c.label).toUpperCase()}_CMD);`),
+    ...acComps.flatMap(c => {
+      const v = slugify(c.label).toUpperCase();
+      return [`    client.subscribe(TOPIC_${v}_POWER_CMD);`, `    client.subscribe(TOPIC_${v}_TEMP_CMD);`,
+              `    client.subscribe(TOPIC_${v}_MODE_CMD);`,  `    client.subscribe(TOPIC_${v}_FAN_CMD);`,
+              `    client.subscribe(TOPIC_${v}_SWING_CMD);`];
+    }),
+    ...tvComps.flatMap(c => {
+      const v = slugify(c.label).toUpperCase();
+      return [`    client.subscribe(TOPIC_${v}_POWER_CMD);`, `    client.subscribe(TOPIC_${v}_VOLUME_CMD);`,
+              `    client.subscribe(TOPIC_${v}_APP_CMD);`];
+    }),
+  ].join('\n') || '    // No subscriptions';
 
   const publishHelpers = readOnly.map(c =>
     `void publish${slugify(c.label).replace(/_./g, m => m[1].toUpperCase())}(float v) {\n  client.publish(TOPIC_${slugify(c.label).toUpperCase()}, String(v).c_str());\n}`
@@ -211,6 +265,7 @@ function RoomPageContent() {
   };
 
   const deviceStatus: 'online' | 'offline' = (() => {
+    if (FORCE_CONNECTED) return 'online';
     if (!device || !user) return 'offline';
     const pongTs = timestamps[`home/${user.id}/devices/${device.id}/pong`];
     if (!pongTs) return 'offline';
@@ -410,7 +465,7 @@ function RoomPageContent() {
                           <DeviceWidget
                             component={c}
                             state={getState(c.topic_suffix)}
-                            connected={connected && deviceOnline}
+                            connected={FORCE_CONNECTED || (connected && deviceOnline)}
                             onCommand={handleCommand}
                           />
                         </Box>
@@ -470,6 +525,8 @@ function RoomPageContent() {
                   <option value="toggle">Toggle (ON / OFF)</option>
                   <option value="gauge">Gauge (numeric)</option>
                   <option value="sensor">Sensor (read-only text)</option>
+                  <option value="ac">Air Conditioner</option>
+                  <option value="tv">Television</option>
                 </Select>
               </FormControl>
               <FormControl>
@@ -512,7 +569,7 @@ function RoomPageContent() {
                   )}
                 </>
               )}
-              <FormControl>
+              {!['ac', 'tv'].includes(form.component_type) && <FormControl>
                 <FormLabel>Color</FormLabel>
                 <HStack spacing={2} flexWrap="wrap">
                   {PRESET_COLORS.map(c => (
@@ -540,7 +597,7 @@ function RoomPageContent() {
                     title="Custom color"
                   />
                 </HStack>
-              </FormControl>
+              </FormControl>}
             </VStack>
           </ModalBody>
           <ModalFooter>

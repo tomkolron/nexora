@@ -11,7 +11,7 @@ import {
   DeviceDashboard, getDeviceDashboard, listDevices, listTemplates, Template, useGetUser,
 } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
-import { PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
+import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 
 export default function DashboardPage() {
   const { user, isLoading } = useGetUser();
@@ -73,6 +73,7 @@ export default function DashboardPage() {
     ?? dashboards[Object.keys(dashboards).find(k => dashboards[k].device.id === deviceId) ?? '']?.states[topicSuffix];
 
   const getDeviceStatus = (deviceId: string): 'online' | 'offline' => {
+    if (FORCE_CONNECTED) return 'online';
     const pongTs = timestamps[`home/${user?.id}/devices/${deviceId}/pong`];
     if (!pongTs) return 'offline';
     return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
@@ -135,7 +136,7 @@ export default function DashboardPage() {
           <NavBar />
           <div style={{ padding: 24 }}>
             {roomBoards.length === 0 ? emptyState : roomBoards.map(({ room, board }) => {
-              const devOnline = getDeviceStatus(board.device.id) === 'online';
+              const devOnline = FORCE_CONNECTED || getDeviceStatus(board.device.id) === 'online';
               const sortedComponents = [...board.components].sort((a, b) =>
                 a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x
               );
@@ -161,7 +162,8 @@ export default function DashboardPage() {
                           key={c.id}
                           component={c}
                           state={getState(board.device.id, c.topic_suffix)}
-                          connected={connected && devOnline}
+                          getState={(suffix) => getState(board.device.id, suffix)}
+                          connected={FORCE_CONNECTED || (connected && devOnline)}
                           onCommand={(cmd, val) => handleCommand(board.device.id, cmd, val)}
                           layout="wide"
                         />
@@ -189,7 +191,7 @@ export default function DashboardPage() {
             {roomBoards.length === 0 ? (
               <div style={{ paddingTop: 16 }}>{emptyState}</div>
             ) : roomBoards.map(({ room, board }) => {
-              const devOnline = getDeviceStatus(board.device.id) === 'online';
+              const devOnline = FORCE_CONNECTED || getDeviceStatus(board.device.id) === 'online';
               const sortedComponents = [...board.components].sort((a, b) =>
                 a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x
               );
@@ -211,7 +213,8 @@ export default function DashboardPage() {
                           key={c.id}
                           component={c}
                           state={getState(board.device.id, c.topic_suffix)}
-                          connected={connected && devOnline}
+                          getState={(suffix) => getState(board.device.id, suffix)}
+                          connected={FORCE_CONNECTED || (connected && devOnline)}
                           onCommand={(cmd, val) => handleCommand(board.device.id, cmd, val)}
                           layout="narrow"
                         />
