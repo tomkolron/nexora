@@ -2,10 +2,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Text } from '@chakra-ui/react';
 import NextLink from 'next/link';
-import { usePathname } from 'next/navigation';
 import NavBar from '@/components/NavBar';
 import NexoraLogo from '@/components/NexoraLogo';
 import LogoutButton from '@/components/LogoutButton';
+import MobileTabBar from '@/components/MobileTabBar';
 import DeviceWidget from '@/components/DeviceWidget';
 import {
   DeviceDashboard, getDeviceDashboard, listDevices, listTemplates, Template, useGetUser,
@@ -29,15 +29,19 @@ export default function DashboardPage() {
 
   // containerRef is on a permanent outer wrapper so ResizeObserver always
   // observes the same element, regardless of which layout branch renders.
+  // Use window.innerWidth throughout (not contentRect) so Capacitor WebView
+  // always gets the real CSS viewport width, not a potentially miscalculated
+  // element width.
   const containerRef = useRef<HTMLDivElement>(null);
-  const [isWide, setIsWide] = useState(true);
+  const [isWide, setIsWide] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 560 : true
+  );
   useEffect(() => {
+    const update = () => setIsWide(window.innerWidth >= 560);
+    const obs = new ResizeObserver(update);
     const el = containerRef.current;
-    if (!el) return;
-    const obs = new ResizeObserver(entries => {
-      setIsWide(entries[0].contentRect.width >= 560);
-    });
-    obs.observe(el);
+    if (el) obs.observe(el);
+    update(); // fire immediately on mount
     return () => obs.disconnect();
   }, []);
 
@@ -116,7 +120,7 @@ export default function DashboardPage() {
 
   // Single permanent outer wrapper — ResizeObserver always observes this element.
   return (
-    <div ref={containerRef} style={{ background: '#0e0f13' }}>
+    <div ref={containerRef} style={{ background: '#0e0f13', width: '100%' }}>
       {(isLoading || loading) ? (
         // Loading state: always show wide chrome while waiting
         <>
@@ -223,35 +227,6 @@ export default function DashboardPage() {
           <MobileTabBar />
         </div>
       )}
-    </div>
-  );
-}
-
-
-function MobileTabBar() {
-  const pathname = usePathname();
-  const tabs = [
-    { href: '/dashboard', label: 'Home' },
-    { href: '/rooms', label: 'Rooms' },
-  ];
-  return (
-    <div style={{ borderTop: '2px solid #21242c', display: 'flex', flexShrink: 0 }}>
-      {tabs.map(t => {
-        const active = pathname.startsWith(t.href);
-        return (
-          <NextLink
-            key={t.href} href={t.href}
-            style={{
-              flex: 1, padding: '13px 0', textAlign: 'center',
-              fontSize: 13, fontWeight: active ? 800 : 700,
-              color: active ? '#a78bfa' : '#6b7280',
-              textDecoration: 'none',
-            }}
-          >
-            {t.label}
-          </NextLink>
-        );
-      })}
     </div>
   );
 }
