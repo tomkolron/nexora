@@ -3,39 +3,25 @@ import { useEffect, useState } from 'react';
 import {
   Box, Button, FormControl, FormLabel, Heading, HStack, Input,
   Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter,
-  ModalHeader, ModalOverlay, SimpleGrid, Text, Tooltip, useDisclosure,
+  ModalHeader, ModalOverlay, SimpleGrid, Text, useDisclosure,
 } from '@chakra-ui/react';
 import { useRouter } from 'next/navigation';
 import NextLink from 'next/link';
 import NavBar from '@/components/NavBar';
 import {
   createDevice, createTemplate, deleteDevice, deleteTemplate,
-  getDeviceDashboard, listDevices, listTemplates, Template,
+  listDevices, listTemplates, Template,
 } from '@/lib/api';
 
 export default function RoomsPage() {
   const [rooms, setRooms] = useState<Template[]>([]);
-  const [statuses, setStatuses] = useState<Record<string, 'online' | 'offline'>>({});
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState('');
   const router = useRouter();
   const { isOpen, onOpen, onClose } = useDisclosure();
 
   useEffect(() => {
-    Promise.all([listTemplates(), listDevices()])
-      .then(async ([tmpls, devices]) => {
-        setRooms(tmpls);
-        const entries = await Promise.allSettled(devices.map(d => getDeviceDashboard(d.id)));
-        const map: Record<string, 'online' | 'offline'> = {};
-        entries.forEach((r, i) => {
-          if (r.status === 'fulfilled') {
-            const s = r.value.states['status'];
-            map[devices[i].template_id] = s === 'online' ? 'online' : 'offline';
-          }
-        });
-        setStatuses(map);
-      })
-      .finally(() => setLoading(false));
+    listTemplates().then(setRooms).finally(() => setLoading(false));
   }, []);
 
   const handleCreate = async () => {
@@ -73,27 +59,14 @@ export default function RoomsPage() {
               </Box>
             ) : (
               <SimpleGrid columns={{ base: 1, sm: 2, lg: 3, '2xl': 4 }} spacing={4}>
-                {rooms.map(r => {
-                  const status = statuses[r.id];
-                  return (
+                {rooms.map(r => (
                     <Box
                       key={r.id}
                       borderWidth={1} borderRadius="xl" overflow="hidden"
                       display="flex" flexDirection="column"
                     >
                       <Box px={4} pt={4} pb={3} flex={1}>
-                        <HStack spacing={2} mb={1} align="center">
-                          <Text fontWeight="semibold" fontSize="md" noOfLines={1}>{r.name}</Text>
-                          <Tooltip
-                            label={status === 'online' ? 'Device online' : 'Device offline'}
-                            placement="top"
-                          >
-                            <Box
-                              w={2} h={2} borderRadius="full" flexShrink={0}
-                              bg={status === 'online' ? 'green.400' : 'orange.400'}
-                            />
-                          </Tooltip>
-                        </HStack>
+                        <Text fontWeight="semibold" fontSize="md" noOfLines={1} mb={1}>{r.name}</Text>
                         <Text fontSize="xs" color="gray.600" fontFamily="mono" noOfLines={1}>{r.id}</Text>
                       </Box>
                       <HStack px={4} pb={4} spacing={2}>
@@ -105,8 +78,7 @@ export default function RoomsPage() {
                         </Button>
                       </HStack>
                     </Box>
-                  );
-                })}
+                ))}
               </SimpleGrid>
             )}
           </>

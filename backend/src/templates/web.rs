@@ -1,10 +1,8 @@
 use actix_web::{web, HttpRequest, HttpResponse};
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::HashMap;
 
 use crate::db::DbPool;
-use crate::devices::db::get_device_states_for_device;
 use crate::users::require_auth;
 use super::db::{
     create_component, create_managed_device, create_template, delete_component,
@@ -194,21 +192,11 @@ pub async fn get_device_api(pool: web::Data<DbPool>, req: HttpRequest, path: web
 
     let components = list_components(conn, &template.id).unwrap_or_default();
 
-    // Build state map: topic_suffix -> state
-    let raw_states = get_device_states_for_device(conn, &user.id, &device.id).unwrap_or_default();
-    let prefix = format!("{}/", device.id);
-    let states: HashMap<String, String> = raw_states
-        .into_iter()
-        .filter_map(|s| {
-            s.device_id.strip_prefix(&prefix).map(|suffix| (suffix.to_string(), s.state))
-        })
-        .collect();
-
     HttpResponse::Ok().json(json!({
         "device": device,
         "template": template,
         "components": components,
-        "states": states,
+        "states": {},
     }))
 }
 

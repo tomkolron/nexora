@@ -4,22 +4,20 @@ import mqtt, { MqttClient } from 'mqtt';
 export type Messages = Record<string, string>;
 export type Timestamps = Record<string, number>;
 
-export function useMqtt(userId: string | undefined) {
+export function useMqtt(userId: string | undefined, mqttSecret: string | undefined) {
   const clientRef = useRef<MqttClient | null>(null);
   const [connected, setConnected] = useState(false);
   const [messages, setMessages] = useState<Messages>({});
   const [timestamps, setTimestamps] = useState<Timestamps>({});
 
   useEffect(() => {
-    if (!userId) return;
+    if (!userId || !mqttSecret) return;
 
     const brokerUrl = process.env.NEXT_PUBLIC_MQTT_URL!;
-    const mqttUser  = process.env.NEXT_PUBLIC_MQTT_USER!;
-    const mqttPass  = process.env.NEXT_PUBLIC_MQTT_PASSWORD!;
 
     const client = mqtt.connect(brokerUrl, {
-      username: mqttUser,
-      password: mqttPass,
+      username: userId,
+      password: mqttSecret,
       clientId: `nexora-web-${userId.slice(0, 8)}-${Date.now()}`,
       clean: true,
     });

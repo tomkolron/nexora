@@ -20,6 +20,7 @@ import {
   getDeviceDashboard, getTemplate, listDevices, updateComponent, updateTemplate, useGetUser,
 } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
+import { PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 
 function slugify(s: string) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'component';
@@ -53,9 +54,8 @@ function generateCode(user: User, device: ManagedDevice, components: TemplateCom
   const base = `home/${user.id}/devices/${device.id}`;
 
   const topicLines = [
-    `const char* TOPIC_STATUS = "${base}/status";`,
-    `const char* TOPIC_PING   = "${base}/ping";`,
-    `const char* TOPIC_PONG   = "${base}/pong";`,
+    `const char* TOPIC_PING = "${base}/ping";`,
+    `const char* TOPIC_PONG = "${base}/pong";`,
     ...components.flatMap(c => {
       const lines = [`const char* TOPIC_${slugify(c.label).toUpperCase()} = "${base}/${c.topic_suffix}";`];
       if (c.cmd_suffix) lines.push(`const char* TOPIC_${slugify(c.label).toUpperCase()}_CMD = "${base}/${c.cmd_suffix}";`);
@@ -115,7 +115,7 @@ ${callbackBody}
 ${publishHelpers ? `\n// Sensor helpers\n${publishHelpers}\n` : ''}
 void reconnect() {
   while (!client.connected()) {
-    if (client.connect(DEVICE_ID, MQTT_USER, MQTT_PASS, TOPIC_STATUS, 0, true, "offline")) {
+    if (client.connect(DEVICE_ID, MQTT_USER, MQTT_PASS)) {
       client.subscribe(TOPIC_PING);
 ${subscribeLines}
     } else { delay(2000); }
@@ -145,11 +145,10 @@ export default function RoomPage() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { user } = useGetUser();
-  const { connected, messages, timestamps, publish } = useMqtt(user?.id);
+  const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret);
   const [, setTick] = useState(0);
-  // Re-render every 10 s so stale-status checks update without needing an MQTT message
   useEffect(() => {
-    const id = setInterval(() => setTick(t => t + 1), 10_000);
+    const id = setInterval(() => setTick(t => t + 1), STATUS_TICK_MS);
     return () => clearInterval(id);
   }, []);
 
@@ -212,19 +211,11 @@ export default function RoomPage() {
     setOptimisticStates(prev => ({ ...prev, [stateSuffix]: value }));
   };
 
-  // pong is a separate topic that is NEVER retained, so its timestamp is always
-  // from a live device response — no retained-message confusion possible.
-  // Timeout is 35 s (slightly over the 30 s ping interval).
-  const PONG_TIMEOUT_MS = 35_000;
   const deviceStatus: 'online' | 'offline' = (() => {
     if (!device || !user) return 'offline';
-    const pongTopic   = `home/${user.id}/devices/${device.id}/pong`;
-    const statusTopic = `home/${user.id}/devices/${device.id}/status`;
-    if (messages[statusTopic] === 'offline') return 'offline';
-    const pongTs = timestamps[pongTopic];
-    if (pongTs) return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
-    if (optimisticStates['status'] === 'offline') return 'offline';
-    return 'offline';
+    const pongTs = timestamps[`home/${user.id}/devices/${device.id}/pong`];
+    if (!pongTs) return 'offline';
+    return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
   })();
   const deviceOnline = deviceStatus === 'online';
 
@@ -238,7 +229,7 @@ export default function RoomPage() {
     if (!device || !user) return;
     const id = setInterval(() => {
       if (connected) publish(`home/${user.id}/devices/${device.id}/ping`, '1');
-    }, 30_000);
+    }, PING_INTERVAL_MS);
     return () => clearInterval(id);
   }, [device?.id, user?.id, connected]); // eslint-disable-line react-hooks/exhaustive-deps
 

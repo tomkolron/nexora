@@ -9,13 +9,14 @@ import {
   DeviceDashboard, getDeviceDashboard, listDevices, listTemplates, Template, useGetUser,
 } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
+import { PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 
 export default function DashboardPage() {
   const { user, isLoading } = useGetUser();
-  const { connected, messages, timestamps, publish } = useMqtt(user?.id);
+  const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret);
   const [, setTick] = useState(0);
   useEffect(() => {
-    const id = setInterval(() => setTick(t => t + 1), 10_000);
+    const id = setInterval(() => setTick(t => t + 1), STATUS_TICK_MS);
     return () => clearInterval(id);
   }, []);
 
@@ -24,7 +25,7 @@ export default function DashboardPage() {
   const [optimisticStates, setOptimisticStates] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
 
-  const PONG_TIMEOUT_MS = 35_000;
+
 
   useEffect(() => {
     if (!user) return;
@@ -54,13 +55,9 @@ export default function DashboardPage() {
     ?? dashboards[Object.keys(dashboards).find(k => dashboards[k].device.id === deviceId) ?? '']?.states[topicSuffix];
 
   const getDeviceStatus = (deviceId: string): 'online' | 'offline' => {
-    const pongTopic   = `home/${user?.id}/devices/${deviceId}/pong`;
-    const statusTopic = `home/${user?.id}/devices/${deviceId}/status`;
-    if (messages[statusTopic] === 'offline') return 'offline';
-    const pongTs = timestamps[pongTopic];
-    if (pongTs) return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
-    if (getState(deviceId, 'status') === 'offline') return 'offline';
-    return 'offline';
+    const pongTs = timestamps[`home/${user?.id}/devices/${deviceId}/pong`];
+    if (!pongTs) return 'offline';
+    return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
   };
 
   const deviceIds = useMemo(() => Object.values(dashboards).map(b => b.device.id), [dashboards]);
@@ -73,7 +70,7 @@ export default function DashboardPage() {
     if (!user || deviceIds.length === 0) return;
     const interval = setInterval(() => {
       if (connected) deviceIds.forEach(id => publish(`home/${user.id}/devices/${id}/ping`, '1'));
-    }, 30_000);
+    }, PING_INTERVAL_MS);
     return () => clearInterval(interval);
   }, [deviceIds.join(','), connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
