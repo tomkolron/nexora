@@ -13,7 +13,8 @@ import {
   DeviceDashboard, getDeviceDashboard, listDevices, listTemplates, reorderHome, Template, useGetUser,
 } from '@/lib/api';
 import {
-  applyCommand, buildCatalog, Command, flattenCatalog, listCommands,
+  ActionState, applyActions, applyCommand, buildCatalog, Command,
+  flattenCatalog, listCommands, roomActions,
 } from '@/lib/commands';
 import { useMqtt } from '@/hooks/useMqtt';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
@@ -136,6 +137,12 @@ export default function DashboardPage() {
     appliedTimer.current = setTimeout(() => setAppliedCmdId(null), 900);
   };
 
+  // Per-room "All on" / "All off" — applies to every controllable device in the room.
+  const runRoomAction = (roomId: string, target: ActionState) => {
+    if (!user) return;
+    applyActions(roomActions(catalog, roomId, target), catalog, handleCommand, getState);
+  };
+
   // ── Home layout: rooms + the (optional) commands block, all draggable ───────
   // The commands block is interleaved among the rooms at `commandsPos`.
   type HomeItem =
@@ -186,6 +193,7 @@ export default function DashboardPage() {
             connected={FORCE_CONNECTED || (connected && devOnline)}
             getState={getState}
             onCommand={handleCommand}
+            onRoomAction={runRoomAction}
           />
         );
       })())}

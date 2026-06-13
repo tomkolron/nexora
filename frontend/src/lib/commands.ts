@@ -167,8 +167,23 @@ function applyDeviceAction(
 }
 
 /**
+ * Apply a map of device-key → target. Devices that are no longer in the
+ * catalog (e.g. deleted) are skipped.
+ */
+export function applyActions(
+  actions: Record<string, ActionState>,
+  catalog: Record<string, CatalogDevice>,
+  send: SendCommand,
+  getState: GetState,
+): void {
+  Object.entries(actions).forEach(([key, target]) => {
+    const dev = catalog[key];
+    if (dev) applyDeviceAction(dev, target, send, getState);
+  });
+}
+
+/**
  * Run a command: apply every device action to live device state.
- * Devices that are no longer in the catalog (e.g. deleted) are skipped.
  */
 export function applyCommand(
   cmd: Command,
@@ -176,10 +191,23 @@ export function applyCommand(
   send: SendCommand,
   getState: GetState,
 ): void {
-  Object.entries(cmd.actions).forEach(([key, target]) => {
-    const dev = catalog[key];
-    if (dev) applyDeviceAction(dev, target, send, getState);
+  applyActions(cmd.actions, catalog, send, getState);
+}
+
+/**
+ * Build an on/off actions map covering every controllable device in one room.
+ * Used by the per-room "All on" / "All off" quick menu.
+ */
+export function roomActions(
+  catalog: Record<string, CatalogDevice>,
+  roomId: string,
+  target: ActionState,
+): Record<string, ActionState> {
+  const actions: Record<string, ActionState> = {};
+  Object.values(catalog).forEach(dev => {
+    if (dev.roomId === roomId) actions[dev.key] = target;
   });
+  return actions;
 }
 
 // ── Persistence (backend API, scoped to the authenticated user) ──────────────

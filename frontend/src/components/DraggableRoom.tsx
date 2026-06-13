@@ -1,7 +1,11 @@
 'use client';
+import { useState } from 'react';
 import { Reorder, useDragControls } from 'framer-motion';
 import DeviceWidget from '@/components/DeviceWidget';
 import { DeviceDashboard, Template } from '@/lib/api';
+import { ActionState } from '@/lib/commands';
+
+const CONTROLLABLE = ['toggle', 'ac', 'tv'];
 
 type Props = {
   room: Template;
@@ -13,6 +17,8 @@ type Props = {
   connected: boolean;
   getState: (deviceId: string, topicSuffix: string) => string | undefined;
   onCommand: (deviceId: string, cmdSuffix: string, value: string) => void;
+  /** Apply All on / All off to every controllable device in this room. */
+  onRoomAction: (roomId: string, target: ActionState) => void;
 };
 
 function GripIcon() {
@@ -30,12 +36,45 @@ function GripIcon() {
   );
 }
 
-export default function DraggableRoom({ room, board, layout, online, connected, getState, onCommand }: Props) {
+function DotsIcon() {
+  return (
+    <svg width={16} height={16} viewBox="0 0 16 16" aria-hidden style={{ display: 'block' }}>
+      <g fill="#9aa1ad">
+        <circle cx={8} cy={3} r={1.5} />
+        <circle cx={8} cy={8} r={1.5} />
+        <circle cx={8} cy={13} r={1.5} />
+      </g>
+    </svg>
+  );
+}
+
+export default function DraggableRoom({ room, board, layout, online, connected, getState, onCommand, onRoomAction }: Props) {
   const controls = useDragControls();
+  const [menuOpen, setMenuOpen] = useState(false);
   const isWide = layout === 'wide';
 
   const sortedComponents = [...board.components].sort((a, b) =>
     a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x
+  );
+  const hasControllable = board.components.some(c => CONTROLLABLE.includes(c.component_type));
+
+  const runRoom = (target: ActionState) => {
+    setMenuOpen(false);
+    onRoomAction(room.id, target);
+  };
+
+  const menuItem = (label: string, dotColor: string, onClick: () => void) => (
+    <button
+      onClick={onClick}
+      style={{
+        display: 'flex', alignItems: 'center', gap: 9, width: '100%', textAlign: 'left',
+        padding: '9px 12px', borderRadius: 8, border: 'none', background: 'transparent',
+        color: '#e8eaf0', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
+      }}
+    >
+      <span style={{ width: 8, height: 8, borderRadius: '50%', background: dotColor, flexShrink: 0 }} />
+      {label}
+    </button>
   );
 
   return (
@@ -63,6 +102,36 @@ export default function DraggableRoom({ room, board, layout, online, connected, 
           width: isWide ? 9 : 8, height: isWide ? 9 : 8, borderRadius: '50%', flexShrink: 0,
           background: online ? '#34d27b' : '#6f7787',
         }} />
+
+        {hasControllable && (
+          <div style={{ marginLeft: 'auto', position: 'relative', flexShrink: 0 }}>
+            <button
+              onClick={() => connected && setMenuOpen(v => !v)}
+              aria-label="Room actions"
+              style={{
+                width: 30, height: 30, borderRadius: 9, border: '2px solid #2c313c',
+                background: '#1b1e26', cursor: connected ? 'pointer' : 'default',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                opacity: connected ? 1 : 0.45, fontFamily: 'inherit',
+              }}
+            >
+              <DotsIcon />
+            </button>
+            {menuOpen && (
+              <>
+                <div onClick={() => setMenuOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 40 }} />
+                <div style={{
+                  position: 'absolute', right: 0, top: 'calc(100% + 6px)', zIndex: 41,
+                  minWidth: 150, padding: 4, background: '#1b1e26', border: '2px solid #2c313c',
+                  borderRadius: 12, boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
+                }}>
+                  {menuItem('All on', '#34d27b', () => runRoom('on'))}
+                  {menuItem('All off', '#ef7a6e', () => runRoom('off'))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {board.components.length === 0 ? (
