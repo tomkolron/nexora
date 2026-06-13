@@ -1,0 +1,202 @@
+import { api, DeviceDashboard, Template, TemplateComponent } from '@/lib/api';
+
+// ── Types ───────────────────────────────────────────────────────────────────
+
+export type CommandIcon = 'moon' | 'power' | 'bolt' | 'home' | 'sun' | 'film';
+
+/** A device's target within a command. Absent key = Ignore (device untouched). */
+export type ActionState = 'on' | 'off';
+
+export type Command = {
+  id: string;
+  name: string;
+  icon: CommandIcon;
+  color: string;
+  /** Map of catalog device key → target state. */
+  actions: Record<string, ActionState>;
+};
+
+// ── Tokens ────────────────────────────────────────────────────────────────────
+
+export const COMMAND_ICONS: CommandIcon[] = ['moon', 'power', 'bolt', 'home', 'sun', 'film'];
+
+export const COMMAND_COLORS = [
+  '#a78bfa', // purple (default)
+  '#6fb7f0', // blue
+  '#6ee7b7', // green
+  '#f0b86e', // amber
+  '#ef7a6e', // red
+  '#8b94a4', // slate
+];
+
+export const DEFAULT_ICON: CommandIcon = 'moon';
+export const DEFAULT_COLOR = '#a78bfa';
+
+// ── Device catalog ──────────────────────────────────────────────────────────
+// A "command device" is any controllable component (toggle / ac / tv) belonging
+// to a room. Gauges and plain sensors are read-only and therefore excluded.
+
+export type CatalogDevice = {
+  /** Stable key used in Command.actions — the component id. */
+  key: string;
+  name: string;
+  roomId: string;
+  roomName: string;
+  deviceId: string;
+  componentType: TemplateComponent['component_type'];
+  topicSuffix: string;
+  cmdSuffix: string | null;
+};
+
+export type CatalogRoom = {
+  roomId: string;
+  roomName: string;
+  devices: CatalogDevice[];
+};
+
+const CONTROLLABLE: TemplateComponent['component_type'][] = ['toggle', 'ac', 'tv'];
+
+/**
+ * Build the catalog of controllable devices, grouped by room, from the loaded
+ * dashboards. `rooms` provides ordering/labels; `dashboards` is keyed by template id.
+ */
+export function buildCatalog(
+  rooms: Template[],
+  dashboards: Record<string, DeviceDashboard>,
+): CatalogRoom[] {
+  return rooms
+    .map(room => {
+      const board = dashboards[room.id];
+      if (!board) return null;
+      const devices: CatalogDevice[] = board.components
+        .filter(c => CONTROLLABLE.includes(c.component_type))
+        .sort((a, b) => (a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x))
+        .map(c => ({
+          key: c.id,
+          name: c.label,
+          roomId: room.id,
+          roomName: room.name,
+          deviceId: board.device.id,
+          componentType: c.component_type,
+          topicSuffix: c.topic_suffix,
+          cmdSuffix: c.cmd_suffix,
+        }));
+      if (devices.length === 0) return null;
+      return { roomId: room.id, roomName: room.name, devices };
+    })
+    .filter((r): r is CatalogRoom => r !== null);
+}
+
+/** Flat lookup of every catalog device by its key. */
+export function flattenCatalog(catalog: CatalogRoom[]): Record<string, CatalogDevice> {
+  const map: Record<string, CatalogDevice> = {};
+  catalog.forEach(room => room.devices.forEach(d => { map[d.key] = d; }));
+  return map;
+}
+
+// ── Summary text ──────────────────────────────────────────────────────────────
+
+export function commandSummary(cmd: Command): string {
+  const vals = Object.values(cmd.actions);
+  const on = vals.filter(v => v === 'on').length;
+  const off = vals.filter(v => v === 'off').length;
+  const total = on + off;
+  if (total === 0) return 'No devices set';
+  if (off === 0) return `Turns ${on} device${on === 1 ? '' : 's'} on`;
+  if (on === 0) return `Turns ${off} device${off === 1 ? '' : 's'} off`;
+  return `${on} on · ${off} off`;
+}
+
+export function isCommandValid(name: string, actions: Record<string, ActionState>): boolean {
+  return name.trim().length > 0 && Object.keys(actions).length > 0;
+}
+
+// ── Apply (the actual multi-device control) ─────────────────────────────────
+
+type Publish = (topic: string, message: string) => void;
+type GetState = (deviceId: string, topicSuffix: string) => string | undefined;
+
+/**
+ * Apply a single device action by publishing the appropriate MQTT command.
+ * Mirrors DeviceWidget's control semantics so a command produces exactly the
+ * same effect as tapping the widget by hand.
+ */
+function applyDeviceAction(
+  userId: string,
+  dev: CatalogDevice,
+  target: ActionState,
+  publish: Publish,
+  getState: GetState,
+): void {
+  const value = target === 'on' ? 'ON' : 'OFF';
+  const base = `home/${userId}/devices/${dev.deviceId}`;
+
+  if (dev.componentType === 'toggle') {
+    publish(`${base}/${dev.cmdSuffix ?? 'cmd'}`, value);
+    return;
+  }
+
+  if (dev.componentType === 'tv') {
+    publish(`${base}/${dev.topicSuffix}/power_cmd`, value);
+    return;
+  }
+
+  if (dev.componentType === 'ac') {
+    if (target === 'off') {
+      publish(`${base}/${dev.topicSuffix}/power_cmd`, 'OFF');
+      return;
+    }
+    // Turning the AC on: the unit can't report its real settings back, so push
+    // the values the app would show too — keeping display ⇄ unit in sync, exactly
+    // like DeviceWidget.toggleAcPower.
+    const sub = (s: string) => getState(dev.deviceId, `${dev.topicSuffix}/${s}`);
+    const temp = parseInt(sub('temp') ?? '22', 10) || 22;
+    const mode = sub('mode') ?? 'Cool';
+    const fan = sub('fan') ?? 'Auto';
+    const swing = sub('swing') ?? 'Off';
+    publish(`${base}/${dev.topicSuffix}/power_cmd`, 'ON');
+    publish(`${base}/${dev.topicSuffix}/temp_cmd`, String(temp));
+    publish(`${base}/${dev.topicSuffix}/mode_cmd`, mode);
+    publish(`${base}/${dev.topicSuffix}/fan_cmd`, fan);
+    publish(`${base}/${dev.topicSuffix}/swing_cmd`, swing);
+  }
+}
+
+/**
+ * Run a command: apply every device action to live device state.
+ * Devices that are no longer in the catalog (e.g. deleted) are skipped.
+ */
+export function applyCommand(
+  userId: string,
+  cmd: Command,
+  catalog: Record<string, CatalogDevice>,
+  publish: Publish,
+  getState: GetState,
+): void {
+  Object.entries(cmd.actions).forEach(([key, target]) => {
+    const dev = catalog[key];
+    if (dev) applyDeviceAction(userId, dev, target, publish, getState);
+  });
+}
+
+// ── Persistence (backend API, scoped to the authenticated user) ──────────────
+
+export type CommandInput = Omit<Command, 'id'>;
+
+export async function listCommands(): Promise<Command[]> {
+  const res = await api.get('/commands');
+  return res.data;
+}
+
+export async function createCommand(input: CommandInput): Promise<Command> {
+  const res = await api.post('/commands', input);
+  return res.data;
+}
+
+export async function updateCommand(id: string, input: CommandInput): Promise<void> {
+  await api.put(`/commands/${id}`, input);
+}
+
+export async function deleteCommand(id: string): Promise<void> {
+  await api.delete(`/commands/${id}`);
+}

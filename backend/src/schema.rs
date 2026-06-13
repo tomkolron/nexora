@@ -1,6 +1,18 @@
 // @generated automatically by Diesel CLI.
 
 diesel::table! {
+    commands (id) {
+        id -> Text,
+        user_id -> Text,
+        name -> Text,
+        icon -> Text,
+        color -> Text,
+        actions -> Text,
+        created_at -> Timestamp,
+    }
+}
+
+diesel::table! {
     device_states (user_id, device_id) {
         user_id -> Text,
         device_id -> Text,
@@ -57,6 +69,7 @@ diesel::table! {
     }
 }
 
+diesel::joinable!(commands -> users (user_id));
 diesel::joinable!(device_states -> users (user_id));
 diesel::joinable!(managed_devices -> templates (template_id));
 diesel::joinable!(managed_devices -> users (user_id));
@@ -64,6 +77,7 @@ diesel::joinable!(template_components -> templates (template_id));
 diesel::joinable!(templates -> users (user_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
+    commands,
     device_states,
     managed_devices,
     template_components,

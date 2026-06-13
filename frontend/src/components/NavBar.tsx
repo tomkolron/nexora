@@ -6,6 +6,7 @@ import NexoraLogo from '@/components/NexoraLogo';
 
 const links = [
   { href: '/dashboard', label: 'Home' },
+  { href: '/commands', label: 'Commands' },
   { href: '/rooms', label: 'Rooms' },
 ];
 

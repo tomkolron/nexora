@@ -6,6 +6,7 @@ export default function MobileTabBar() {
   const pathname = usePathname();
   const tabs = [
     { href: '/dashboard', label: 'Home' },
+    { href: '/commands', label: 'Commands' },
     { href: '/rooms', label: 'Rooms' },
   ];
   return (

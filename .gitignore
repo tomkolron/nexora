@@ -31,3 +31,6 @@ certs/
 # IDE
 .vscode/
 .idea/
+
+# Claude artifacts
+claude_design/

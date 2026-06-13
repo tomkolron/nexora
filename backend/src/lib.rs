@@ -1,3 +1,4 @@
+pub mod commands;
 pub mod db;
 pub mod devices;
 pub mod schema;

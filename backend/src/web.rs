@@ -2,6 +2,7 @@ use actix_cors::Cors;
 use actix_web::{http, web, App, HttpResponse, HttpServer};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
 
+use crate::commands::{create_command_api, delete_command_api, list_commands_api, update_command_api};
 use crate::db::{build_pool, run_migrations};
 use crate::devices::{control_led_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api, upsert_device_state};
 use crate::templates::{
@@ -114,6 +115,11 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .route("/devices/{id}", web::get().to(get_device_api))
             .route("/devices/{id}", web::put().to(update_device_api))
             .route("/devices/{id}", web::delete().to(delete_device_api))
+            // Commands (cross-room scenes)
+            .route("/commands", web::get().to(list_commands_api))
+            .route("/commands", web::post().to(create_command_api))
+            .route("/commands/{id}", web::put().to(update_command_api))
+            .route("/commands/{id}", web::delete().to(delete_command_api))
             // MQTT auth (internal — called by mosquitto-go-auth)
             .route("/mqtt/auth", web::post().to(mqtt_auth_api))
             .route("/mqtt/superuser", web::post().to(mqtt_superuser_api))

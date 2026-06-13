@@ -1,0 +1,57 @@
+use diesel::prelude::*;
+use diesel::sqlite::SqliteConnection;
+use uuid::Uuid;
+
+use crate::schema::commands;
+use super::models::{Command, NewCommand};
+
+pub fn list_commands(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Vec<Command>> {
+    commands::table
+        .filter(commands::user_id.eq(user_id))
+        .order(commands::created_at.asc())
+        .load(conn)
+}
+
+pub fn create_command(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    name: &str,
+    icon: &str,
+    color: &str,
+    actions: &str,
+) -> QueryResult<Command> {
+    let new = NewCommand {
+        id: Uuid::new_v4().to_string(),
+        user_id: user_id.to_string(),
+        name: name.to_string(),
+        icon: icon.to_string(),
+        color: color.to_string(),
+        actions: actions.to_string(),
+    };
+    diesel::insert_into(commands::table).values(&new).execute(conn)?;
+    commands::table.find(&new.id).first(conn)
+}
+
+pub fn update_command(
+    conn: &mut SqliteConnection,
+    id: &str,
+    user_id: &str,
+    name: &str,
+    icon: &str,
+    color: &str,
+    actions: &str,
+) -> QueryResult<usize> {
+    diesel::update(commands::table.filter(commands::id.eq(id).and(commands::user_id.eq(user_id))))
+        .set((
+            commands::name.eq(name),
+            commands::icon.eq(icon),
+            commands::color.eq(color),
+            commands::actions.eq(actions),
+        ))
+        .execute(conn)
+}
+
+pub fn delete_command(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<usize> {
+    diesel::delete(commands::table.filter(commands::id.eq(id).and(commands::user_id.eq(user_id))))
+        .execute(conn)
+}
