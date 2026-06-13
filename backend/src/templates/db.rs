@@ -1,8 +1,9 @@
+use diesel::dsl::max;
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 use uuid::Uuid;
 
-use crate::schema::{managed_devices, template_components, templates};
+use crate::schema::{managed_devices, template_components, templates, users};
 use super::models::{
     ManagedDevice, NewManagedDevice, NewTemplate, NewTemplateComponent, Template, TemplateComponent,
 };
@@ -10,7 +11,18 @@ use super::models::{
 // ── Templates ─────────────────────────────────────────────────────────────────
 
 pub fn create_template(conn: &mut SqliteConnection, user_id: &str, name: &str) -> QueryResult<Template> {
-    let new = NewTemplate { id: Uuid::new_v4().to_string(), user_id: user_id.to_string(), name: name.to_string() };
+    // Append new rooms at the end of the user's current order.
+    let next_pos = templates::table
+        .filter(templates::user_id.eq(user_id))
+        .select(max(templates::position))
+        .first::<Option<i32>>(conn)?
+        .map_or(0, |m| m + 1);
+    let new = NewTemplate {
+        id: Uuid::new_v4().to_string(),
+        user_id: user_id.to_string(),
+        name: name.to_string(),
+        position: next_pos,
+    };
     diesel::insert_into(templates::table).values(&new).execute(conn)?;
     templates::table.find(&new.id).first(conn)
 }
@@ -18,8 +30,35 @@ pub fn create_template(conn: &mut SqliteConnection, user_id: &str, name: &str) -
 pub fn list_templates(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Vec<Template>> {
     templates::table
         .filter(templates::user_id.eq(user_id))
-        .order(templates::created_at.desc())
+        .order((templates::position.asc(), templates::created_at.desc()))
         .load(conn)
+}
+
+/// Persist a new home-screen order. `ids` is the ordered list of home items:
+/// template ids plus an optional `"commands"` sentinel for the custom-commands
+/// block. Rooms get a contiguous position by their order among rooms; the
+/// commands block's slot (its index in `ids`) is stored on the user.
+pub fn reorder_home(conn: &mut SqliteConnection, user_id: &str, ids: &[String]) -> QueryResult<()> {
+    conn.transaction(|conn| {
+        let mut room_idx: i32 = 0;
+        let mut commands_pos: Option<i32> = None;
+        for (i, id) in ids.iter().enumerate() {
+            if id == "commands" {
+                commands_pos = Some(i as i32);
+            } else {
+                diesel::update(templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))))
+                    .set(templates::position.eq(room_idx))
+                    .execute(conn)?;
+                room_idx += 1;
+            }
+        }
+        if let Some(pos) = commands_pos {
+            diesel::update(users::table.filter(users::id.eq(user_id)))
+                .set(users::home_commands_position.eq(pos))
+                .execute(conn)?;
+        }
+        Ok(())
+    })
 }
 
 pub fn get_template(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<Option<Template>> {

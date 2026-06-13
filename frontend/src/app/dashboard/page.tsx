@@ -1,15 +1,20 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Reorder } from 'framer-motion';
 import { Text } from '@chakra-ui/react';
 import NextLink from 'next/link';
 import NavBar from '@/components/NavBar';
 import NexoraLogo from '@/components/NexoraLogo';
 import LogoutButton from '@/components/LogoutButton';
 import MobileTabBar from '@/components/MobileTabBar';
-import DeviceWidget from '@/components/DeviceWidget';
+import DraggableRoom from '@/components/DraggableRoom';
+import HomeCommands from '@/components/HomeCommands';
 import {
-  DeviceDashboard, getDeviceDashboard, listDevices, listTemplates, Template, useGetUser,
+  DeviceDashboard, getDeviceDashboard, listDevices, listTemplates, reorderHome, Template, useGetUser,
 } from '@/lib/api';
+import {
+  applyCommand, buildCatalog, Command, flattenCatalog, listCommands,
+} from '@/lib/commands';
 import { useMqtt } from '@/hooks/useMqtt';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 
@@ -25,13 +30,14 @@ export default function DashboardPage() {
   const [rooms, setRooms] = useState<Template[]>([]);
   const [dashboards, setDashboards] = useState<Record<string, DeviceDashboard>>({});
   const [optimisticStates, setOptimisticStates] = useState<Record<string, string>>({});
+  const [commands, setCommands] = useState<Command[]>([]);
+  const [commandsPos, setCommandsPos] = useState(0);
+  const [appliedCmdId, setAppliedCmdId] = useState<string | null>(null);
+  const appliedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loading, setLoading] = useState(true);
 
   // containerRef is on a permanent outer wrapper so ResizeObserver always
   // observes the same element, regardless of which layout branch renders.
-  // Use window.innerWidth throughout (not contentRect) so Capacitor WebView
-  // always gets the real CSS viewport width, not a potentially miscalculated
-  // element width.
   const containerRef = useRef<HTMLDivElement>(null);
   const [isWide, setIsWide] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 560 : true
@@ -66,6 +72,14 @@ export default function DashboardPage() {
       })
       .finally(() => setLoading(false));
   }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    setCommandsPos(user.home_commands_position ?? 0);
+    listCommands().then(setCommands).catch(e => console.error('[commands] load failed', e));
+  }, [user]);
+
+  useEffect(() => () => { if (appliedTimer.current) clearTimeout(appliedTimer.current); }, []);
 
   const getState = (deviceId: string, topicSuffix: string) =>
     messages[`home/${user?.id}/devices/${deviceId}/${topicSuffix}`]
@@ -103,8 +117,79 @@ export default function DashboardPage() {
   const roomBoards = useMemo(() =>
     rooms
       .map(r => ({ room: r, board: dashboards[r.id] ?? null }))
-      .filter(rb => rb.board !== null),
+      .filter((rb): rb is { room: Template; board: DeviceDashboard } => rb.board !== null),
     [rooms, dashboards]
+  );
+
+  // ── Custom commands pinned to home ──────────────────────────────────────────
+  const catalog = useMemo(() => flattenCatalog(buildCatalog(rooms, dashboards)), [rooms, dashboards]);
+  const homeCommands = useMemo(() => commands.filter(c => c.show_on_home), [commands]);
+
+  const runCommand = (cmd: Command) => {
+    if (!user) return;
+    // Route through handleCommand so each action publishes AND updates the
+    // optimistic state — the same as tapping the widgets, so the UI reflects
+    // the change immediately (and emulates the device echo locally).
+    applyCommand(cmd, catalog, handleCommand, getState);
+    setAppliedCmdId(cmd.id);
+    if (appliedTimer.current) clearTimeout(appliedTimer.current);
+    appliedTimer.current = setTimeout(() => setAppliedCmdId(null), 900);
+  };
+
+  // ── Home layout: rooms + the (optional) commands block, all draggable ───────
+  // The commands block is interleaved among the rooms at `commandsPos`.
+  type HomeItem =
+    | { key: 'commands'; kind: 'commands' }
+    | { key: string; kind: 'room'; room: Template; board: DeviceDashboard };
+
+  const homeItems: HomeItem[] = useMemo(() => {
+    const roomItems: HomeItem[] = roomBoards.map(({ room, board }) => ({ key: room.id, kind: 'room', room, board }));
+    if (homeCommands.length === 0) return roomItems;
+    const idx = Math.min(Math.max(commandsPos, 0), roomItems.length);
+    const items = [...roomItems];
+    items.splice(idx, 0, { key: 'commands', kind: 'commands' });
+    return items;
+  }, [roomBoards, homeCommands.length, commandsPos]);
+
+  const handleReorder = (newKeys: string[]) => {
+    const commandsIdx = newKeys.indexOf('commands');
+    const roomIds = newKeys.filter(k => k !== 'commands');
+    const byId = new Map(rooms.map(r => [r.id, r] as const));
+    const reordered = roomIds.map(id => byId.get(id)).filter((r): r is Template => Boolean(r));
+    const rest = rooms.filter(r => !roomIds.includes(r.id));
+    setRooms([...reordered, ...rest]);
+    if (commandsIdx >= 0) setCommandsPos(commandsIdx);
+    // Persist the full home order; append any rooms not currently displayed.
+    const persistKeys = [...newKeys, ...rest.map(r => r.id)];
+    reorderHome(persistKeys).catch(e => console.error('[home] reorder failed', e));
+  };
+
+  const homeLayout = (layout: 'wide' | 'narrow') => (
+    <Reorder.Group
+      axis="y"
+      as="div"
+      values={homeItems.map(it => it.key)}
+      onReorder={handleReorder}
+      style={{ listStyle: 'none', margin: 0, padding: 0 }}
+    >
+      {homeItems.map(it => it.kind === 'commands' ? (
+        <HomeCommands key="commands" commands={homeCommands} layout={layout} appliedId={appliedCmdId} onRun={runCommand} />
+      ) : (() => {
+        const devOnline = FORCE_CONNECTED || getDeviceStatus(it.board.device.id) === 'online';
+        return (
+          <DraggableRoom
+            key={it.room.id}
+            room={it.room}
+            board={it.board}
+            layout={layout}
+            online={devOnline}
+            connected={FORCE_CONNECTED || (connected && devOnline)}
+            getState={getState}
+            onCommand={handleCommand}
+          />
+        );
+      })())}
+    </Reorder.Group>
   );
 
   const emptyState = (
@@ -123,7 +208,6 @@ export default function DashboardPage() {
   return (
     <div ref={containerRef} style={{ background: '#0e0f13', width: '100%' }}>
       {(isLoading || loading) ? (
-        // Loading state: always show wide chrome while waiting
         <>
           <NavBar />
           <div style={{ padding: 24 }}>
@@ -135,44 +219,8 @@ export default function DashboardPage() {
         <div style={{ minHeight: '100dvh' }}>
           <NavBar />
           <div style={{ padding: 24 }}>
-            {roomBoards.length === 0 ? emptyState : roomBoards.map(({ room, board }) => {
-              const devOnline = FORCE_CONNECTED || getDeviceStatus(board.device.id) === 'online';
-              const sortedComponents = [...board.components].sort((a, b) =>
-                a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x
-              );
-              return (
-                <div key={room.id} style={{ marginBottom: 22 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 12 }}>
-                    <span style={{ fontSize: 16, fontWeight: 800, color: '#ffffff' }}>{room.name}</span>
-                    <div style={{
-                      width: 9, height: 9, borderRadius: '50%', flexShrink: 0,
-                      background: devOnline ? '#34d27b' : '#6f7787',
-                    }} />
-                  </div>
-                  {board.components.length === 0 ? (
-                    <p style={{ fontSize: 14, color: '#6f7787', margin: 0 }}>No components in this room yet.</p>
-                  ) : (
-                    <div style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
-                      gap: 12,
-                    }}>
-                      {sortedComponents.map(c => (
-                        <DeviceWidget
-                          key={c.id}
-                          component={c}
-                          state={getState(board.device.id, c.topic_suffix)}
-                          getState={(suffix) => getState(board.device.id, suffix)}
-                          connected={FORCE_CONNECTED || (connected && devOnline)}
-                          onCommand={(cmd, val) => handleCommand(board.device.id, cmd, val)}
-                          layout="wide"
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            {homeLayout('wide')}
+            {roomBoards.length === 0 && emptyState}
           </div>
         </div>
       ) : (
@@ -187,43 +235,9 @@ export default function DashboardPage() {
           </div>
 
           {/* Scrollable content */}
-          <div style={{ flex: 1, overflowY: 'auto', padding: '4px 16px 18px' }}>
-            {roomBoards.length === 0 ? (
-              <div style={{ paddingTop: 16 }}>{emptyState}</div>
-            ) : roomBoards.map(({ room, board }) => {
-              const devOnline = FORCE_CONNECTED || getDeviceStatus(board.device.id) === 'online';
-              const sortedComponents = [...board.components].sort((a, b) =>
-                a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x
-              );
-              return (
-                <div key={room.id} style={{ marginBottom: 18, marginTop: 16 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-                    <span style={{ fontSize: 15, fontWeight: 800, color: '#ffffff' }}>{room.name}</span>
-                    <div style={{
-                      width: 8, height: 8, borderRadius: '50%', flexShrink: 0,
-                      background: devOnline ? '#34d27b' : '#6f7787',
-                    }} />
-                  </div>
-                  {board.components.length === 0 ? (
-                    <p style={{ fontSize: 13, color: '#6f7787', margin: 0 }}>No components yet.</p>
-                  ) : (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 10 }}>
-                      {sortedComponents.map(c => (
-                        <DeviceWidget
-                          key={c.id}
-                          component={c}
-                          state={getState(board.device.id, c.topic_suffix)}
-                          getState={(suffix) => getState(board.device.id, suffix)}
-                          connected={FORCE_CONNECTED || (connected && devOnline)}
-                          onCommand={(cmd, val) => handleCommand(board.device.id, cmd, val)}
-                          layout="narrow"
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+          <div style={{ flex: 1, overflowY: 'auto', padding: '16px 16px 18px' }}>
+            {homeLayout('narrow')}
+            {roomBoards.length === 0 && <div style={{ paddingTop: homeCommands.length ? 0 : 16 }}>{emptyState}</div>}
           </div>
 
           {/* Bottom tab bar */}

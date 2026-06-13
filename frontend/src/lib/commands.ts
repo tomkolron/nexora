@@ -14,6 +14,8 @@ export type Command = {
   color: string;
   /** Map of catalog device key → target state. */
   actions: Record<string, ActionState>;
+  /** When true, the command appears as a one-tap button on the home screen. */
+  show_on_home: boolean;
 };
 
 // ── Tokens ────────────────────────────────────────────────────────────────────
@@ -113,37 +115,39 @@ export function isCommandValid(name: string, actions: Record<string, ActionState
 
 // ── Apply (the actual multi-device control) ─────────────────────────────────
 
-type Publish = (topic: string, message: string) => void;
+/**
+ * Issue a single device command identified by (deviceId, cmdSuffix, value).
+ * Callers wire this to the dashboard's handleCommand so a command run does the
+ * exact same publish + optimistic-state update as tapping the widget by hand.
+ */
+export type SendCommand = (deviceId: string, cmdSuffix: string, value: string) => void;
 type GetState = (deviceId: string, topicSuffix: string) => string | undefined;
 
 /**
- * Apply a single device action by publishing the appropriate MQTT command.
- * Mirrors DeviceWidget's control semantics so a command produces exactly the
- * same effect as tapping the widget by hand.
+ * Apply a single device action. Mirrors DeviceWidget's control semantics so a
+ * command produces exactly the same effect as tapping the widget by hand.
  */
 function applyDeviceAction(
-  userId: string,
   dev: CatalogDevice,
   target: ActionState,
-  publish: Publish,
+  send: SendCommand,
   getState: GetState,
 ): void {
   const value = target === 'on' ? 'ON' : 'OFF';
-  const base = `home/${userId}/devices/${dev.deviceId}`;
 
   if (dev.componentType === 'toggle') {
-    publish(`${base}/${dev.cmdSuffix ?? 'cmd'}`, value);
+    send(dev.deviceId, dev.cmdSuffix ?? 'cmd', value);
     return;
   }
 
   if (dev.componentType === 'tv') {
-    publish(`${base}/${dev.topicSuffix}/power_cmd`, value);
+    send(dev.deviceId, `${dev.topicSuffix}/power_cmd`, value);
     return;
   }
 
   if (dev.componentType === 'ac') {
     if (target === 'off') {
-      publish(`${base}/${dev.topicSuffix}/power_cmd`, 'OFF');
+      send(dev.deviceId, `${dev.topicSuffix}/power_cmd`, 'OFF');
       return;
     }
     // Turning the AC on: the unit can't report its real settings back, so push
@@ -154,11 +158,11 @@ function applyDeviceAction(
     const mode = sub('mode') ?? 'Cool';
     const fan = sub('fan') ?? 'Auto';
     const swing = sub('swing') ?? 'Off';
-    publish(`${base}/${dev.topicSuffix}/power_cmd`, 'ON');
-    publish(`${base}/${dev.topicSuffix}/temp_cmd`, String(temp));
-    publish(`${base}/${dev.topicSuffix}/mode_cmd`, mode);
-    publish(`${base}/${dev.topicSuffix}/fan_cmd`, fan);
-    publish(`${base}/${dev.topicSuffix}/swing_cmd`, swing);
+    send(dev.deviceId, `${dev.topicSuffix}/power_cmd`, 'ON');
+    send(dev.deviceId, `${dev.topicSuffix}/temp_cmd`, String(temp));
+    send(dev.deviceId, `${dev.topicSuffix}/mode_cmd`, mode);
+    send(dev.deviceId, `${dev.topicSuffix}/fan_cmd`, fan);
+    send(dev.deviceId, `${dev.topicSuffix}/swing_cmd`, swing);
   }
 }
 
@@ -167,15 +171,14 @@ function applyDeviceAction(
  * Devices that are no longer in the catalog (e.g. deleted) are skipped.
  */
 export function applyCommand(
-  userId: string,
   cmd: Command,
   catalog: Record<string, CatalogDevice>,
-  publish: Publish,
+  send: SendCommand,
   getState: GetState,
 ): void {
   Object.entries(cmd.actions).forEach(([key, target]) => {
     const dev = catalog[key];
-    if (dev) applyDeviceAction(userId, dev, target, publish, getState);
+    if (dev) applyDeviceAction(dev, target, send, getState);
   });
 }
 

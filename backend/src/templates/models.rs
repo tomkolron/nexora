@@ -9,6 +9,7 @@ pub struct Template {
     pub user_id: String,
     pub name: String,
     pub created_at: NaiveDateTime,
+    pub position: i32,
 }
 
 #[derive(Insertable)]
@@ -17,6 +18,7 @@ pub struct NewTemplate {
     pub id: String,
     pub user_id: String,
     pub name: String,
+    pub position: i32,
 }
 
 #[derive(Queryable, Selectable, Serialize, Deserialize, Debug, Clone)]

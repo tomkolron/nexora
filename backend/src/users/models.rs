@@ -14,6 +14,7 @@ pub struct User {
     pub vendor: Option<String>,
     pub mqtt_secret: String,
     pub created_at: NaiveDateTime,
+    pub home_commands_position: i32,
 }
 
 #[derive(Insertable)]

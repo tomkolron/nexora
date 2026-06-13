@@ -15,6 +15,8 @@ pub struct CommandBody {
     /// Map of device key → "on" | "off".
     #[serde(default)]
     pub actions: Value,
+    #[serde(default)]
+    pub show_on_home: bool,
 }
 
 impl CommandBody {
@@ -35,6 +37,7 @@ fn to_json(c: &Command) -> Value {
         "icon": c.icon,
         "color": c.color,
         "actions": actions,
+        "show_on_home": c.show_on_home,
     })
 }
 
@@ -50,7 +53,7 @@ pub async fn list_commands_api(pool: web::Data<DbPool>, req: HttpRequest) -> Htt
 pub async fn create_command_api(pool: web::Data<DbPool>, req: HttpRequest, body: web::Json<CommandBody>) -> HttpResponse {
     let conn = &mut pool.get().expect("db");
     let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
-    match create_command(conn, &user.id, &body.name, &body.icon, &body.color, &body.actions_string()) {
+    match create_command(conn, &user.id, &body.name, &body.icon, &body.color, &body.actions_string(), body.show_on_home) {
         Ok(c) => HttpResponse::Created().json(to_json(&c)),
         Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
     }
@@ -59,7 +62,7 @@ pub async fn create_command_api(pool: web::Data<DbPool>, req: HttpRequest, body:
 pub async fn update_command_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>, body: web::Json<CommandBody>) -> HttpResponse {
     let conn = &mut pool.get().expect("db");
     let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
-    match update_command(conn, &path.into_inner(), &user.id, &body.name, &body.icon, &body.color, &body.actions_string()) {
+    match update_command(conn, &path.into_inner(), &user.id, &body.name, &body.icon, &body.color, &body.actions_string(), body.show_on_home) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => HttpResponse::NoContent().finish(),
         Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }

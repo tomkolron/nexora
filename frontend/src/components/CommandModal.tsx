@@ -22,6 +22,20 @@ const TRI: { value: ActionState | 'ignore'; label: string }[] = [
   { value: 'ignore', label: '—' },
 ];
 
+function PillSwitch({ on, color }: { on: boolean; color: string }) {
+  return (
+    <span style={{
+      width: 46, height: 26, borderRadius: 999, flexShrink: 0, display: 'block',
+      background: on ? color : '#373d49', position: 'relative', transition: 'background 0.18s ease',
+    }}>
+      <span style={{
+        position: 'absolute', width: 20, height: 20, borderRadius: '50%', background: '#fff',
+        top: 3, left: 3, transition: 'transform 0.18s ease', transform: on ? 'translateX(20px)' : 'translateX(0)',
+      }} />
+    </span>
+  );
+}
+
 function triStyle(state: ActionState | 'ignore', selected: boolean): React.CSSProperties {
   const base: React.CSSProperties = {
     flex: 1, padding: '8px 0', borderRadius: 9, fontSize: 12, fontWeight: 700,
@@ -40,6 +54,7 @@ export default function CommandModal({ open, editing, catalog, layout, onSave, o
   const [icon, setIcon] = useState<CommandIcon>(DEFAULT_ICON);
   const [color, setColor] = useState(DEFAULT_COLOR);
   const [actions, setActions] = useState<Record<string, ActionState>>({});
+  const [showOnHome, setShowOnHome] = useState(false);
 
   // Reset / prefill the draft each time the modal opens.
   useEffect(() => {
@@ -49,11 +64,13 @@ export default function CommandModal({ open, editing, catalog, layout, onSave, o
       setIcon(editing.icon);
       setColor(editing.color);
       setActions({ ...editing.actions });
+      setShowOnHome(editing.show_on_home);
     } else {
       setName('');
       setIcon(DEFAULT_ICON);
       setColor(DEFAULT_COLOR);
       setActions({});
+      setShowOnHome(false);
     }
   }, [open, editing]);
 
@@ -79,7 +96,7 @@ export default function CommandModal({ open, editing, catalog, layout, onSave, o
 
   const handleSave = () => {
     if (!valid) return;
-    onSave({ name: name.trim(), icon, color, actions });
+    onSave({ name: name.trim(), icon, color, actions, show_on_home: showOnHome });
   };
 
   const labelStyle: React.CSSProperties = {
@@ -200,6 +217,23 @@ export default function CommandModal({ open, editing, catalog, layout, onSave, o
             })}
           </div>
         </div>
+
+        {/* SHOW ON HOME */}
+        <button
+          onClick={() => setShowOnHome(v => !v)}
+          style={{
+            width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            gap: 12, textAlign: 'left', cursor: 'pointer', fontFamily: 'inherit',
+            background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 12,
+            padding: '12px 14px', marginBottom: 18,
+          }}
+        >
+          <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+            <span style={{ fontSize: 14, fontWeight: 700, color: '#e8eaf0' }}>Show on home screen</span>
+            <span style={{ fontSize: 12, fontWeight: 600, color: '#6f7787' }}>Pin as a one-tap button on Home</span>
+          </span>
+          <PillSwitch on={showOnHome} color={color} />
+        </button>
 
         {/* DEVICES */}
         <div style={{ borderTop: '1px solid #21242c', paddingTop: 16 }}>

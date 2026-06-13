@@ -9,7 +9,7 @@ use crate::templates::{
     create_component_api, create_device_api, create_template_api,
     delete_component_api, delete_device_api, delete_template_api,
     get_device_api, get_template_api,
-    list_devices_api, list_templates_api,
+    list_devices_api, list_templates_api, reorder_templates_api,
     update_component_api, update_device_api, update_template_api,
 };
 use crate::users::{get_user_api, google_auth_callback, google_auth_start, signout};
@@ -102,6 +102,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             // Templates
             .route("/templates", web::get().to(list_templates_api))
             .route("/templates", web::post().to(create_template_api))
+            .route("/templates/reorder", web::put().to(reorder_templates_api))
             .route("/templates/{id}", web::get().to(get_template_api))
             .route("/templates/{id}", web::put().to(update_template_api))
             .route("/templates/{id}", web::delete().to(delete_template_api))

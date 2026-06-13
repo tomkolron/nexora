@@ -27,6 +27,8 @@ export type User = {
   email: string;
   profile_picture: string | null;
   mqtt_secret: string;
+  /** Index of the "Custom commands" block in the home layout (among rooms). */
+  home_commands_position: number;
 };
 
 export const useGetUser = () => {
@@ -70,6 +72,7 @@ export type Template = {
   user_id: string;
   name: string;
   created_at: string;
+  position: number;
 };
 
 export type ComponentType = 'toggle' | 'gauge' | 'sensor' | 'ac' | 'tv';
@@ -115,6 +118,14 @@ export const updateTemplate = async (id: string, name: string) => {
 
 export const deleteTemplate = async (id: string) => {
   await api.delete(`/templates/${id}`);
+};
+
+/**
+ * Persist a new home-screen order. `ids` is the ordered list of home items:
+ * template ids plus an optional `"commands"` sentinel for the custom-commands block.
+ */
+export const reorderHome = async (ids: string[]) => {
+  await api.put('/templates/reorder', { ids });
 };
 
 export type CreateComponentInput = {

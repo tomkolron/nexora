@@ -9,6 +9,7 @@ diesel::table! {
         color -> Text,
         actions -> Text,
         created_at -> Timestamp,
+        show_on_home -> Bool,
     }
 }
 
@@ -54,6 +55,7 @@ diesel::table! {
         user_id -> Text,
         name -> Text,
         created_at -> Timestamp,
+        position -> Integer,
     }
 }
 
@@ -66,6 +68,7 @@ diesel::table! {
         vendor -> Nullable<Text>,
         mqtt_secret -> Text,
         created_at -> Timestamp,
+        home_commands_position -> Integer,
     }
 }
 

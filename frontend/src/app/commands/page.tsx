@@ -77,9 +77,14 @@ export default function CommandsPage() {
     messages[`home/${user?.id}/devices/${deviceId}/${topicSuffix}`]
     ?? dashboards[Object.keys(dashboards).find(k => dashboards[k].device.id === deviceId) ?? '']?.states[topicSuffix];
 
+  const sendCommand = (deviceId: string, cmdSuffix: string, value: string) => {
+    if (!user) return;
+    publish(`home/${user.id}/devices/${deviceId}/${cmdSuffix}`, value);
+  };
+
   const handleRun = (cmd: Command) => {
     if (!user) return;
-    applyCommand(user.id, cmd, flatCatalog, publish, getState);
+    applyCommand(cmd, flatCatalog, sendCommand, getState);
     setAppliedId(cmd.id);
     if (appliedTimer.current) clearTimeout(appliedTimer.current);
     appliedTimer.current = setTimeout(() => setAppliedId(null), 900);

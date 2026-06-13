@@ -9,14 +9,17 @@ use crate::users::require_auth;
 use super::db::{
     create_component, create_managed_device, create_template, delete_component,
     delete_managed_device, delete_template, get_managed_device, get_template,
-    list_components, list_managed_devices, list_templates, update_component,
-    update_managed_device, update_template,
+    list_components, list_managed_devices, list_templates, reorder_home,
+    update_component, update_managed_device, update_template,
 };
 
 // ── Request bodies ────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
 pub struct CreateTemplateBody { pub name: String }
+
+#[derive(Deserialize)]
+pub struct ReorderTemplatesBody { pub ids: Vec<String> }
 
 fn default_config() -> String { "{}".to_string() }
 fn default_grid_size() -> i32 { 2 }
@@ -77,6 +80,15 @@ pub async fn create_template_api(pool: web::Data<DbPool>, req: HttpRequest, body
     let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
     match create_template(conn, &user.id, &body.name) {
         Ok(t) => HttpResponse::Created().json(t),
+        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+    }
+}
+
+pub async fn reorder_templates_api(pool: web::Data<DbPool>, req: HttpRequest, body: web::Json<ReorderTemplatesBody>) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    match reorder_home(conn, &user.id, &body.ids) {
+        Ok(()) => HttpResponse::NoContent().finish(),
         Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
     }
 }

@@ -227,6 +227,7 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
             "email": user.email,
             "profile_picture": user.profile_picture,
             "mqtt_secret": user.mqtt_secret,
+            "home_commands_position": user.home_commands_position,
         })),
         Err(r) => r,
     }

@@ -13,6 +13,7 @@ pub struct Command {
     /// JSON string: map of device key → "on" | "off".
     pub actions: String,
     pub created_at: NaiveDateTime,
+    pub show_on_home: bool,
 }
 
 #[derive(Insertable)]
@@ -24,4 +25,5 @@ pub struct NewCommand {
     pub icon: String,
     pub color: String,
     pub actions: String,
+    pub show_on_home: bool,
 }

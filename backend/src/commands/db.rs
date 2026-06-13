@@ -19,6 +19,7 @@ pub fn create_command(
     icon: &str,
     color: &str,
     actions: &str,
+    show_on_home: bool,
 ) -> QueryResult<Command> {
     let new = NewCommand {
         id: Uuid::new_v4().to_string(),
@@ -27,6 +28,7 @@ pub fn create_command(
         icon: icon.to_string(),
         color: color.to_string(),
         actions: actions.to_string(),
+        show_on_home,
     };
     diesel::insert_into(commands::table).values(&new).execute(conn)?;
     commands::table.find(&new.id).first(conn)
@@ -40,6 +42,7 @@ pub fn update_command(
     icon: &str,
     color: &str,
     actions: &str,
+    show_on_home: bool,
 ) -> QueryResult<usize> {
     diesel::update(commands::table.filter(commands::id.eq(id).and(commands::user_id.eq(user_id))))
         .set((
@@ -47,6 +50,7 @@ pub fn update_command(
             commands::icon.eq(icon),
             commands::color.eq(color),
             commands::actions.eq(actions),
+            commands::show_on_home.eq(show_on_home),
         ))
         .execute(conn)
 }
