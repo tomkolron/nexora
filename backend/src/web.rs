@@ -1,10 +1,11 @@
 use actix_cors::Cors;
 use actix_web::{http, web, App, HttpResponse, HttpServer};
-use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
+use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, TlsConfiguration, Transport};
 
 use crate::commands::{create_command_api, delete_command_api, list_commands_api, update_command_api};
 use crate::db::{build_pool, run_migrations};
 use crate::devices::{control_led_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api, upsert_device_state};
+use crate::ota::{build_firmware_api, download_firmware_api, ota_status_api, trigger_ota_api};
 use crate::templates::{
     create_component_api, create_device_api, create_template_api,
     delete_component_api, delete_device_api, delete_template_api,
@@ -28,9 +29,14 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     let mqtt_user = std::env::var("MQTT_USER").unwrap_or_else(|_| "homeuser".to_string());
     let mqtt_pass = std::env::var("MQTT_PASSWORD").expect("MQTT_PASSWORD must be set");
 
-    let mut mqtt_options = MqttOptions::new("nexora-backend", &mqtt_host, mqtt_port);
+    let client_id = std::env::var("MQTT_CLIENT_ID").unwrap_or_else(|_| "nexora-backend".to_string());
+    let mut mqtt_options = MqttOptions::new(client_id, &mqtt_host, mqtt_port);
     mqtt_options.set_credentials(mqtt_user, mqtt_pass);
     mqtt_options.set_keep_alive(std::time::Duration::from_secs(30));
+    // MQTT_TLS=true lets a locally-run backend reach the prod broker over 8883.
+    if std::env::var("MQTT_TLS").map(|v| v == "true").unwrap_or(false) {
+        mqtt_options.set_transport(Transport::Tls(TlsConfiguration::Native));
+    }
 
     let (mqtt_client, mut eventloop) = AsyncClient::new(mqtt_options, 10);
     let subscriber = mqtt_client.clone();
@@ -45,14 +51,19 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                 Ok(Event::Incoming(Packet::Publish(msg))) => {
                     let parts: Vec<&str> = msg.topic.splitn(5, '/').collect();
                     if parts.len() == 5 && parts[0] == "home" && parts[2] == "devices" {
+                        let user_id = parts[1];
+                        let device_id = parts[3];
                         let suffix = parts[4];
-                        if suffix != "status" && suffix != "pong" {
-                            let user_id = parts[1];
-                            let key = format!("{}/{}", parts[3], suffix);
-                            let state = std::str::from_utf8(&msg.payload).unwrap_or("").trim();
-                            if !state.is_empty() {
-                                if let Ok(mut conn) = pool_for_mqtt.get() {
-                                    upsert_device_state(&mut conn, user_id, &key, state).ok();
+                        let payload = std::str::from_utf8(&msg.payload).unwrap_or("").trim();
+                        if let Ok(mut conn) = pool_for_mqtt.get() {
+                            // OTA reports (fw / ota/status) feed device_firmware + ota_events.
+                            match crate::ota::db::record_report(&mut conn, user_id, device_id, suffix, payload) {
+                                Ok(true) => {}
+                                _ => {
+                                    if suffix != "status" && suffix != "pong" && !payload.is_empty() {
+                                        let key = format!("{}/{}", device_id, suffix);
+                                        upsert_device_state(&mut conn, user_id, &key, payload).ok();
+                                    }
                                 }
                             }
                         }
@@ -116,6 +127,11 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .route("/devices/{id}", web::get().to(get_device_api))
             .route("/devices/{id}", web::put().to(update_device_api))
             .route("/devices/{id}", web::delete().to(delete_device_api))
+            // OTA
+            .route("/devices/{id}/ota/build", web::post().to(build_firmware_api))
+            .route("/devices/{id}/ota", web::post().to(trigger_ota_api))
+            .route("/devices/{id}/ota", web::get().to(ota_status_api))
+            .route("/firmware/{build_id}/binary", web::get().to(download_firmware_api))
             // Commands (cross-room scenes)
             .route("/commands", web::get().to(list_commands_api))
             .route("/commands", web::post().to(create_command_api))

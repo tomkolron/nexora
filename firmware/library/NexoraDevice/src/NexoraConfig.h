@@ -1,0 +1,84 @@
+#pragma once
+// NexoraConfig — the config model that drives a Nexora device.
+//
+// The whole point of the library is that a device's behaviour is *data*, not
+// bespoke code: the (server-generated) sketch registers components with pins and
+// types, and the library does WiFi/MQTT/OTA/sensor work. Mirrors the component
+// model in the web app (frontend/src/app/rooms/view + frontend/src/lib/ac.ts).
+
+#include <Arduino.h>
+#include <functional>
+
+#ifndef NEXORA_MAX_COMPONENTS
+#define NEXORA_MAX_COMPONENTS 16
+#endif
+
+namespace nexora {
+
+// Component kinds — 1:1 with the web app's ComponentType.
+enum class ComponentType : uint8_t { Toggle, Sensor, Gauge, AC, TV };
+
+// How a Sensor/Gauge reads its value.
+enum class SensorType : uint8_t { Analog, DHT11, DHT22, DS18B20 };
+
+// Whole AC state — mirrors AcState in frontend/src/lib/ac.ts. The unit encodes
+// the entire state in one IR frame, so we always carry all fields together.
+struct AcState {
+  String power; // "ON" | "OFF"
+  int    temp;  // 16..30
+  String mode;  // Cool | Heat | Dry | Fan | Auto
+  String fan;   // Low | Mid | High | Auto
+  String swing; // Off | Horizontal | Vertical | Both
+};
+
+// One TV command (power/volume/app) — IR specifics live in the user callback.
+struct TvCommand {
+  String kind;  // "power" | "volume" | "app"
+  String value; // "ON"/"OFF", "0".."30", or app name
+};
+
+// Actuation callbacks: the library handles MQTT parse + state echo; the sketch
+// supplies the device/protocol-specific IR transmission (the old generated
+// "// TODO: send IR frame" becomes this callback).
+using AcHandler = std::function<void(const AcState&)>;
+using TvHandler = std::function<void(const TvCommand&)>;
+
+struct Component {
+  ComponentType type = ComponentType::Toggle;
+  String        key;                         // topic suffix, e.g. "led", "temp", "ac"
+  uint8_t       pin = 0;                      // relay pin / sensor pin / IR pin
+  bool          activeLow = false;           // Toggle: drive LOW for "ON" (e.g. C3 onboard LED)
+  SensorType    sensor = SensorType::Analog;  // Sensor/Gauge only
+  AcHandler     ac;                          // AC only
+  TvHandler     tv;                          // TV only
+};
+
+// Top-level device options passed to NexoraDevice. The build service fills these
+// from the device's stored credentials + config.
+struct DeviceOptions {
+  const char* wifiSsid   = nullptr;
+  const char* wifiPass   = nullptr;
+  const char* broker     = nullptr;  // e.g. "iot.trackbudget.app"
+  uint16_t    mqttPort   = 8883;     // MQTTS
+  const char* userId     = nullptr;  // MQTT username
+  const char* mqttSecret = nullptr;  // MQTT password
+  const char* deviceId   = nullptr;
+  const char* fwVersion  = "0.0.0";  // reported on connect / used by OTA
+
+  // Security material. caCert pins the TLS server identity for both MQTT and OTA
+  // download; otaPubKey (32-byte Ed25519) verifies the OTA manifest signature.
+  // Both nullable for local dev (falls back to insecure TLS + skipped sig).
+  const char*    caCert    = nullptr;
+  const uint8_t* otaPubKey = nullptr; // 32 bytes when set
+
+  uint32_t sensorIntervalMs = 15000; // how often sensors publish
+  uint32_t reconnectDelayMs = 2000;
+
+  // Optional status LED for at-a-glance diagnostics (great on bare boards):
+  //   fast blink = connecting Wi-Fi, slow blink = Wi-Fi up / MQTT down, solid = connected.
+  // ESP32-C3 Supermini: onboard LED is GPIO8, active-low.
+  int8_t statusLedPin      = -1;    // -1 disables
+  bool   statusLedActiveLow = false;
+};
+
+} // namespace nexora

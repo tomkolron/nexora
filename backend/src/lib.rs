@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod db;
 pub mod devices;
+pub mod ota;
 pub mod schema;
 pub mod templates;
 pub mod tokens;
