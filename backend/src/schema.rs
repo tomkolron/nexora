@@ -72,7 +72,50 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    firmware_builds (id) {
+        id -> Text,
+        user_id -> Text,
+        device_id -> Text,
+        version -> Text,
+        status -> Text,
+        sha256 -> Nullable<Text>,
+        size -> Nullable<Integer>,
+        artifact_path -> Nullable<Text>,
+        log -> Nullable<Text>,
+        created_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    device_firmware (device_id) {
+        device_id -> Text,
+        current_version -> Nullable<Text>,
+        target_version -> Nullable<Text>,
+        ota_status -> Text,
+        ota_progress -> Integer,
+        last_error -> Nullable<Text>,
+        last_ota_at -> Nullable<Timestamp>,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    ota_events (id) {
+        id -> Text,
+        device_id -> Text,
+        user_id -> Text,
+        version -> Text,
+        phase -> Text,
+        detail -> Nullable<Text>,
+        created_at -> Timestamp,
+    }
+}
+
 diesel::joinable!(commands -> users (user_id));
+diesel::joinable!(device_firmware -> managed_devices (device_id));
+diesel::joinable!(firmware_builds -> managed_devices (device_id));
+diesel::joinable!(firmware_builds -> users (user_id));
 diesel::joinable!(device_states -> users (user_id));
 diesel::joinable!(managed_devices -> templates (template_id));
 diesel::joinable!(managed_devices -> users (user_id));
@@ -81,8 +124,11 @@ diesel::joinable!(templates -> users (user_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
     commands,
+    device_firmware,
     device_states,
+    firmware_builds,
     managed_devices,
+    ota_events,
     template_components,
     templates,
     users,

@@ -1842,11 +1842,13 @@ dependencies = [
  "flume",
  "futures-util",
  "log",
+ "native-tls",
  "rustls-native-certs",
  "rustls-pemfile 2.2.0",
  "rustls-webpki",
  "thiserror 1.0.69",
  "tokio",
+ "tokio-native-tls",
  "tokio-rustls",
 ]
 
