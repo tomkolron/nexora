@@ -1,0 +1,49 @@
+// ⚠️ GENERATED — do not edit by hand.
+// The Nexora build service renders this template from a device's config
+// (components + sensor types + pins) and compiles it server-side for OTA.
+// Placeholders in {{double braces}} are substituted per device.
+//
+// In "custom" mode (later milestone) the whole file is replaced by the user's
+// own source; the NexoraDevice library remains available via #include.
+
+#include <NexoraDevice.h>
+#include "ota_public_key.h"   // NEXORA_OTA_PUBLIC_KEY[32] (from certs/)
+
+using namespace nexora;
+
+// Pinned server CA (injected inline from certs/server_ca.pem by the build service).
+static const char* NEXORA_SERVER_CA = R"EOF({{SERVER_CA_PEM}})EOF";
+
+// ── Wi-Fi (device owner supplies these in the editor) ─────────────────────────
+const char* WIFI_SSID = "{{WIFI_SSID}}";
+const char* WIFI_PASS = "{{WIFI_PASS}}";
+
+// ── Nexora identity / credentials (from the device record) ────────────────────
+static const DeviceOptions OPTS = {
+  .wifiSsid   = WIFI_SSID,
+  .wifiPass   = WIFI_PASS,
+  .broker     = "{{MQTT_BROKER}}",   // e.g. iot.trackbudget.app
+  .mqttPort   = 8883,
+  .userId     = "{{USER_ID}}",
+  .mqttSecret = "{{MQTT_SECRET}}",
+  .deviceId   = "{{DEVICE_ID}}",
+  .fwVersion  = "{{FW_VERSION}}",
+  .caCert     = NEXORA_SERVER_CA,
+  .otaPubKey  = NEXORA_OTA_PUBLIC_KEY,
+};
+
+NexoraDevice dev(OPTS);
+
+void setup() {
+  // {{COMPONENT_REGISTRATIONS}}
+  // Example of what the generator emits:
+  //   dev.addToggle("led", 4);
+  //   dev.addSensor("temp", SensorType::DHT22, 15);
+  //   dev.addAC("ac", 23, [](const AcState& s) { /* TODO: device IR encode */ });
+
+  dev.begin();
+}
+
+void loop() {
+  dev.loop();
+}

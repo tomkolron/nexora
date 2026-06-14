@@ -1,7 +1,7 @@
 'use client';
 import { Suspense, useEffect, useRef, useState } from 'react';
 import {
-  Box, Button, FormControl, FormLabel, HStack, Input,
+  Box, Button, Checkbox, FormControl, FormLabel, HStack, Input,
   Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter,
   ModalHeader, ModalOverlay, NumberInput, NumberInputField,
   Radio, RadioGroup, Select, Stack, VStack, useDisclosure,
@@ -37,17 +37,28 @@ function rgba16(hex: string): string {
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},0.16)`;
 }
 
+type SensorKind = 'analog' | 'dht11' | 'dht22' | 'ds18b20';
+
 const defaultForm = {
   component_type: 'toggle' as ComponentType,
   label: '',
+  pin: '' as string,            // GPIO pin the firmware drives/reads
+  activeLow: false,             // toggle: ON drives the pin LOW (e.g. C3 onboard LED)
+  sensorType: 'analog' as SensorKind,
   gaugePreset: 'percentage' as GaugePreset,
   tempScale: 'C' as 'C' | 'F',
   rangeMin: '0', rangeMax: '100', rangeUnit: '',
   color: '#a78bfa',
 };
 
+// Build the component's config JSON. Beyond display (color/preset), this now
+// carries the hardware mapping the firmware build consumes: pin, activeLow,
+// sensorType.
 function buildConfig(form: typeof defaultForm) {
-  const base = { color: form.color };
+  const base: Record<string, unknown> = { color: form.color };
+  if (form.pin !== '') base.pin = Number(form.pin);
+  if (form.component_type === 'toggle') base.activeLow = form.activeLow;
+  if (form.component_type === 'sensor' || form.component_type === 'gauge') base.sensorType = form.sensorType;
   if (form.component_type !== 'gauge') return JSON.stringify(base);
   if (form.gaugePreset === 'percentage') return JSON.stringify({ ...base, preset: 'percentage' });
   if (form.gaugePreset === 'temperature') return JSON.stringify({ ...base, preset: 'temperature', scale: form.tempScale });
@@ -936,6 +947,33 @@ function RoomPageContent() {
                 <Input placeholder="e.g. Main Light" value={form.label}
                   onChange={e => setForm(f => ({ ...f, label: e.target.value }))} autoFocus />
               </FormControl>
+              <FormControl>
+                <FormLabel>GPIO pin</FormLabel>
+                <NumberInput min={0} max={48} value={form.pin}
+                  onChange={v => setForm(f => ({ ...f, pin: v }))}>
+                  <NumberInputField placeholder="e.g. 8 — ESP32-C3 onboard LED" />
+                </NumberInput>
+              </FormControl>
+              {form.component_type === 'toggle' && (
+                <FormControl>
+                  <Checkbox isChecked={form.activeLow}
+                    onChange={e => setForm(f => ({ ...f, activeLow: e.target.checked }))}>
+                    Active-low (ON drives the pin LOW — e.g. C3 onboard LED)
+                  </Checkbox>
+                </FormControl>
+              )}
+              {(form.component_type === 'sensor' || form.component_type === 'gauge') && (
+                <FormControl>
+                  <FormLabel>Sensor type</FormLabel>
+                  <Select value={form.sensorType}
+                    onChange={e => setForm(f => ({ ...f, sensorType: e.target.value as SensorKind }))}>
+                    <option value="analog">Analog (analogRead)</option>
+                    <option value="dht11">DHT11 (temperature)</option>
+                    <option value="dht22">DHT22 (temperature)</option>
+                    <option value="ds18b20">DS18B20 (temperature)</option>
+                  </Select>
+                </FormControl>
+              )}
               {form.component_type === 'gauge' && (
                 <>
                   <FormControl>

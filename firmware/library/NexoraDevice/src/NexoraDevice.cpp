@@ -1,0 +1,339 @@
+#include "NexoraDevice.h"
+#include "NexoraOTA.h"
+#include <ArduinoJson.h>
+#include <time.h>
+
+// Optional sensor drivers — compiled in only if the libraries are installed.
+#if __has_include(<DHT.h>)
+#include <DHT.h>
+#define NEXORA_HAS_DHT 1
+#endif
+#if __has_include(<DallasTemperature.h>)
+#include <OneWire.h>
+#include <DallasTemperature.h>
+#define NEXORA_HAS_DS18B20 1
+#endif
+
+namespace nexora {
+
+// PubSubClient takes a plain C callback, so route through a single instance.
+// One NexoraDevice per sketch (the normal case).
+static NexoraDevice* s_self = nullptr;
+static void mqttTrampoline(char* topic, uint8_t* payload, unsigned int length) {
+  if (s_self) s_self->onMqttMessage(topic, payload, length);
+}
+
+NexoraDevice::NexoraDevice(const DeviceOptions& opts)
+    : _opts(opts), _client(_net) {
+  // Defensive defaults: don't rely on in-class member initializers being applied
+  // when the caller uses designated initializers under gnu++11 (the ESP32 core's
+  // default), where omitted members may be zero-initialized instead.
+  if (_opts.mqttPort == 0)          _opts.mqttPort = 8883;
+  if (_opts.fwVersion == nullptr)   _opts.fwVersion = "0.0.0";
+  if (_opts.sensorIntervalMs == 0)  _opts.sensorIntervalMs = 15000;
+  if (_opts.reconnectDelayMs == 0)  _opts.reconnectDelayMs = 2000;
+}
+
+// ── Component registration ────────────────────────────────────────────────────
+
+void NexoraDevice::registerComponent(const Component& c) {
+  if (_count >= NEXORA_MAX_COMPONENTS) {
+    Serial.println("[nexora] component limit reached; ignoring");
+    return;
+  }
+  _components[_count++] = c;
+}
+
+void NexoraDevice::addToggle(const String& key, uint8_t pin, bool activeLow) {
+  Component c; c.type = ComponentType::Toggle; c.key = key; c.pin = pin; c.activeLow = activeLow;
+  registerComponent(c);
+}
+void NexoraDevice::addSensor(const String& key, SensorType type, uint8_t pin) {
+  Component c; c.type = ComponentType::Sensor; c.key = key; c.pin = pin; c.sensor = type;
+  registerComponent(c);
+}
+void NexoraDevice::addGauge(const String& key, SensorType type, uint8_t pin) {
+  Component c; c.type = ComponentType::Gauge; c.key = key; c.pin = pin; c.sensor = type;
+  registerComponent(c);
+}
+void NexoraDevice::addAC(const String& key, uint8_t irPin, AcHandler handler) {
+  Component c; c.type = ComponentType::AC; c.key = key; c.pin = irPin; c.ac = handler;
+  registerComponent(c);
+}
+void NexoraDevice::addTV(const String& key, uint8_t irPin, TvHandler handler) {
+  Component c; c.type = ComponentType::TV; c.key = key; c.pin = irPin; c.tv = handler;
+  registerComponent(c);
+}
+
+// ── Topic helpers ─────────────────────────────────────────────────────────────
+
+String NexoraDevice::base() const {
+  return String("home/") + _opts.userId + "/devices/" + _opts.deviceId;
+}
+String NexoraDevice::topic(const String& suffix) const {
+  return base() + "/" + suffix;
+}
+
+// ── Lifecycle ─────────────────────────────────────────────────────────────────
+
+void NexoraDevice::begin() {
+  s_self = this;
+  Serial.begin(115200);
+  delay(200); // let USB-CDC enumerate on native-USB chips (e.g. ESP32-C3)
+  Serial.printf("\n[nexora] NexoraDevice fw=%s device=%s\n", _opts.fwVersion, _opts.deviceId);
+
+  if (_opts.statusLedPin >= 0) { pinMode(_opts.statusLedPin, OUTPUT); setLed(false); }
+
+  // Drive toggle pins as outputs (default OFF, honoring active-low); sensors as inputs.
+  for (size_t i = 0; i < _count; i++) {
+    const Component& c = _components[i];
+    if (c.type == ComponentType::Toggle) {
+      pinMode(c.pin, OUTPUT);
+      digitalWrite(c.pin, c.activeLow ? HIGH : LOW); // OFF
+    } else if (c.type == ComponentType::Sensor || c.type == ComponentType::Gauge) {
+      pinMode(c.pin, INPUT);
+    }
+  }
+
+  // TLS: pin our CA when provided; fall back to insecure only for local dev.
+  if (_opts.caCert) _net.setCACert(_opts.caCert);
+  else { Serial.println("[nexora] WARNING: no CA cert — TLS not validated (dev only)"); _net.setInsecure(); }
+
+  _client.setServer(_opts.broker, _opts.mqttPort);
+  _client.setCallback(mqttTrampoline);
+  _client.setBufferSize(1024); // headroom for the OTA command payload
+
+  _ota = new NexoraOTA(*this);
+
+  startWifi(); // non-blocking; loop() drives the rest
+}
+
+void NexoraDevice::loop() {
+  updateStatusLed();
+
+  // Wi-Fi gate — everything downstream needs the link. Non-blocking so a bare
+  // board (or a flaky network) keeps running, blinking, and logging.
+  if (WiFi.status() != WL_CONNECTED) {
+    if (_wifiUp) { _wifiUp = false; Serial.println("[nexora] WiFi lost"); }
+    uint32_t now = millis();
+    if (now - _lastWifiLogMs > 5000) {
+      _lastWifiLogMs = now;
+      Serial.printf("[nexora] WiFi connecting to %s ...\n", _opts.wifiSsid);
+    }
+    return;
+  }
+  if (!_wifiUp) onWifiConnected();
+
+  if (!_client.connected()) reconnect();
+  _client.loop();
+
+  uint32_t now = millis();
+  if (now - _lastSensorMs >= _opts.sensorIntervalMs) {
+    _lastSensorMs = now;
+    readSensors();
+  }
+}
+
+void NexoraDevice::startWifi() {
+  Serial.printf("[nexora] WiFi begin: %s\n", _opts.wifiSsid);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(_opts.wifiSsid, _opts.wifiPass);
+}
+
+void NexoraDevice::onWifiConnected() {
+  _wifiUp = true;
+  Serial.printf("[nexora] WiFi up: %s\n", WiFi.localIP().toString().c_str());
+  syncTime();
+}
+
+// Correct wall-clock time is required for TLS certificate validity checks and
+// for the OTA manifest expiry.
+void NexoraDevice::syncTime() {
+  configTime(0, 0, "pool.ntp.org", "time.google.com");
+  Serial.print("[nexora] syncing time");
+  time_t now = time(nullptr);
+  for (int i = 0; i < 40 && now < 1700000000; i++) { delay(250); Serial.print('.'); now = time(nullptr); }
+  Serial.printf("\n[nexora] time: %ld\n", (long)now);
+}
+
+void NexoraDevice::reconnect() {
+  uint32_t now = millis();
+  if (_lastReconnectMs && now - _lastReconnectMs < _opts.reconnectDelayMs) return;
+  _lastReconnectMs = now;
+
+  Serial.print("[nexora] MQTT connecting... ");
+  if (_client.connect(_opts.deviceId, _opts.userId, _opts.mqttSecret)) {
+    Serial.println("connected");
+    subscribeAll();
+    // Report identity/version (retained so the dashboard always knows the build).
+    _client.publish(topic("fw").c_str(), _opts.fwVersion, true);
+    _client.publish(topic("status").c_str(), "online", true);
+  } else {
+    Serial.printf("failed rc=%d\n", _client.state());
+  }
+}
+
+void NexoraDevice::subscribeAll() {
+  _client.subscribe(topic("ping").c_str());
+  _client.subscribe(topic("ota/cmd").c_str());
+  for (size_t i = 0; i < _count; i++) {
+    const Component& c = _components[i];
+    switch (c.type) {
+      case ComponentType::Toggle:
+        _client.subscribe(topic(c.key + "_cmd").c_str());
+        break;
+      case ComponentType::AC:
+        _client.subscribe(topic(c.key + "/ac_cmd").c_str());
+        break;
+      case ComponentType::TV:
+        _client.subscribe(topic(c.key + "/power_cmd").c_str());
+        _client.subscribe(topic(c.key + "/volume_cmd").c_str());
+        _client.subscribe(topic(c.key + "/app_cmd").c_str());
+        break;
+      default: break; // sensors/gauges are publish-only
+    }
+  }
+}
+
+// ── Inbound messages ──────────────────────────────────────────────────────────
+
+void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int length) {
+  String t(rawTopic);
+  String msg; msg.reserve(length);
+  for (unsigned int i = 0; i < length; i++) msg += (char)payload[i];
+
+  String prefix = base() + "/";
+  if (!t.startsWith(prefix)) return;
+  String suffix = t.substring(prefix.length());
+
+  if (suffix == "ping") { _client.publish(topic("pong").c_str(), "1", false); return; }
+  if (suffix == "ota/cmd") { if (_ota) _ota->handleCommand(msg); return; }
+
+  handleCommand(suffix, msg);
+}
+
+void NexoraDevice::handleCommand(const String& suffix, const String& msg) {
+  for (size_t i = 0; i < _count; i++) {
+    const Component& c = _components[i];
+
+    if (c.type == ComponentType::Toggle && suffix == c.key + "_cmd") {
+      bool on = (msg == "ON");
+      digitalWrite(c.pin, (on != c.activeLow) ? HIGH : LOW);
+      publishState(c.key, on ? "ON" : "OFF"); // echo for the app
+      return;
+    }
+
+    if (c.type == ComponentType::AC && suffix == c.key + "/ac_cmd") {
+      // Whole AC state arrives as one JSON message → one IR frame (one beep).
+      JsonDocument doc;
+      if (deserializeJson(doc, msg)) return;
+      AcState s;
+      s.power = (const char*)(doc["power"] | "OFF");
+      s.temp  = doc["temp"] | 22;
+      s.mode  = (const char*)(doc["mode"] | "Cool");
+      s.fan   = (const char*)(doc["fan"] | "Auto");
+      s.swing = (const char*)(doc["swing"] | "Off");
+      if (c.ac) c.ac(s);   // user-supplied IR transmission
+      echoAc(c, s);        // echo individual state topics for the app
+      return;
+    }
+
+    if (c.type == ComponentType::TV) {
+      const char* kind = nullptr;
+      if      (suffix == c.key + "/power_cmd")  kind = "power";
+      else if (suffix == c.key + "/volume_cmd") kind = "volume";
+      else if (suffix == c.key + "/app_cmd")    kind = "app";
+      if (kind) {
+        if (c.tv) c.tv(TvCommand{ String(kind), msg });
+        publishState(c.key + "/" + kind, msg); // echo
+        return;
+      }
+    }
+  }
+}
+
+void NexoraDevice::echoAc(const Component& c, const AcState& s) {
+  publishState(c.key + "/power", s.power);
+  publishState(c.key + "/temp",  String(s.temp));
+  publishState(c.key + "/mode",  s.mode);
+  publishState(c.key + "/fan",   s.fan);
+  publishState(c.key + "/swing", s.swing);
+}
+
+// ── Outbound state ──────────────────────────────────────────────────────────
+
+void NexoraDevice::publishState(const String& key, const String& value, bool retain) {
+  _client.publish(topic(key).c_str(), value.c_str(), retain);
+}
+
+// ── Sensors ─────────────────────────────────────────────────────────────────
+
+void NexoraDevice::readSensors() {
+  for (size_t i = 0; i < _count; i++) {
+    const Component& c = _components[i];
+    if (c.type != ComponentType::Sensor && c.type != ComponentType::Gauge) continue;
+    float v = readSensor(c);
+    if (!isnan(v)) publishState(c.key, String(v, 2));
+  }
+}
+
+float NexoraDevice::readSensor(const Component& c) {
+  switch (c.sensor) {
+    case SensorType::Analog:
+      return (float)analogRead(c.pin);
+
+    case SensorType::DHT11:
+    case SensorType::DHT22: {
+#ifdef NEXORA_HAS_DHT
+      DHT dht(c.pin, c.sensor == SensorType::DHT22 ? DHT22 : DHT11);
+      dht.begin();
+      delay(5);
+      return dht.readTemperature();
+#else
+      Serial.println("[nexora] DHT requested but DHT library not installed");
+      return NAN;
+#endif
+    }
+
+    case SensorType::DS18B20: {
+#ifdef NEXORA_HAS_DS18B20
+      OneWire ow(c.pin);
+      DallasTemperature s(&ow);
+      s.begin();
+      s.requestTemperatures();
+      return s.getTempCByIndex(0);
+#else
+      Serial.println("[nexora] DS18B20 requested but DallasTemperature not installed");
+      return NAN;
+#endif
+    }
+  }
+  return NAN;
+}
+
+// ── Status LED ────────────────────────────────────────────────────────────────
+
+void NexoraDevice::setLed(bool on) {
+  if (_opts.statusLedPin < 0) return;
+  _ledOn = on;
+  digitalWrite(_opts.statusLedPin, (on != _opts.statusLedActiveLow) ? HIGH : LOW);
+}
+
+// fast blink = connecting Wi-Fi · slow blink = Wi-Fi up, MQTT down · heartbeat = connected.
+void NexoraDevice::updateStatusLed() {
+  if (_opts.statusLedPin < 0) return;
+  uint32_t now = millis();
+
+  if (_client.connected()) {
+    // Heartbeat: a brief flash every 2s — shows the loop is alive, not hung.
+    bool on = (now % 2000) < 60;
+    if (on != _ledOn) setLed(on);
+    return;
+  }
+
+  uint32_t period = (WiFi.status() == WL_CONNECTED) ? 1000 : 200;
+  if (now - _lastBlinkMs >= period) { _lastBlinkMs = now; setLed(!_ledOn); }
+}
+
+} // namespace nexora

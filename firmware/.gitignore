@@ -1,0 +1,7 @@
+# PlatformIO build output
+.pio/
+
+# Per-device working sketch: rendered by the build service from
+# nexora_device.ino.tmpl and may hold real Wi-Fi / Nexora credentials.
+# The template (.tmpl) and the Basic example are the tracked artifacts.
+sketch/nexora_device.ino
