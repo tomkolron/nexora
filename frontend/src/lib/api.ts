@@ -215,6 +215,19 @@ export const buildFirmware = async (
   return res.data;
 };
 
+/** Upload a pre-built .bin as a build (no server-side compiler needed). */
+export const uploadFirmware = async (
+  deviceId: string,
+  file: File,
+  version?: string,
+): Promise<FirmwareBuild> => {
+  const qs = version ? `?version=${encodeURIComponent(version)}` : '';
+  const res = await api.post(`/devices/${deviceId}/ota/upload${qs}`, file, {
+    headers: { 'Content-Type': 'application/octet-stream' },
+  });
+  return res.data;
+};
+
 /** Push a build to the device over the air (defaults to the latest build). */
 export const triggerOta = async (deviceId: string, buildId?: string) => {
   const res = await api.post(`/devices/${deviceId}/ota`, { build_id: buildId });

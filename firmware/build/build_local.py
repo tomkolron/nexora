@@ -66,6 +66,7 @@ static const DeviceOptions OPTS = {{
   .mqttSecret = "{cfg['mqttSecret']}",
   .deviceId   = "{cfg['deviceId']}",
   .fwVersion  = "{cfg.get('fwVersion', '0.0.0')}",
+  .mqttTls    = {str(cfg.get('mqttTls', True)).lower()},
   .otaPubKey  = NEXORA_OTA_PUBLIC_KEY,
   .statusLedPin = {cfg.get('statusLedPin', -1)},
   .statusLedActiveLow = {"true" if cfg.get('statusLedActiveLow') else "false"},

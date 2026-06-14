@@ -24,7 +24,7 @@ static void mqttTrampoline(char* topic, uint8_t* payload, unsigned int length) {
 }
 
 NexoraDevice::NexoraDevice(const DeviceOptions& opts)
-    : _opts(opts), _client(_net) {
+    : _opts(opts) {
   // Defensive defaults: don't rely on in-class member initializers being applied
   // when the caller uses designated initializers under gnu++11 (the ESP32 core's
   // default), where omitted members may be zero-initialized instead.
@@ -95,9 +95,15 @@ void NexoraDevice::begin() {
     }
   }
 
-  // TLS: pin our CA when provided; fall back to insecure only for local dev.
-  if (_opts.caCert) _net.setCACert(_opts.caCert);
-  else { Serial.println("[nexora] WARNING: no CA cert — TLS not validated (dev only)"); _net.setInsecure(); }
+  // Transport: TLS (WiFiClientSecure) for prod, or plain MQTT for a local broker.
+  if (_opts.mqttTls) {
+    if (_opts.caCert) _net.setCACert(_opts.caCert);
+    else { Serial.println("[nexora] WARNING: no CA cert — TLS not validated (dev only)"); _net.setInsecure(); }
+    _client.setClient(_net);
+  } else {
+    Serial.println("[nexora] MQTT: plain (no TLS)");
+    _client.setClient(_netPlain);
+  }
 
   _client.setServer(_opts.broker, _opts.mqttPort);
   _client.setCallback(mqttTrampoline);

@@ -14,7 +14,8 @@ import { parseComponentColor } from '@/components/DeviceWidget';
 import {
   ComponentType, ManagedDevice, TemplateComponent, TemplateWithComponents,
   User, buildFirmware, createComponent, createDevice, deleteComponent,
-  getDeviceDashboard, getTemplate, listDevices, triggerOta, updateComponent, updateTemplate, useGetUser,
+  getDeviceDashboard, getTemplate, listDevices, triggerOta, updateComponent, updateTemplate,
+  uploadFirmware, useGetUser,
 } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
 import { AC_CMD_SUFFIX, acCommandPayload, acStateEntries, readAcState } from '@/lib/ac';
@@ -383,6 +384,24 @@ function RoomPageContent() {
   const [otaForm, setOtaForm] = useState({ wifiSsid: '', wifiPass: '', version: '' });
   const [otaBusy, setOtaBusy] = useState<'' | 'building' | 'deploying'>('');
   const [otaError, setOtaError] = useState('');
+
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+
+  const handleUploadDeploy = async (file: File) => {
+    if (!device) return;
+    setOtaError('');
+    try {
+      setOtaBusy('building');
+      const build = await uploadFirmware(device.id, file);
+      setOtaBusy('deploying');
+      await triggerOta(device.id, build.build_id);
+      setOtaBusy('');
+    } catch (e) {
+      setOtaBusy('');
+      const err = e as { response?: { data?: { error?: string } }; message?: string };
+      setOtaError(err.response?.data?.error || err.message || 'Upload / deploy failed');
+    }
+  };
 
   const handleBuildDeploy = async () => {
     if (!device) return;
@@ -837,15 +856,31 @@ function RoomPageContent() {
             )}
           </div>
         </div>
-        <button
-          onClick={() => { setOtaError(''); onOtaOpen(); }}
-          disabled={otaInProgress}
-          style={{
-            background: otaInProgress ? '#2a2150' : '#7c5cff', border: 'none', color: '#fff',
-            borderRadius: 10, padding: '9px 16px', fontSize: 13.5, fontWeight: 800,
-            cursor: otaInProgress ? 'default' : 'pointer', fontFamily: 'inherit', opacity: otaInProgress ? 0.7 : 1,
-          }}
-        >{otaInProgress ? 'Updating…' : 'Build & Deploy (OTA)'}</button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <input
+            ref={uploadInputRef} type="file" accept=".bin" style={{ display: 'none' }}
+            onChange={e => { const f = e.target.files?.[0]; if (f) handleUploadDeploy(f); e.target.value = ''; }}
+          />
+          <button
+            onClick={() => { setOtaError(''); uploadInputRef.current?.click(); }}
+            disabled={otaInProgress}
+            title="Upload a prebuilt .bin (e.g. from `pio run`) and deploy — no server compiler needed"
+            style={{
+              background: '#1b1e26', border: '2px solid #2c313c', color: '#c6cad4',
+              borderRadius: 10, padding: '9px 14px', fontSize: 13, fontWeight: 700,
+              cursor: otaInProgress ? 'default' : 'pointer', fontFamily: 'inherit', opacity: otaInProgress ? 0.6 : 1,
+            }}
+          >Upload .bin</button>
+          <button
+            onClick={() => { setOtaError(''); onOtaOpen(); }}
+            disabled={otaInProgress}
+            style={{
+              background: otaInProgress ? '#2a2150' : '#7c5cff', border: 'none', color: '#fff',
+              borderRadius: 10, padding: '9px 16px', fontSize: 13.5, fontWeight: 800,
+              cursor: otaInProgress ? 'default' : 'pointer', fontFamily: 'inherit', opacity: otaInProgress ? 0.7 : 1,
+            }}
+          >{otaInProgress ? 'Updating…' : 'Build & Deploy (OTA)'}</button>
+        </div>
       </div>
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>

@@ -64,6 +64,7 @@ struct DeviceOptions {
   const char* mqttSecret = nullptr;  // MQTT password
   const char* deviceId   = nullptr;
   const char* fwVersion  = "0.0.0";  // reported on connect / used by OTA
+  bool        mqttTls    = true;     // false → plain MQTT (e.g. local dev broker on :1883)
 
   // Security material. caCert pins the TLS server identity for both MQTT and OTA
   // download; otaPubKey (32-byte Ed25519) verifies the OTA manifest signature.

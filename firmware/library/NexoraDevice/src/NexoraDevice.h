@@ -60,7 +60,8 @@ private:
   void updateStatusLed();
 
   DeviceOptions    _opts;
-  WiFiClientSecure _net;
+  WiFiClientSecure _net;      // used when mqttTls
+  WiFiClient       _netPlain; // used for plain MQTT (local dev broker)
   PubSubClient     _client;
   Component        _components[NEXORA_MAX_COMPONENTS];
   size_t           _count = 0;

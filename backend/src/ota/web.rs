@@ -2,6 +2,7 @@ use actix_web::{web, HttpRequest, HttpResponse};
 use rumqttc::{AsyncClient, QoS};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 use crate::db::DbPool;
@@ -109,12 +110,14 @@ pub async fn build_firmware_api(
         return HttpResponse::InternalServerError().json(json!({"error": "cannot write build config"}));
     }
 
+    let python = env_or("NEXORA_PYTHON", "python3");
     let script = build_script();
     let benv = build_env();
     let out_dir_c = out_dir.clone();
     let cfg_path_c = cfg_path.clone();
+    let python_c = python.clone();
     let output = tokio::task::spawn_blocking(move || {
-        std::process::Command::new("python3")
+        std::process::Command::new(&python_c)
             .arg(&script)
             .arg("--config").arg(&cfg_path_c)
             .arg("--out").arg(&out_dir_c)
@@ -124,8 +127,18 @@ pub async fn build_firmware_api(
 
     let output = match output {
         Ok(Ok(o)) => o,
-        _ => { db::finish_build(conn, &build.id, "failed", None, None, None, Some("spawn failed")).ok();
-               return HttpResponse::InternalServerError().json(json!({"error": "build spawn failed"})); }
+        Ok(Err(e)) => {
+            let msg = format!("could not run build: {e} (python='{}', script='{}')", python, build_script());
+            log::error!("{msg}");
+            db::finish_build(conn, &build.id, "failed", None, None, None, Some(&msg)).ok();
+            return HttpResponse::InternalServerError().json(json!({"error": msg}));
+        }
+        Err(e) => {
+            let msg = format!("build task failed: {e}");
+            log::error!("{msg}");
+            db::finish_build(conn, &build.id, "failed", None, None, None, Some(&msg)).ok();
+            return HttpResponse::InternalServerError().json(json!({"error": msg}));
+        }
     };
 
     let logs = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
@@ -152,6 +165,60 @@ pub async fn build_firmware_api(
     HttpResponse::Ok().json(json!({
         "build_id": build.id, "version": version, "sha256": sha, "size": size,
         "components": cfg["components"],
+    }))
+}
+
+// ── Upload: register a pre-built .bin as a build (no compiler needed) ──────────
+
+#[derive(Deserialize)]
+pub struct UploadQuery {
+    pub version: Option<String>,
+}
+
+/// Accept a raw firmware .bin (Content-Type: application/octet-stream) and store
+/// it as a successful build. Lets you OTA-test without the on-device build service
+/// (e.g. the dockerized dev backend has no toolchain — build the .bin with `pio`
+/// on the host, upload it here, then trigger).
+pub async fn upload_firmware_api(
+    pool: web::Data<DbPool>,
+    body: web::Bytes,
+    q: web::Query<UploadQuery>,
+    path: web::Path<String>,
+    req: HttpRequest,
+) -> HttpResponse {
+    let device_id = path.into_inner();
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    if get_managed_device(conn, &device_id, &user.id).ok().flatten().is_none() {
+        return HttpResponse::NotFound().json(json!({"error": "device not found"}));
+    }
+    if body.is_empty() {
+        return HttpResponse::BadRequest().json(json!({"error": "empty firmware body"}));
+    }
+
+    let version = q.version.clone().unwrap_or_else(|| {
+        format!("0.0.{}", chrono::Utc::now().timestamp() % 100000)
+    });
+    let build = match db::create_build(conn, &user.id, &device_id, &version) {
+        Ok(b) => b,
+        Err(e) => { log::error!("{e}"); return HttpResponse::InternalServerError().finish(); }
+    };
+
+    let out_dir = firmware_dir();
+    std::fs::create_dir_all(&out_dir).ok();
+    let artifact = PathBuf::from(&out_dir).join(format!("{}.bin", build.id));
+    if std::fs::write(&artifact, &body).is_err() {
+        db::finish_build(conn, &build.id, "failed", None, None, None, Some("write failed")).ok();
+        return HttpResponse::InternalServerError().json(json!({"error": "cannot store firmware"}));
+    }
+
+    let sha = format!("{:x}", Sha256::digest(&body));
+    let size = body.len() as i32;
+    let artifact_str = artifact.to_string_lossy().to_string();
+    db::finish_build(conn, &build.id, "success", Some(&sha), Some(size), Some(&artifact_str), Some("uploaded")).ok();
+
+    HttpResponse::Ok().json(json!({
+        "build_id": build.id, "version": version, "sha256": sha, "size": size,
     }))
 }
 
@@ -191,7 +258,7 @@ pub async fn trigger_ota_api(
         return HttpResponse::BadRequest().json(json!({"error": "build has no artifact"}));
     };
 
-    let url = format!("{}/{}.bin", firmware_base_url().trim_end_matches('/'), build.id);
+    let url = format!("{}/firmware/{}/binary", firmware_base_url().trim_end_matches('/'), build.id);
     let expires = chrono::Utc::now().timestamp() + 3600;
     let manifest = json!({
         "build_id": build.id, "version": build.version, "url": url,

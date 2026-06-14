@@ -76,20 +76,25 @@ void NexoraOTA::handleCommand(const String& json) {
 
   report("downloading", version);
 
-  // CA-pinned TLS for the download — never setInsecure() here, we are flashing code.
-  WiFiClientSecure client;
-  if (_dev.options().caCert) client.setCACert(_dev.options().caCert);
-  else client.setInsecure(); // dev only
-
   // Verify size during streaming; keep the running image until the new one is good.
   httpUpdate.rebootOnUpdate(false);
   // TODO(plan §7.3): full-image SHA-256 verification. HTTPUpdate streams straight
   // to flash, so add a manifest-signed image (or download-to-PSRAM + sha256 check)
-  // before marking bootable. The signed manifest + CA-pinned TLS + size guard the
+  // before marking bootable. The signed manifest + (TLS) transport + size guard the
   // path today; sha256Hex is carried for that next step.
   (void)sha256Hex;
 
-  t_httpUpdate_return ret = httpUpdate.update(client, url);
+  // https:// → CA-pinned (or insecure-dev) TLS; http:// → plain (local dev backend).
+  t_httpUpdate_return ret;
+  if (String(url).startsWith("https")) {
+    WiFiClientSecure client;
+    if (_dev.options().caCert) client.setCACert(_dev.options().caCert);
+    else client.setInsecure(); // dev only
+    ret = httpUpdate.update(client, url);
+  } else {
+    WiFiClient client;
+    ret = httpUpdate.update(client, url);
+  }
   switch (ret) {
     case HTTP_UPDATE_OK:
       report("applied", version);
