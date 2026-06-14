@@ -24,6 +24,7 @@ fn device_broker() -> String { env_or("NEXORA_DEVICE_BROKER", "iot.trackbudget.a
 fn device_mqtt_port() -> u16 { env_or("NEXORA_DEVICE_MQTT_PORT", "8883").parse().unwrap_or(8883) }
 fn build_env() -> String { env_or("NEXORA_BUILD_ENV", "c3_supermini") }
 fn status_led_pin() -> i64 { env_or("NEXORA_STATUS_LED_PIN", "-1").parse().unwrap_or(-1) }
+fn device_mqtt_tls() -> bool { env_or("NEXORA_DEVICE_MQTT_TLS", "true") != "false" }
 
 // ── Build: generate config from components + compile ───────────────────────────
 
@@ -68,6 +69,7 @@ fn build_config_json(
         "mqttSecret": user.mqtt_secret,
         "deviceId": device.id,
         "fwVersion": version,
+        "mqttTls": device_mqtt_tls(),
         "statusLedPin": status_led_pin(),
         "statusLedActiveLow": true,
         "components": comps,

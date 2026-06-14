@@ -25,7 +25,7 @@ import argparse, hashlib, json, os, shutil, subprocess, sys
 
 FW_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # firmware/
 SKETCH = os.path.join(FW_DIR, "sketch", "nexora_device.ino")
-PIO = os.path.expanduser("~/.local/bin/pio")
+PIO = os.environ.get("NEXORA_PIO") or shutil.which("pio") or os.path.expanduser("~/.local/bin/pio")
 
 SENSOR_ENUM = {
     "analog": "SensorType::Analog", "dht11": "SensorType::DHT11",
@@ -97,7 +97,8 @@ def main():
     if subprocess.run([PIO, "run", "-e", args.env], cwd=FW_DIR).returncode != 0:
         sys.exit("[build] PlatformIO build failed")
 
-    src = os.path.join(FW_DIR, ".pio", "build", args.env, "firmware.bin")
+    build_dir = os.environ.get("PLATFORMIO_BUILD_DIR", os.path.join(FW_DIR, ".pio", "build"))
+    src = os.path.join(build_dir, args.env, "firmware.bin")
     os.makedirs(args.out, exist_ok=True)
     dst = os.path.join(args.out, "firmware.bin")
     shutil.copy(src, dst)

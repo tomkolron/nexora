@@ -356,9 +356,10 @@ function RoomPageContent() {
   const [roomName, setRoomName] = useState('');
   const [editingName, setEditingName] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState<{ label: string; type: ComponentType; color: string }>(
-    { label: '', type: 'toggle', color: '#a78bfa' }
-  );
+  const [editDraft, setEditDraft] = useState<{
+    label: string; type: ComponentType; color: string;
+    pin: string; activeLow: boolean; sensorType: SensorKind;
+  }>({ label: '', type: 'toggle', color: '#a78bfa', pin: '', activeLow: false, sensorType: 'analog' });
 
   // Order = the persisted artifact (mapped onto grid_y so the dashboard renders it).
   const [order, setOrder] = useState<string[]>([]);
@@ -465,7 +466,16 @@ function RoomPageContent() {
   useEffect(() => {
     if (!editingId) return;
     const c = data?.components.find(x => x.id === editingId);
-    if (c) setEditDraft({ label: c.label, type: c.component_type, color: parseComponentColor(c.config) });
+    if (c) {
+      let cfg: Record<string, unknown> = {};
+      try { cfg = JSON.parse(c.config) ?? {}; } catch { /* ignore */ }
+      setEditDraft({
+        label: c.label, type: c.component_type, color: parseComponentColor(c.config),
+        pin: cfg.pin !== undefined ? String(cfg.pin) : '',
+        activeLow: Boolean(cfg.activeLow),
+        sensorType: (typeof cfg.sensorType === 'string' ? cfg.sensorType : 'analog') as SensorKind,
+      });
+    }
   }, [editingId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const reload = () => getTemplate(id).then(setData);
@@ -554,12 +564,17 @@ function RoomPageContent() {
     const cmd_suffix = typeChanged
       ? (editDraft.type === 'toggle' ? `${c.topic_suffix}_cmd` : undefined)
       : (c.cmd_suffix ?? undefined);
+    const cfg: Record<string, unknown> = { ...currentCfg, color: editDraft.color };
+    if (editDraft.pin !== '') cfg.pin = Number(editDraft.pin); else delete cfg.pin;
+    if (editDraft.type === 'toggle') cfg.activeLow = editDraft.activeLow; else delete cfg.activeLow;
+    if (editDraft.type === 'sensor' || editDraft.type === 'gauge') cfg.sensorType = editDraft.sensorType;
+    else delete cfg.sensorType;
     await updateComponent(c.id, {
       component_type: editDraft.type,
       label,
       topic_suffix: c.topic_suffix,
       cmd_suffix,
-      config: JSON.stringify({ ...currentCfg, color: editDraft.color }),
+      config: JSON.stringify(cfg),
       grid_x: c.grid_x, grid_y: c.grid_y, grid_w: c.grid_w, grid_h: c.grid_h,
     });
     setColorOverrides(prev => ({ ...prev, [c.id]: editDraft.color }));
@@ -988,6 +1003,38 @@ function RoomPageContent() {
                 <option value="ac">Air Conditioner</option>
                 <option value="tv">Television</option>
               </select>
+
+              <label style={labelStyle}>GPIO PIN</label>
+              <input
+                value={editDraft.pin}
+                onChange={e => setEditDraft(d => ({ ...d, pin: e.target.value.replace(/[^0-9]/g, '') }))}
+                placeholder="e.g. 8"
+                style={{ ...fieldStyle, marginBottom: 16 }}
+              />
+
+              {editDraft.type === 'toggle' && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, color: '#c6cad4', fontSize: 13, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={editDraft.activeLow}
+                    onChange={e => setEditDraft(d => ({ ...d, activeLow: e.target.checked }))} />
+                  Active-low (ON drives the pin LOW)
+                </label>
+              )}
+
+              {(editDraft.type === 'sensor' || editDraft.type === 'gauge') && (
+                <>
+                  <label style={labelStyle}>SENSOR TYPE</label>
+                  <select
+                    value={editDraft.sensorType}
+                    onChange={e => setEditDraft(d => ({ ...d, sensorType: e.target.value as SensorKind }))}
+                    style={{ ...fieldStyle, marginBottom: 16, cursor: 'pointer' }}
+                  >
+                    <option value="analog">Analog</option>
+                    <option value="dht11">DHT11</option>
+                    <option value="dht22">DHT22</option>
+                    <option value="ds18b20">DS18B20</option>
+                  </select>
+                </>
+              )}
 
               <label style={labelStyle}>ACCENT COLOR</label>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
