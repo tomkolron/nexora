@@ -17,6 +17,7 @@ import {
   getDeviceDashboard, getTemplate, listDevices, updateComponent, updateTemplate, useGetUser,
 } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
+import { AC_CMD_SUFFIX, acCommandPayload, acStateEntries, readAcState } from '@/lib/ac';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 
 function slugify(s: string) {
@@ -145,17 +146,13 @@ function generateCode(user: User, device: ManagedDevice, components: TemplateCom
       const pfx = c.topic_suffix.toUpperCase();
       const p   = `${base}/${c.topic_suffix}`;
       if (c.component_type === 'ac') return [
-        `// AC: ${c.label}`,
-        `const char* TOPIC_${pfx}_POWER     = "${p}/power";`,
-        `const char* TOPIC_${pfx}_POWER_CMD = "${p}/power_cmd";`,
-        `const char* TOPIC_${pfx}_TEMP      = "${p}/temp";`,
-        `const char* TOPIC_${pfx}_TEMP_CMD  = "${p}/temp_cmd";`,
-        `const char* TOPIC_${pfx}_MODE      = "${p}/mode";`,
-        `const char* TOPIC_${pfx}_MODE_CMD  = "${p}/mode_cmd";`,
-        `const char* TOPIC_${pfx}_FAN       = "${p}/fan";`,
-        `const char* TOPIC_${pfx}_FAN_CMD   = "${p}/fan_cmd";`,
-        `const char* TOPIC_${pfx}_SWING     = "${p}/swing";`,
-        `const char* TOPIC_${pfx}_SWING_CMD = "${p}/swing_cmd";`,
+        `// AC: ${c.label} — whole state arrives as one JSON message on AC_CMD`,
+        `const char* TOPIC_${pfx}_AC_CMD = "${p}/ac_cmd";`,
+        `const char* TOPIC_${pfx}_POWER  = "${p}/power";`,
+        `const char* TOPIC_${pfx}_TEMP   = "${p}/temp";`,
+        `const char* TOPIC_${pfx}_MODE   = "${p}/mode";`,
+        `const char* TOPIC_${pfx}_FAN    = "${p}/fan";`,
+        `const char* TOPIC_${pfx}_SWING  = "${p}/swing";`,
       ];
       if (c.component_type === 'tv') return [
         `// TV: ${c.label}`,
@@ -186,11 +183,23 @@ function generateCode(user: User, device: ManagedDevice, components: TemplateCom
     ...acComps.flatMap(c => {
       const v = c.topic_suffix.toUpperCase();
       return [
-        `  if (String(topic) == TOPIC_${v}_POWER_CMD)  { /* TODO: power on/off */ client.publish(TOPIC_${v}_POWER, msg.c_str()); }`,
-        `  if (String(topic) == TOPIC_${v}_TEMP_CMD)   { /* TODO: set temp to msg.toInt() */ client.publish(TOPIC_${v}_TEMP, msg.c_str()); }`,
-        `  if (String(topic) == TOPIC_${v}_MODE_CMD)   { /* Cool/Heat/Dry/Fan/Auto */ client.publish(TOPIC_${v}_MODE, msg.c_str()); }`,
-        `  if (String(topic) == TOPIC_${v}_FAN_CMD)    { /* Low/Mid/High/Auto */      client.publish(TOPIC_${v}_FAN, msg.c_str()); }`,
-        `  if (String(topic) == TOPIC_${v}_SWING_CMD)  { /* Off/Horizontal/Vertical/Both */ client.publish(TOPIC_${v}_SWING, msg.c_str()); }`,
+        `  if (String(topic) == TOPIC_${v}_AC_CMD) {`,
+        `    // Whole AC state in one JSON message → build & send ONE IR frame (one beep).`,
+        `    StaticJsonDocument<192> doc;`,
+        `    if (deserializeJson(doc, msg)) return;`,
+        `    const char* power = doc["power"] | "OFF";   // "ON" / "OFF"`,
+        `    int         temp  = doc["temp"]  | 22;       // 16-30`,
+        `    const char* mode  = doc["mode"]  | "Cool";   // Cool/Heat/Dry/Fan/Auto`,
+        `    const char* fan   = doc["fan"]   | "Auto";   // Low/Mid/High/Auto`,
+        `    const char* swing = doc["swing"] | "Off";    // Off/Horizontal/Vertical/Both`,
+        `    // TODO: send a single IR frame encoding the full state above`,
+        `    // Echo state back so the app stays in sync:`,
+        `    client.publish(TOPIC_${v}_POWER, power);`,
+        `    client.publish(TOPIC_${v}_TEMP,  String(temp).c_str());`,
+        `    client.publish(TOPIC_${v}_MODE,  mode);`,
+        `    client.publish(TOPIC_${v}_FAN,   fan);`,
+        `    client.publish(TOPIC_${v}_SWING, swing);`,
+        `  }`,
       ];
     }),
     ...tvComps.flatMap(c => {
@@ -206,12 +215,7 @@ function generateCode(user: User, device: ManagedDevice, components: TemplateCom
 
   const subscribeLines = [
     ...toggles.map(c => `    client.subscribe(TOPIC_${c.topic_suffix.toUpperCase()}_CMD);`),
-    ...acComps.flatMap(c => {
-      const v = c.topic_suffix.toUpperCase();
-      return [`    client.subscribe(TOPIC_${v}_POWER_CMD);`, `    client.subscribe(TOPIC_${v}_TEMP_CMD);`,
-              `    client.subscribe(TOPIC_${v}_MODE_CMD);`,  `    client.subscribe(TOPIC_${v}_FAN_CMD);`,
-              `    client.subscribe(TOPIC_${v}_SWING_CMD);`];
-    }),
+    ...acComps.map(c => `    client.subscribe(TOPIC_${c.topic_suffix.toUpperCase()}_AC_CMD);`),
     ...tvComps.flatMap(c => {
       const v = c.topic_suffix.toUpperCase();
       return [`    client.subscribe(TOPIC_${v}_POWER_CMD);`, `    client.subscribe(TOPIC_${v}_VOLUME_CMD);`,
@@ -225,11 +229,11 @@ function generateCode(user: User, device: ManagedDevice, components: TemplateCom
 
   return `// Room: ${roomName}
 // Pins assigned in layout order
-// Requires: "PubSubClient" by Nick O'Leary (Library Manager). WiFiClientSecure is built-in.
+// Requires: "PubSubClient" by Nick O'Leary${acComps.length ? ` and "ArduinoJson" by Benoit Blanchon` : ''} (Library Manager). WiFiClientSecure is built-in.
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
-
+${acComps.length ? '#include <ArduinoJson.h>\n' : ''}
 // WiFi
 const char* WIFI_SSID = "YOUR_WIFI_SSID";
 const char* WIFI_PASS = "YOUR_WIFI_PASSWORD";
@@ -420,6 +424,13 @@ function RoomPageContent() {
   const handleCommand = (cmdSuffix: string, value: string) => {
     if (!user || !device) return;
     publish(`home/${user.id}/devices/${device.id}/${cmdSuffix}`, value);
+    // AC sends its whole state as one JSON ac_cmd — expand it into the individual
+    // state topics so the UI reflects every field immediately.
+    if (cmdSuffix.endsWith(`/${AC_CMD_SUFFIX}`)) {
+      const topicPrefix = cmdSuffix.slice(0, -(AC_CMD_SUFFIX.length + 1));
+      setOptimisticStates(prev => ({ ...prev, ...acStateEntries(topicPrefix, value) }));
+      return;
+    }
     const stateSuffix = cmdSuffix.endsWith('_cmd') ? cmdSuffix.slice(0, -4) : 'state';
     setOptimisticStates(prev => ({ ...prev, [stateSuffix]: value }));
   };
@@ -551,13 +562,10 @@ function RoomPageContent() {
     if (c.component_type === 'toggle') { handleCommand(c.cmd_suffix ?? 'cmd', on ? 'OFF' : 'ON'); return; }
     if (c.component_type === 'tv') { handleCommand(`${c.topic_suffix}/power_cmd`, on ? 'OFF' : 'ON'); return; }
     if (c.component_type === 'ac') {
-      if (on) { handleCommand(`${c.topic_suffix}/power_cmd`, 'OFF'); return; }
-      const temp = parseInt(getState(`${c.topic_suffix}/temp`) ?? '22', 10) || 22;
-      handleCommand(`${c.topic_suffix}/power_cmd`, 'ON');
-      handleCommand(`${c.topic_suffix}/temp_cmd`, String(temp));
-      handleCommand(`${c.topic_suffix}/mode_cmd`, getState(`${c.topic_suffix}/mode`) ?? 'Cool');
-      handleCommand(`${c.topic_suffix}/fan_cmd`, getState(`${c.topic_suffix}/fan`) ?? 'Auto');
-      handleCommand(`${c.topic_suffix}/swing_cmd`, getState(`${c.topic_suffix}/swing`) ?? 'Off');
+      // Whole AC state in one ac_cmd → a single IR frame (one beep).
+      const state = readAcState(s => getState(`${c.topic_suffix}/${s}`));
+      state.power = on ? 'OFF' : 'ON';
+      handleCommand(`${c.topic_suffix}/${AC_CMD_SUFFIX}`, acCommandPayload(state));
     }
   };
 

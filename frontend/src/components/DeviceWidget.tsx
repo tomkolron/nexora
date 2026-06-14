@@ -2,6 +2,10 @@
 import { useState, useRef, useEffect } from 'react';
 import { Box, HStack, Text } from '@chakra-ui/react';
 import { TemplateComponent } from '@/lib/api';
+import {
+  AC_FANS, AC_MODES, AC_SWINGS, AC_TEMP_MAX, AC_TEMP_MIN, AcState,
+  acCommandPayload, readAcState,
+} from '@/lib/ac';
 
 export function parseComponentColor(config: string): string {
   try { return JSON.parse(config)?.color || '#a78bfa'; } catch { return '#a78bfa'; }
@@ -170,37 +174,33 @@ export default function DeviceWidget({ component, state, getState, connected, on
   const base = component.topic_suffix;
 
   // AC sub-state
-  const acOn = (getState?.(`${base}/power`) ?? 'OFF') === 'ON';
-  const acTemp = parseInt(getState?.(`${base}/temp`) ?? '22', 10) || 22;
-  const acMode = getState?.(`${base}/mode`) ?? 'Cool';
-  const acFan  = getState?.(`${base}/fan`)  ?? 'Auto';
-  const acSwing = getState?.(`${base}/swing`) ?? 'Off';
+  const ac = readAcState(f => getState?.(`${base}/${f}`));
+  const acOn = ac.power === 'ON';
+  const acTemp = ac.temp;
+  const acMode = ac.mode;
+  const acFan  = ac.fan;
+  const acSwing = ac.swing;
 
   // TV sub-state
   const tvOn  = (getState?.(`${base}/power`) ?? 'OFF') === 'ON';
   const tvVol = parseInt(getState?.(`${base}/volume`) ?? '14', 10) || 14;
   const tvApp = getState?.(`${base}/app`) ?? '';
 
+  // Every AC control sends the WHOLE desired state in one ac_cmd message, so the
+  // unit emits a single IR frame (one beep) per action. Turning on naturally
+  // pushes the displayed temp/mode/fan/swing too, keeping display ⇄ unit in sync.
+  const sendAc = (patch: Partial<AcState>) =>
+    onCommand(`${base}/ac_cmd`, acCommandPayload({ ...ac, ...patch }));
+
   const toggleAcPower = (e?: React.MouseEvent) => {
     e?.stopPropagation();
-    if (acOn) {
-      onCommand(`${base}/power_cmd`, 'OFF');
-      return;
-    }
-    // Turning on: the unit can't report its real settings back, so push the
-    // values shown in the app too — otherwise the app may read 24°C while the
-    // unit is still on its last physical setting. This keeps display ⇄ unit in sync.
-    onCommand(`${base}/power_cmd`, 'ON');
-    onCommand(`${base}/temp_cmd`, String(acTemp));
-    onCommand(`${base}/mode_cmd`, acMode);
-    onCommand(`${base}/fan_cmd`, acFan);
-    onCommand(`${base}/swing_cmd`, acSwing);
+    sendAc({ power: acOn ? 'OFF' : 'ON' });
   };
   const toggleTvPower = (e?: React.MouseEvent) => {
     e?.stopPropagation();
     onCommand(`${base}/power_cmd`, tvOn ? 'OFF' : 'ON');
   };
-  const acStep = (d: number) => onCommand(`${base}/temp_cmd`, String(Math.max(16, Math.min(30, acTemp + d))));
+  const acStep = (d: number) => sendAc({ temp: Math.max(AC_TEMP_MIN, Math.min(AC_TEMP_MAX, acTemp + d)) });
   const tvStep = (d: number) => onCommand(`${base}/volume_cmd`, String(Math.max(0, Math.min(30, tvVol + d))));
   const launchApp = (name: string) => {
     if (!tvOn) return;
@@ -238,17 +238,17 @@ export default function DeviceWidget({ component, state, getState, connected, on
         {/* Mode */}
         <div style={{ marginTop: 22 }}>
           <SLabel text="MODE" />
-          <SegGroup options={['Cool','Heat','Dry','Fan','Auto']} current={acMode} onSelect={v => onCommand(`${base}/mode_cmd`, v)} />
+          <SegGroup options={AC_MODES} current={acMode} onSelect={v => sendAc({ mode: v })} />
         </div>
         {/* Fan speed */}
         <div style={{ marginTop: 22 }}>
           <SLabel text="FAN SPEED" />
-          <SegGroup options={['Low','Mid','High','Auto']} current={acFan} onSelect={v => onCommand(`${base}/fan_cmd`, v)} />
+          <SegGroup options={AC_FANS} current={acFan} onSelect={v => sendAc({ fan: v })} />
         </div>
         {/* Swing */}
         <div style={{ marginTop: 22, paddingTop: 18, borderTop: '2px solid #21242c' }}>
           <SLabel text="SWING" />
-          <SegGroup options={['Off','Horizontal','Vertical','Both']} current={acSwing} onSelect={v => onCommand(`${base}/swing_cmd`, v)} />
+          <SegGroup options={AC_SWINGS} current={acSwing} onSelect={v => sendAc({ swing: v })} />
         </div>
       </div>
     </>

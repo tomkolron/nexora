@@ -1,4 +1,5 @@
 import { api, DeviceDashboard, Template, TemplateComponent } from '@/lib/api';
+import { acCommandPayload, readAcState } from '@/lib/ac';
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -146,23 +147,12 @@ function applyDeviceAction(
   }
 
   if (dev.componentType === 'ac') {
-    if (target === 'off') {
-      send(dev.deviceId, `${dev.topicSuffix}/power_cmd`, 'OFF');
-      return;
-    }
-    // Turning the AC on: the unit can't report its real settings back, so push
-    // the values the app would show too — keeping display ⇄ unit in sync, exactly
-    // like DeviceWidget.toggleAcPower.
-    const sub = (s: string) => getState(dev.deviceId, `${dev.topicSuffix}/${s}`);
-    const temp = parseInt(sub('temp') ?? '22', 10) || 22;
-    const mode = sub('mode') ?? 'Cool';
-    const fan = sub('fan') ?? 'Auto';
-    const swing = sub('swing') ?? 'Off';
-    send(dev.deviceId, `${dev.topicSuffix}/power_cmd`, 'ON');
-    send(dev.deviceId, `${dev.topicSuffix}/temp_cmd`, String(temp));
-    send(dev.deviceId, `${dev.topicSuffix}/mode_cmd`, mode);
-    send(dev.deviceId, `${dev.topicSuffix}/fan_cmd`, fan);
-    send(dev.deviceId, `${dev.topicSuffix}/swing_cmd`, swing);
+    // Send the whole AC state in one ac_cmd → a single IR frame (one beep).
+    // Keep the unit's other settings (temp/mode/fan/swing) as the app shows them
+    // so display ⇄ unit stay in sync, exactly like DeviceWidget.
+    const state = readAcState(s => getState(dev.deviceId, `${dev.topicSuffix}/${s}`));
+    state.power = target === 'on' ? 'ON' : 'OFF';
+    send(dev.deviceId, `${dev.topicSuffix}/ac_cmd`, acCommandPayload(state));
   }
 }
 

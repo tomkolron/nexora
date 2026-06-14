@@ -16,6 +16,7 @@ import {
   ActionState, applyActions, applyCommand, buildCatalog, Command,
   flattenCatalog, listCommands, roomActions,
 } from '@/lib/commands';
+import { AC_CMD_SUFFIX, acStateEntries } from '@/lib/ac';
 import { useMqtt } from '@/hooks/useMqtt';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 
@@ -111,6 +112,13 @@ export default function DashboardPage() {
   const handleCommand = (deviceId: string, cmdSuffix: string, value: string) => {
     if (!user) return;
     publish(`home/${user.id}/devices/${deviceId}/${cmdSuffix}`, value);
+    // AC sends its whole state as one JSON ac_cmd — expand it into the individual
+    // state topics so the UI reflects every field immediately.
+    if (cmdSuffix.endsWith(`/${AC_CMD_SUFFIX}`)) {
+      const topicPrefix = cmdSuffix.slice(0, -(AC_CMD_SUFFIX.length + 1));
+      setOptimisticStates(prev => ({ ...prev, ...acStateEntries(`${deviceId}/${topicPrefix}`, value) }));
+      return;
+    }
     const stateSuffix = cmdSuffix.endsWith('_cmd') ? cmdSuffix.slice(0, -4) : 'state';
     setOptimisticStates(prev => ({ ...prev, [`${deviceId}/${stateSuffix}`]: value }));
   };
