@@ -195,3 +195,28 @@ export const updateDevice = async (id: string, name: string, template_id: string
 export const deleteDevice = async (id: string) => {
   await api.delete(`/devices/${id}`);
 };
+
+// ── OTA ───────────────────────────────────────────────────────────────────────
+
+export type FirmwareBuild = {
+  build_id: string;
+  version: string;
+  sha256: string | null;
+  size: number | null;
+  components: { type: string; key: string; pin: number }[];
+};
+
+/** Generate the firmware from the device's component config and compile it. */
+export const buildFirmware = async (
+  deviceId: string,
+  input: { wifi_ssid: string; wifi_pass: string; version?: string },
+): Promise<FirmwareBuild> => {
+  const res = await api.post(`/devices/${deviceId}/ota/build`, input);
+  return res.data;
+};
+
+/** Push a build to the device over the air (defaults to the latest build). */
+export const triggerOta = async (deviceId: string, buildId?: string) => {
+  const res = await api.post(`/devices/${deviceId}/ota`, { build_id: buildId });
+  return res.data as { ok: boolean; version: string; url: string };
+};

@@ -13,8 +13,8 @@ import MobileTabBar from '@/components/MobileTabBar';
 import { parseComponentColor } from '@/components/DeviceWidget';
 import {
   ComponentType, ManagedDevice, TemplateComponent, TemplateWithComponents,
-  User, createComponent, createDevice, deleteComponent,
-  getDeviceDashboard, getTemplate, listDevices, updateComponent, updateTemplate, useGetUser,
+  User, buildFirmware, createComponent, createDevice, deleteComponent,
+  getDeviceDashboard, getTemplate, listDevices, triggerOta, updateComponent, updateTemplate, useGetUser,
 } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
 import { AC_CMD_SUFFIX, acCommandPayload, acStateEntries, readAcState } from '@/lib/ac';
@@ -379,6 +379,31 @@ function RoomPageContent() {
   }, []);
 
   const { isOpen: isCompOpen, onOpen: onCompOpen, onClose: onCompClose } = useDisclosure();
+  const { isOpen: isOtaOpen, onOpen: onOtaOpen, onClose: onOtaClose } = useDisclosure();
+  const [otaForm, setOtaForm] = useState({ wifiSsid: '', wifiPass: '', version: '' });
+  const [otaBusy, setOtaBusy] = useState<'' | 'building' | 'deploying'>('');
+  const [otaError, setOtaError] = useState('');
+
+  const handleBuildDeploy = async () => {
+    if (!device) return;
+    setOtaError('');
+    try {
+      setOtaBusy('building');
+      const build = await buildFirmware(device.id, {
+        wifi_ssid: otaForm.wifiSsid,
+        wifi_pass: otaForm.wifiPass,
+        version: otaForm.version || undefined,
+      });
+      setOtaBusy('deploying');
+      await triggerOta(device.id, build.build_id);
+      setOtaBusy('');
+      onOtaClose();
+    } catch (e) {
+      setOtaBusy('');
+      const err = e as { response?: { data?: { error?: string } }; message?: string };
+      setOtaError(err.response?.data?.error || err.message || 'Build / deploy failed');
+    }
+  };
 
   useEffect(() => {
     if (!id) { router.replace('/rooms'); return; }
@@ -589,6 +614,20 @@ function RoomPageContent() {
   const editingComponent = editingId ? byId.get(editingId) ?? null : null;
   const generatedCode = user && device ? generateCode(user, device, orderedComponents, data.template.name) : '';
 
+  // Live OTA state, straight from the device's MQTT topics (already subscribed).
+  const fwVersion = user && device ? messages[`home/${user.id}/devices/${device.id}/fw`] : undefined;
+  const otaStatusRaw = user && device ? messages[`home/${user.id}/devices/${device.id}/ota/status`] : undefined;
+  let otaPhase = '';
+  let otaTargetVersion = '';
+  if (otaStatusRaw) {
+    try {
+      const o = JSON.parse(otaStatusRaw) as { phase?: string; version?: string };
+      otaPhase = o.phase ?? '';
+      otaTargetVersion = o.version ?? '';
+    } catch { /* ignore malformed */ }
+  }
+  const otaInProgress = otaBusy !== '' || otaPhase === 'downloading' || otaPhase === 'applied';
+
   // ── Chrome pieces ─────────────────────────────────────────────────────────
   const onlinePill = (
     <span style={{
@@ -781,7 +820,36 @@ function RoomPageContent() {
     <div style={{ padding: 40, border: '2px dashed #2c313c', borderRadius: 12, textAlign: 'center', color: '#6f7787' }}>Setting up room…</div>
   ) : (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+      {/* Build & Deploy (OTA) */}
+      <div style={{
+        background: '#12141a', border: '2px solid #21242c', borderRadius: 12,
+        padding: '14px 16px', marginBottom: 14, display: 'flex', alignItems: 'center',
+        gap: 14, flexWrap: 'wrap',
+      }}>
+        <div style={{ flex: 1, minWidth: 180 }}>
+          <div style={{ fontSize: 14, fontWeight: 800, color: '#f4f5f8' }}>Firmware</div>
+          <div style={{ fontSize: 12.5, color: '#8a919d', marginTop: 2 }}>
+            Running: <span style={{ color: '#c6cad4', fontWeight: 700 }}>{fwVersion ?? '—'}</span>
+            {otaPhase && (
+              <span style={{ marginLeft: 10, color: otaPhase === 'failed' ? '#ef7a6e' : '#5ed0c5', fontWeight: 700 }}>
+                OTA: {otaPhase}{otaTargetVersion ? ` → ${otaTargetVersion}` : ''}
+              </span>
+            )}
+          </div>
+        </div>
+        <button
+          onClick={() => { setOtaError(''); onOtaOpen(); }}
+          disabled={otaInProgress}
+          style={{
+            background: otaInProgress ? '#2a2150' : '#7c5cff', border: 'none', color: '#fff',
+            borderRadius: 10, padding: '9px 16px', fontSize: 13.5, fontWeight: 800,
+            cursor: otaInProgress ? 'default' : 'pointer', fontFamily: 'inherit', opacity: otaInProgress ? 0.7 : 1,
+          }}
+        >{otaInProgress ? 'Updating…' : 'Build & Deploy (OTA)'}</button>
+      </div>
+
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+        <span style={{ fontSize: 12.5, color: '#6f7787' }}>Generated sketch (reference)</span>
         <button
           onClick={() => navigator.clipboard.writeText(generatedCode)}
           style={{ background: '#1b1e26', border: '2px solid #2c313c', color: '#c6cad4', borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
@@ -1026,6 +1094,46 @@ function RoomPageContent() {
           <ModalFooter>
             <Button colorScheme="purple" mr={3} onClick={handleAddComponent} isDisabled={!form.label.trim()}>Add</Button>
             <Button variant="ghost" onClick={onCompClose}>Cancel</Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+
+      {/* Build & Deploy (OTA) modal */}
+      <Modal isOpen={isOtaOpen} onClose={otaBusy ? () => {} : onOtaClose}>
+        <ModalOverlay />
+        <ModalContent>
+          <ModalHeader>Build &amp; Deploy firmware</ModalHeader>
+          <ModalCloseButton />
+          <ModalBody>
+            <VStack spacing={4} align="stretch">
+              <Box fontSize="sm" color="#8a919d">
+                Compiles firmware from this room&apos;s components (pins &amp; types) and pushes it
+                to the device over the air. Wi-Fi credentials are used only for this build.
+              </Box>
+              <FormControl isRequired>
+                <FormLabel>Wi-Fi SSID</FormLabel>
+                <Input value={otaForm.wifiSsid} onChange={e => setOtaForm(f => ({ ...f, wifiSsid: e.target.value }))} autoFocus />
+              </FormControl>
+              <FormControl isRequired>
+                <FormLabel>Wi-Fi password</FormLabel>
+                <Input type="password" value={otaForm.wifiPass} onChange={e => setOtaForm(f => ({ ...f, wifiPass: e.target.value }))} />
+              </FormControl>
+              <FormControl>
+                <FormLabel>Version (optional)</FormLabel>
+                <Input placeholder="e.g. 0.5.0 — auto if blank" value={otaForm.version}
+                  onChange={e => setOtaForm(f => ({ ...f, version: e.target.value }))} />
+              </FormControl>
+              {otaError && <Box fontSize="sm" color="#ef7a6e">{otaError}</Box>}
+            </VStack>
+          </ModalBody>
+          <ModalFooter>
+            <Button colorScheme="purple" mr={3} onClick={handleBuildDeploy}
+              isLoading={otaBusy !== ''}
+              loadingText={otaBusy === 'building' ? 'Building…' : 'Deploying…'}
+              isDisabled={!otaForm.wifiSsid.trim() || !otaForm.wifiPass.trim()}>
+              Build &amp; Deploy
+            </Button>
+            <Button variant="ghost" onClick={onOtaClose} isDisabled={otaBusy !== ''}>Cancel</Button>
           </ModalFooter>
         </ModalContent>
       </Modal>
