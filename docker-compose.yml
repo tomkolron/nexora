@@ -32,8 +32,15 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
       REDIRECT_URI: ${REDIRECT_URI}
+      NEXORA_FIRMWARE_SRC_DIR: /firmware
+      NEXORA_BUILD_ENV: c3_supermini
+      NEXORA_FIRMWARE_DIR: /data/firmware
+      NEXORA_FIRMWARE_BASE_URL: ${NEXORA_FIRMWARE_BASE_URL}
+      PLATFORMIO_BUILD_DIR: /data/pio_build
     volumes:
       - ./data:/data
+      - ./firmware:/firmware
+      - pio_cache:/root/.platformio
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8080/health"]
       interval: 5s
@@ -74,6 +81,9 @@ services:
     restart: unless-stopped
     networks:
       - app-network
+
+volumes:
+  pio_cache:
 
 networks:
   app-network:
