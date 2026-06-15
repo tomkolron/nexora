@@ -5,7 +5,7 @@ use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, TlsConfiguration, Tr
 use crate::commands::{create_command_api, delete_command_api, list_commands_api, update_command_api};
 use crate::db::{build_pool, run_migrations};
 use crate::devices::{control_led_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api, upsert_device_state};
-use crate::ota::{build_firmware_api, download_firmware_api, ota_status_api, trigger_ota_api};
+use crate::ota::{build_firmware_api, download_firmware_api, ota_status_api, trigger_ota_api, upload_firmware_api};
 use crate::templates::{
     create_component_api, create_device_api, create_template_api,
     delete_component_api, delete_device_api, delete_template_api,
@@ -100,6 +100,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .wrap(cors)
             .app_data(web::Data::new(pool.clone()))
             .app_data(mqtt_data.clone())
+            .app_data(web::PayloadConfig::new(16 * 1024 * 1024)) // firmware uploads (~1MB)
             .route("/health", web::get().to(health))
             // Auth
             .route("/auth/google", web::get().to(google_auth_start))
@@ -129,6 +130,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .route("/devices/{id}", web::delete().to(delete_device_api))
             // OTA
             .route("/devices/{id}/ota/build", web::post().to(build_firmware_api))
+            .route("/devices/{id}/ota/upload", web::post().to(upload_firmware_api))
             .route("/devices/{id}/ota", web::post().to(trigger_ota_api))
             .route("/devices/{id}/ota", web::get().to(ota_status_api))
             .route("/firmware/{build_id}/binary", web::get().to(download_firmware_api))

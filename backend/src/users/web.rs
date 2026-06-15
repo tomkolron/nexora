@@ -221,14 +221,23 @@ pub async fn signout() -> HttpResponse {
 pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
     let conn = &mut pool.get().expect("Failed to get DB connection");
     match require_auth(&req, conn) {
-        Ok(user) => HttpResponse::Ok().json(json!({
-            "id": user.id,
-            "name": user.name,
-            "email": user.email,
-            "profile_picture": user.profile_picture,
-            "mqtt_secret": user.mqtt_secret,
-            "home_commands_position": user.home_commands_position,
-        })),
+        Ok(user) => {
+            let broker  = std::env::var("NEXORA_DEVICE_BROKER").unwrap_or_else(|_| "iot.trackbudget.app".to_string());
+            let port: u16 = std::env::var("NEXORA_DEVICE_MQTT_PORT").ok()
+                .and_then(|v| v.parse().ok()).unwrap_or(8883);
+            let tls = std::env::var("NEXORA_DEVICE_MQTT_TLS").unwrap_or_else(|_| "true".to_string()) != "false";
+            HttpResponse::Ok().json(json!({
+                "id": user.id,
+                "name": user.name,
+                "email": user.email,
+                "profile_picture": user.profile_picture,
+                "mqtt_secret": user.mqtt_secret,
+                "home_commands_position": user.home_commands_position,
+                "mqtt_broker": broker,
+                "mqtt_port": port,
+                "mqtt_tls": tls,
+            }))
+        },
         Err(r) => r,
     }
 }

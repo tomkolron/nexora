@@ -1,0 +1,443 @@
+use serde_json::Value;
+
+struct Parts {
+    include: String,
+    global: String,
+    setup: String,
+    reg: String,
+}
+
+fn sensor_type_enum(s: &str) -> &'static str {
+    match s {
+        "dht11"  => "SensorType::DHT11",
+        "dht22"  => "SensorType::DHT22",
+        "ds18b20" => "SensorType::DS18B20",
+        _        => "SensorType::Analog",
+    }
+}
+
+fn mac_bytes(mac: &str) -> String {
+    let normalized = mac.replace('-', ":");
+    let parts: Vec<&str> = normalized.split(':').collect();
+    if parts.len() != 6 {
+        return "0,0,0,0,0,0".to_string();
+    }
+    parts.iter()
+        .map(|p| format!("0x{:0>2}", p.to_uppercase()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn toggle_parts(c: &Value) -> Parts {
+    let key = c["key"].as_str().unwrap_or("");
+    let pin = c.get("pin").and_then(|v| v.as_i64()).unwrap_or(0);
+    let al = if c.get("activeLow").and_then(|v| v.as_bool()).unwrap_or(false) { "true" } else { "false" };
+    Parts {
+        include: String::new(),
+        global: String::new(),
+        setup: String::new(),
+        reg: format!("  dev.addToggle(\"{key}\", {pin}, {al});"),
+    }
+}
+
+fn gauge_parts(c: &Value) -> Parts {
+    let key = c["key"].as_str().unwrap_or("");
+    let comp_type = c["type"].as_str().unwrap_or("gauge");
+    let st_raw = c.get("sensorType").and_then(|v| v.as_str()).unwrap_or("analog");
+    let st = st_raw.to_lowercase();
+
+    if st == "shtc3" {
+        let sda = c.get("sdaPin").and_then(|v| v.as_i64()).unwrap_or(8);
+        let scl = c.get("sclPin").and_then(|v| v.as_i64()).unwrap_or(9);
+        let func = if c.get("shtc3Output").and_then(|v| v.as_str()) == Some("humidity") {
+            "addShtc3Humidity"
+        } else {
+            "addShtc3Temp"
+        };
+        return Parts {
+            include: String::new(),
+            global: String::new(),
+            setup: String::new(),
+            reg: format!("  dev.{func}(\"{key}\", {sda}, {scl});"),
+        };
+    }
+
+    let st_enum = sensor_type_enum(&st);
+    let pin = c.get("pin").and_then(|v| v.as_i64()).unwrap_or(0);
+    let func = if comp_type == "sensor" { "addSensor" } else { "addGauge" };
+    Parts {
+        include: String::new(),
+        global: String::new(),
+        setup: String::new(),
+        reg: format!("  dev.{func}(\"{key}\", {st_enum}, {pin});"),
+    }
+}
+
+fn ir_ac_parts(c: &Value) -> Parts {
+    let key = c["key"].as_str().unwrap_or("");
+    let pin = c.get("pin").and_then(|v| v.as_i64()).unwrap_or(0);
+    Parts {
+        include: String::new(),
+        global: String::new(),
+        setup: String::new(),
+        reg: format!(
+            "  dev.addAC(\"{key}\", {pin}, [](const AcState& s) {{\n    // TODO: encode s into IR frame on pin {pin}\n  }});"
+        ),
+    }
+}
+
+fn ir_tv_parts(c: &Value) -> Parts {
+    let key = c["key"].as_str().unwrap_or("");
+    let pin = c.get("pin").and_then(|v| v.as_i64()).unwrap_or(0);
+    Parts {
+        include: String::new(),
+        global: String::new(),
+        setup: String::new(),
+        reg: format!(
+            "  dev.addTV(\"{key}\", {pin}, [](const TvCommand& cmd) {{\n    // TODO: encode cmd into IR frame on pin {pin}\n  }});"
+        ),
+    }
+}
+
+fn aux_ac_parts(c: &Value) -> Parts {
+    let key    = c["key"].as_str().unwrap_or("");
+    let email  = c.get("auxEmail").and_then(|v| v.as_str()).unwrap_or("");
+    let pass   = c.get("auxPassword").and_then(|v| v.as_str()).unwrap_or("");
+    let region = c.get("auxRegion").and_then(|v| v.as_str()).unwrap_or("usa");
+
+    let global = format!(
+"// ── AUX AC: {key} ────────────────────────────────────────────────────────────────
+struct _AuxAcCmd_{key} {{ int power, temp, mode, fan, vswing, hswing; }};
+static NexoraAuxCloud _auxAc_{key}(\"{email}\", \"{pass}\", \"{region}\");
+static QueueHandle_t  _auxAcQ_{key} = nullptr;
+static bool           _auxAcReady_{key} = false;
+
+static void _auxAcWorker_{key}(void*) {{
+  while (WiFi.status() != WL_CONNECTED) {{ vTaskDelay(500 / portTICK_PERIOD_MS); }}
+  for (int _i = 0; _i < 3 && !_auxAcReady_{key}; _i++) {{
+    if (_auxAc_{key}.begin()) {{ _auxAcReady_{key} = true; }}
+    else {{ vTaskDelay(3000 / portTICK_PERIOD_MS); }}
+  }}
+  if (!_auxAcReady_{key}) Serial.println(\"[AuxAC:{key}] unavailable \u{2014} WiFi/creds ok?\");
+  _AuxAcCmd_{key} _cmd;
+  for (;;) {{
+    if (xQueueReceive(_auxAcQ_{key}, &_cmd, portMAX_DELAY) != pdTRUE) continue;
+    if (!_auxAcReady_{key}) continue;
+    bool _vs = (_cmd.vswing == 1 || _cmd.vswing == 3);
+    bool _hs = (_cmd.hswing == 2 || _cmd.hswing == 3);
+    _auxAc_{key}.setState(_cmd.power, _cmd.temp / 10.0f,
+                          _cmd.mode, _cmd.fan, _vs, _hs);
+  }}
+}}"
+    );
+
+    let setup = format!(
+"  _auxAcQ_{key} = xQueueCreate(8, sizeof(_AuxAcCmd_{key}));
+  xTaskCreate(_auxAcWorker_{key}, \"auxac_{key}\", 16384, NULL, 1, NULL);"
+    );
+
+    let reg = format!(
+"  dev.addAC(\"{key}\", 0, [](const AcState& s) {{
+    if (!_auxAcQ_{key}) return;
+    int _mode = s.mode == \"Cool\" ? 0 : s.mode == \"Heat\" ? 1 :
+                s.mode == \"Dry\"  ? 2 : s.mode == \"Fan\"  ? 3 : 4;
+    int _fan  = s.fan  == \"Low\"  ? 1 : s.fan  == \"Mid\"  ? 2 :
+                s.fan  == \"High\" ? 3 : s.fan  == \"Turbo\"? 4 :
+                s.fan  == \"Quiet\"? 5 : 0;
+    int _sw   = (s.swing == \"Vertical\" || s.swing == \"Both\") ? 1 : 0;
+    int _sh   = (s.swing == \"Horizontal\" || s.swing == \"Both\") ? 2 : 0;
+    _AuxAcCmd_{key} _c = {{ s.power == \"ON\" ? 1 : 0, s.temp * 10, _mode, _fan, _sw, _sh }};
+    xQueueSend(_auxAcQ_{key}, &_c, 0);
+  }});"
+    );
+
+    Parts {
+        include: "#include \"NexoraAuxCloud.h\"".to_string(),
+        global,
+        setup,
+        reg,
+    }
+}
+
+// Static LG WebOS helper functions — emitted once per sketch when any LG TV is present.
+const LG_TV_HELPERS: &str = r#"// ── LG WebOS helpers ────────────────────────────────────────────────────────────
+static String _lgExtractKey(const String& json) {
+  const char* m = "\"client-key\":\"";
+  int s = json.indexOf(m); if (s < 0) return "";
+  s += strlen(m); int e = json.indexOf("\"", s);
+  return (e > s) ? json.substring(s, e) : "";
+}
+static void _lgWsSend(WiFiClientSecure& c, const String& text) {
+  static const uint8_t mask[4] = {0x37, 0x42, 0x9A, 0x1D};
+  size_t len = text.length();
+  c.write(0x81);
+  if (len < 126) { c.write((uint8_t)(0x80 | len)); }
+  else { c.write((uint8_t)(0x80|126)); c.write((uint8_t)(len>>8)); c.write((uint8_t)(len&0xFF)); }
+  c.write(mask, 4);
+  for (size_t i = 0; i < len; i++) c.write((uint8_t)(text[i] ^ mask[i%4]));
+}
+static String _lgWsRead(WiFiClientSecure& c, uint32_t ms) {
+  uint32_t d = millis() + ms;
+  while (millis() < d) {
+    if (c.available() < 2) { delay(20); continue; }
+    uint8_t b0 = c.read(), b1 = c.read();
+    uint8_t op = b0 & 0x0F; uint32_t pl = b1 & 0x7F;
+    if (pl == 126) { while (c.available()<2&&millis()<d) delay(5); pl=((uint16_t)c.read()<<8)|c.read(); }
+    else if (pl == 127) { for (int i=0;i<8;i++){while(!c.available())delay(1);c.read();} pl=0; }
+    if (op == 0x8) return "";
+    String r=""; for (uint32_t i=0;i<pl;i++){while(!c.available()&&millis()<d)delay(1);if(!c.available())break;r+=(char)c.read();}
+    if (op==0x1||op==0x0) return r;
+  }
+  return "";
+}"#;
+
+fn lg_tv_parts(c: &Value, emit_helpers: bool) -> Parts {
+    let key     = c["key"].as_str().unwrap_or("");
+    let ip      = c.get("lgTvIp").and_then(|v| v.as_str()).unwrap_or("");
+    let port    = c.get("lgTvPort").and_then(|v| v.as_i64()).unwrap_or(3001);
+    let mac_str = c.get("lgTvMac").and_then(|v| v.as_str()).unwrap_or("");
+    let tv_key  = c.get("lgTvKey").and_then(|v| v.as_str()).unwrap_or("");
+    let mac_b   = mac_bytes(mac_str);
+
+    let mut global = String::new();
+    if emit_helpers {
+        global.push_str(LG_TV_HELPERS);
+        global.push('\n');
+    }
+
+    // Per-key static declarations
+    global.push_str(&format!("// ── LG TV: {key} ────────────────────────────────────────────────────────────────\n"));
+    global.push_str(&format!("static const char*    _lgIp_{key}    = \"{ip}\";\n"));
+    global.push_str(&format!("static const uint16_t _lgPort_{key}  = {port};\n"));
+    global.push_str(&format!("static const uint8_t  _lgMac_{key}[] = {{ {mac_b} }};\n"));
+    global.push_str(&format!("static const char*    _lgKey_{key}   = \"{tv_key}\";\n"));
+    global.push_str(&format!("static const char* _lgApps_{key}[]   = {{\"youtube.leanback.v4\",\"netflix\",\"spotify-beehive\"}};\n"));
+    global.push('\n');
+    global.push_str(&format!("struct _LgCmd_{key} {{ uint8_t kind; String val; }};\n"));
+    global.push_str(&format!("static QueueHandle_t _lgQ_{key} = nullptr;\n"));
+    global.push('\n');
+
+    // WoL helper
+    global.push_str(&format!("static void _lgWoL_{key}() {{\n"));
+    global.push_str("  uint8_t pkt[102]; memset(pkt, 0xFF, 6);\n");
+    global.push_str(&format!("  for (int i=0;i<16;i++) memcpy(&pkt[6+i*6], _lgMac_{key}, 6);\n"));
+    global.push_str("  WiFiUDP udp; udp.beginPacket(\"255.255.255.255\", 9); udp.write(pkt, 102); udp.endPacket();\n");
+    global.push_str(&format!("  Serial.println(\"[LgTV:{key}] WoL sent\");\n"));
+    global.push_str("}\n\n");
+
+    // Worker task
+    global.push_str(&format!("static void _lgTvWorker_{key}(void*) {{\n"));
+    global.push_str("  Preferences prefs;\n");
+    global.push_str(&format!("  prefs.begin(\"tv_{key}\", false);\n"));
+    global.push_str(&format!("  if (prefs.getString(\"key\",\"\").length()==0) prefs.putString(\"key\", _lgKey_{key});\n"));
+    global.push_str("  prefs.end();\n");
+    global.push_str(&format!("  _LgCmd_{key} cmd;\n"));
+    global.push_str("  for (;;) {\n");
+    global.push_str(&format!("    if (xQueueReceive(_lgQ_{key}, &cmd, portMAX_DELAY) != pdTRUE) continue;\n"));
+    global.push_str(&format!("    if (cmd.kind == 0 && cmd.val == \"ON\") {{ _lgWoL_{key}(); continue; }}\n"));
+    global.push_str(&format!("    prefs.begin(\"tv_{key}\", true);\n"));
+    global.push_str(&format!("    String k = prefs.getString(\"key\", _lgKey_{key}); prefs.end();\n"));
+    global.push_str("    WiFiClientSecure cl; cl.setInsecure(); cl.setTimeout(12);\n");
+    global.push_str(&format!("    if (!cl.connect(_lgIp_{key}, _lgPort_{key})) {{\n"));
+    global.push_str(&format!("      Serial.println(\"[LgTV:{key}] connect failed\"); continue;\n"));
+    global.push_str("    }\n");
+    global.push_str(&format!(
+        "    cl.printf(\"GET / HTTP/1.1\\r\\nHost: %s:%d\\r\\nUpgrade: websocket\\r\\n\"\n\
+         \"Connection: Upgrade\\r\\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\\r\\n\"\n\
+         \"Sec-WebSocket-Version: 13\\r\\n\\r\\n\", _lgIp_{key}, _lgPort_{key});\n"
+    ));
+    global.push_str("    String hdr=\"\"; uint32_t dl=millis()+5000;\n");
+    global.push_str("    while (!hdr.endsWith(\"\\r\\n\\r\\n\") && millis()<dl) {\n");
+    global.push_str("      if (cl.available()) hdr+=(char)cl.read(); else delay(5);\n");
+    global.push_str("    }\n");
+    global.push_str("    if (!hdr.startsWith(\"HTTP/1.1 101\")) { cl.stop(); continue; }\n");
+    // Registration message (key = runtime client key from Preferences, not the component key)
+    global.push_str("    String reg = String(\"{\\\"type\\\":\\\"register\\\",\\\"id\\\":\\\"r0\\\",\"\n");
+    global.push_str("      \"\\\"payload\\\":{\\\"forcePairing\\\":false,\\\"pairingType\\\":\\\"PROMPT\\\",\"\n");
+    global.push_str("      \"\\\"client-key\\\":\\\"\") + k + \"\\\",\" +\n");
+    global.push_str("      \"\\\"manifest\\\":{\\\"manifestVersion\\\":1,\\\"appVersion\\\":\\\"1.1\\\",\"\n");
+    global.push_str("      \"\\\"signed\\\":{\\\"created\\\":\\\"20140509\\\",\\\"appId\\\":\\\"com.lge.test\\\",\"\n");
+    global.push_str("      \"\\\"vendorId\\\":\\\"com.lge\\\",\"\n");
+    global.push_str("      \"\\\"permissions\\\":[\\\"TEST_SECURE\\\",\\\"CONTROL_INPUT_TEXT\\\",\"\n");
+    global.push_str("      \"\\\"CONTROL_MOUSE_AND_KEYBOARD\\\",\\\"READ_INSTALLED_APPS\\\",\"\n");
+    global.push_str("      \"\\\"CONTROL_POWER\\\",\\\"READ_CURRENT_CHANNEL\\\"]},\"\n");
+    global.push_str("      \"\\\"permissions\\\":[\\\"LAUNCH\\\",\\\"CONTROL_AUDIO\\\",\"\n");
+    global.push_str("      \"\\\"CONTROL_POWER\\\",\\\"READ_RUNNING_APPS\\\",\"\n");
+    global.push_str("      \"\\\"READ_TV_CHANNEL_LIST\\\",\\\"WRITE_NOTIFICATION_TOAST\\\"]}}}}\";\n");
+    global.push_str("    _lgWsSend(cl, reg);\n");
+    global.push_str("    bool ok = false;\n");
+    global.push_str("    for (int i=0;i<6&&!ok;i++) {\n");
+    global.push_str("      String msg = _lgWsRead(cl, 3000);\n");
+    global.push_str("      if (msg.indexOf(\"\\\"registered\\\"\")>=0) {\n");
+    global.push_str("        ok = true;\n");
+    global.push_str("        String nk = _lgExtractKey(msg);\n");
+    global.push_str("        if (nk.length()>0 && nk!=k) {\n");
+    global.push_str(&format!("          Preferences p; p.begin(\"tv_{key}\",false); p.putString(\"key\",nk); p.end();\n"));
+    global.push_str("        }\n");
+    global.push_str("      }\n");
+    global.push_str("    }\n");
+    global.push_str("    if (!ok) { cl.stop(); continue; }\n");
+    global.push_str("    String cmdMsg;\n");
+    global.push_str("    if (cmd.kind == 0)      cmdMsg = \"{\\\"id\\\":\\\"c1\\\",\\\"type\\\":\\\"request\\\",\"\n");
+    global.push_str("                                       \"\\\"uri\\\":\\\"ssap://system/turnOff\\\"}\";\n");
+    global.push_str("    else if (cmd.kind == 1) {\n");
+    global.push_str("      int idx = cmd.val==\"Netflix\"?1:cmd.val==\"Spotify\"?2:0;\n");
+    global.push_str(&format!(
+        "      cmdMsg = String(\"{{\\\"id\\\":\\\"c1\\\",\\\"type\\\":\\\"request\\\",\"\n\
+         \"\\\"uri\\\":\\\"ssap://system.launcher/launch\\\",\"\n\
+         \"\\\"payload\\\":{{\\\"id\\\":\\\"\") + _lgApps_{key}[idx] + \"\\\"}}}}\";\n"
+    ));
+    global.push_str("    } else if (cmd.kind == 2) {\n");
+    global.push_str(
+        "      cmdMsg = String(\"{\\\"id\\\":\\\"c1\\\",\\\"type\\\":\\\"request\\\",\"\n\
+         \"\\\"uri\\\":\\\"ssap://audio/setVolume\\\",\"\n\
+         \"\\\"payload\\\":{\\\"volume\\\":\") + cmd.val + \"}}\";\n"
+    );
+    global.push_str("    }\n");
+    global.push_str("    if (cmdMsg.length()>0) { _lgWsSend(cl, cmdMsg); _lgWsRead(cl, 2000); }\n");
+    global.push_str("    cl.stop();\n");
+    global.push_str("  }\n");
+    global.push_str("}");
+
+    let setup = format!(
+"  _lgQ_{key} = xQueueCreate(4, sizeof(_LgCmd_{key}));
+  xTaskCreate(_lgTvWorker_{key}, \"lgtv_{key}\", 12288, NULL, 1, NULL);"
+    );
+
+    let reg = format!(
+"  dev.addTV(\"{key}\", 0, [](const TvCommand& cmd) {{
+    if (!_lgQ_{key}) return;
+    uint8_t _k = cmd.kind==\"power\"?0:cmd.kind==\"app\"?1:2;
+    _LgCmd_{key} _c = {{_k, cmd.value}};
+    xQueueSend(_lgQ_{key}, &_c, 0);
+  }});"
+    );
+
+    Parts {
+        include: "#include <Preferences.h>\n#include <WiFi.h>".to_string(),
+        global,
+        setup,
+        reg,
+    }
+}
+
+fn component_parts(c: &Value, lg_helpers_emitted: &mut bool) -> Parts {
+    let comp_type = c.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    match comp_type {
+        "toggle" => toggle_parts(c),
+        "sensor" | "gauge" => gauge_parts(c),
+        "ac" => {
+            if c.get("acProtocol").and_then(|v| v.as_str()) == Some("aux_cloud") {
+                aux_ac_parts(c)
+            } else {
+                ir_ac_parts(c)
+            }
+        }
+        "tv" => {
+            if c.get("tvProtocol").and_then(|v| v.as_str()) == Some("lg_webos") {
+                let emit = !*lg_helpers_emitted;
+                *lg_helpers_emitted = true;
+                lg_tv_parts(c, emit)
+            } else {
+                ir_tv_parts(c)
+            }
+        }
+        other => Parts {
+            include: String::new(),
+            global: String::new(),
+            setup: String::new(),
+            reg: format!("  // unsupported component type: {other}"),
+        },
+    }
+}
+
+pub fn render(cfg: &Value) -> String {
+    let comps = cfg.get("components").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut lg_helpers_emitted = false;
+    let parts: Vec<Parts> = comps.iter()
+        .map(|c| component_parts(c, &mut lg_helpers_emitted))
+        .collect();
+
+    // Deduplicate includes
+    let mut seen = std::collections::HashSet::new();
+    let inc_block: String = parts.iter()
+        .flat_map(|p| p.include.lines().map(str::to_string).collect::<Vec<_>>())
+        .filter(|line| !line.is_empty() && seen.insert(line.clone()))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let global_block = parts.iter()
+        .filter(|p| !p.global.is_empty())
+        .map(|p| p.global.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    let setup_block = parts.iter()
+        .filter(|p| !p.setup.is_empty())
+        .map(|p| p.setup.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let reg_block = {
+        let lines: Vec<&str> = parts.iter().map(|p| p.reg.as_str()).collect();
+        if lines.is_empty() { "  // no components".to_string() } else { lines.join("\n") }
+    };
+
+    let wifi_ssid   = cfg.get("wifiSsid").and_then(|v| v.as_str()).unwrap_or("");
+    let wifi_pass   = cfg.get("wifiPass").and_then(|v| v.as_str()).unwrap_or("");
+    let broker      = cfg.get("broker").and_then(|v| v.as_str()).unwrap_or("iot.trackbudget.app");
+    let mqtt_port   = cfg.get("mqttPort").and_then(|v| v.as_i64()).unwrap_or(8883);
+    let user_id     = cfg.get("userId").and_then(|v| v.as_str()).unwrap_or("");
+    let mqtt_secret = cfg.get("mqttSecret").and_then(|v| v.as_str()).unwrap_or("");
+    let device_id   = cfg.get("deviceId").and_then(|v| v.as_str()).unwrap_or("");
+    let fw_version  = cfg.get("fwVersion").and_then(|v| v.as_str()).unwrap_or("0.0.0");
+    let mqtt_tls    = if cfg.get("mqttTls").and_then(|v| v.as_bool()).unwrap_or(true) { "true" } else { "false" };
+    let led_pin     = cfg.get("statusLedPin").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let led_low     = if cfg.get("statusLedActiveLow").and_then(|v| v.as_bool()).unwrap_or(false) { "true" } else { "false" };
+
+    format!(
+"// GENERATED — do not edit.
+#include <NexoraDevice.h>
+#include \"ota_public_key.h\"
+{inc_block}
+using namespace nexora;
+
+static const DeviceOptions OPTS = {{
+  .wifiSsid   = \"{wifi_ssid}\",
+  .wifiPass   = \"{wifi_pass}\",
+  .broker     = \"{broker}\",
+  .mqttPort   = {mqtt_port},
+  .userId     = \"{user_id}\",
+  .mqttSecret = \"{mqtt_secret}\",
+  .deviceId   = \"{device_id}\",
+  .fwVersion  = \"{fw_version}\",
+  .mqttTls    = {mqtt_tls},
+  .otaPubKey  = NEXORA_OTA_PUBLIC_KEY,
+  .statusLedPin = {led_pin},
+  .statusLedActiveLow = {led_low},
+}};
+
+NexoraDevice dev(OPTS);
+
+{global_block}
+
+void setup() {{
+{setup_block}
+{reg_block}
+  dev.begin();
+}}
+
+void loop() {{ dev.loop(); }}
+"
+    )
+}
+
+pub fn needs_aux_cloud(cfg: &Value) -> bool {
+    cfg.get("components")
+        .and_then(|v| v.as_array())
+        .map(|comps| comps.iter().any(|c| {
+            c.get("type").and_then(|v| v.as_str()) == Some("ac")
+                && c.get("acProtocol").and_then(|v| v.as_str()) == Some("aux_cloud")
+        }))
+        .unwrap_or(false)
+}

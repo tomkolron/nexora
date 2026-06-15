@@ -1,0 +1,13 @@
+[
+  {
+    "label":             "test",
+    "deviceId":          "558b9f07-b394-43cb-b599-e93849dfd466",
+    "userId":            "a9d7b5fc-bcf8-4b67-b492-7f729ea2c190",
+    "mqttSecret":        "fcc46c50-f06d-42e1-ae60-5efcc2cdbd55",
+    "broker":            "192.168.1.225",
+    "mqttPort":          1883,
+    "mqttTls":           false,
+    "statusLedPin":      8,
+    "statusLedActiveLow": true
+  }
+]

@@ -14,11 +14,14 @@ import { parseComponentColor } from '@/components/DeviceWidget';
 import {
   ComponentType, ManagedDevice, TemplateComponent, TemplateWithComponents,
   User, buildFirmware, createComponent, createDevice, deleteComponent,
-  getDeviceDashboard, getTemplate, listDevices, triggerOta, updateComponent, updateTemplate, useGetUser,
+  getDeviceDashboard, getTemplate, listDevices, triggerOta, updateComponent, updateTemplate,
+  useGetUser,
 } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
 import { AC_CMD_SUFFIX, acCommandPayload, acStateEntries, readAcState } from '@/lib/ac';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
+import { bleConnect, loadProvWifi, saveProvWifi, isBleAvailable, BleSession, SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR } from '@/lib/ble';
+import { isNative } from '@/lib/mobileSession';
 
 function slugify(s: string) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'component';
@@ -30,6 +33,7 @@ type GaugePreset = 'percentage' | 'temperature' | 'range';
 const ACCENT_PALETTE = ['#a78bfa', '#7aa2f7', '#5ed0c5', '#6bd089', '#e3b341', '#ef7a6e', '#e08bb8'];
 const CONTROLLABLE: ComponentType[] = ['toggle', 'ac', 'tv'];
 
+
 function rgba16(hex: string): string {
   const m = hex.match(/^#([0-9a-f]{6})$/i);
   if (!m) return 'rgba(167,139,250,0.16)';
@@ -37,28 +41,79 @@ function rgba16(hex: string): string {
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},0.16)`;
 }
 
-type SensorKind = 'analog' | 'dht11' | 'dht22' | 'ds18b20';
+type SensorKind   = 'analog' | 'dht11' | 'dht22' | 'ds18b20' | 'shtc3';
+type AcProtocol   = 'ir' | 'aux_cloud';
+type TvProtocol   = 'ir' | 'lg_webos';
+type Shtc3Output  = 'temperature' | 'humidity';
+type AuxRegion    = 'usa' | 'eu';
 
 const defaultForm = {
   component_type: 'toggle' as ComponentType,
   label: '',
-  pin: '' as string,            // GPIO pin the firmware drives/reads
-  activeLow: false,             // toggle: ON drives the pin LOW (e.g. C3 onboard LED)
+  pin: '' as string,
+  activeLow: false,
   sensorType: 'analog' as SensorKind,
+  sdaPin: '' as string,
+  sclPin: '' as string,
+  shtc3Output: 'temperature' as Shtc3Output,
   gaugePreset: 'percentage' as GaugePreset,
   tempScale: 'C' as 'C' | 'F',
   rangeMin: '0', rangeMax: '100', rangeUnit: '',
   color: '#a78bfa',
+  // AC
+  acProtocol: 'ir' as AcProtocol,
+  auxEmail: '',
+  auxPassword: '',
+  auxRegion: 'usa' as AuxRegion,
+  // TV
+  tvProtocol: 'ir' as TvProtocol,
+  lgTvIp: '',
+  lgTvPort: '3001',
+  lgTvMac: '',
+  lgTvKey: '',
 };
 
-// Build the component's config JSON. Beyond display (color/preset), this now
-// carries the hardware mapping the firmware build consumes: pin, activeLow,
-// sensorType.
+// Build the component's config JSON. Carries hardware mapping + display config.
 function buildConfig(form: typeof defaultForm) {
   const base: Record<string, unknown> = { color: form.color };
-  if (form.pin !== '') base.pin = Number(form.pin);
+
+  const isShtc3     = (form.component_type === 'sensor' || form.component_type === 'gauge') && form.sensorType === 'shtc3';
+  const isAuxCloud  = form.component_type === 'ac' && form.acProtocol === 'aux_cloud';
+  const isLgWebos   = form.component_type === 'tv' && form.tvProtocol === 'lg_webos';
+
+  // Standard pin — skip for cloud/network protocols and SHTC3 (uses SDA/SCL)
+  if (!isShtc3 && !isAuxCloud && !isLgWebos && form.pin !== '') base.pin = Number(form.pin);
+
   if (form.component_type === 'toggle') base.activeLow = form.activeLow;
-  if (form.component_type === 'sensor' || form.component_type === 'gauge') base.sensorType = form.sensorType;
+
+  if (form.component_type === 'sensor' || form.component_type === 'gauge') {
+    base.sensorType = form.sensorType;
+    if (isShtc3) {
+      if (form.sdaPin !== '') base.sdaPin = Number(form.sdaPin);
+      if (form.sclPin !== '') base.sclPin = Number(form.sclPin);
+      base.shtc3Output = form.shtc3Output;
+    }
+  }
+
+  if (form.component_type === 'ac') {
+    base.acProtocol = form.acProtocol;
+    if (isAuxCloud) {
+      base.auxEmail    = form.auxEmail;
+      base.auxPassword = form.auxPassword;
+      base.auxRegion   = form.auxRegion;
+    }
+  }
+
+  if (form.component_type === 'tv') {
+    base.tvProtocol = form.tvProtocol;
+    if (isLgWebos) {
+      base.lgTvIp   = form.lgTvIp;
+      base.lgTvPort = Number(form.lgTvPort) || 3001;
+      base.lgTvMac  = form.lgTvMac;
+      base.lgTvKey  = form.lgTvKey;
+    }
+  }
+
   if (form.component_type !== 'gauge') return JSON.stringify(base);
   if (form.gaugePreset === 'percentage') return JSON.stringify({ ...base, preset: 'percentage' });
   if (form.gaugePreset === 'temperature') return JSON.stringify({ ...base, preset: 'temperature', scale: form.tempScale });
@@ -355,9 +410,18 @@ function RoomPageContent() {
   const [roomName, setRoomName] = useState('');
   const [editingName, setEditingName] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState<{ label: string; type: ComponentType; color: string }>(
-    { label: '', type: 'toggle', color: '#a78bfa' }
-  );
+  const [editDraft, setEditDraft] = useState<{
+    label: string; type: ComponentType; color: string;
+    pin: string; activeLow: boolean; sensorType: SensorKind;
+    sdaPin: string; sclPin: string; shtc3Output: Shtc3Output;
+    acProtocol: AcProtocol; auxEmail: string; auxPassword: string; auxRegion: AuxRegion;
+    tvProtocol: TvProtocol; lgTvIp: string; lgTvPort: string; lgTvMac: string; lgTvKey: string;
+  }>({
+    label: '', type: 'toggle', color: '#a78bfa', pin: '', activeLow: false, sensorType: 'analog',
+    sdaPin: '', sclPin: '', shtc3Output: 'temperature',
+    acProtocol: 'ir', auxEmail: '', auxPassword: '', auxRegion: 'usa',
+    tvProtocol: 'ir', lgTvIp: '', lgTvPort: '3001', lgTvMac: '', lgTvKey: '',
+  });
 
   // Order = the persisted artifact (mapped onto grid_y so the dashboard renders it).
   const [order, setOrder] = useState<string[]>([]);
@@ -379,31 +443,92 @@ function RoomPageContent() {
   }, []);
 
   const { isOpen: isCompOpen, onOpen: onCompOpen, onClose: onCompClose } = useDisclosure();
-  const { isOpen: isOtaOpen, onOpen: onOtaOpen, onClose: onOtaClose } = useDisclosure();
-  const [otaForm, setOtaForm] = useState({ wifiSsid: '', wifiPass: '', version: '' });
-  const [otaBusy, setOtaBusy] = useState<'' | 'building' | 'deploying'>('');
+  const [otaStatus, setOtaStatus] = useState<'' | 'building' | 'deploying' | 'done' | 'error'>('');
   const [otaError, setOtaError] = useState('');
+  const [otaLog, setOtaLog] = useState('');
 
-  const handleBuildDeploy = async () => {
-    if (!device) return;
-    setOtaError('');
+  type ProvPhase = 'idle' | 'scanning' | 'connected' | 'sending' | 'done' | 'error';
+  const { isOpen: isProvOpen, onOpen: onProvOpen, onClose: onProvClose } = useDisclosure();
+  const [provPhase, setProvPhase] = useState<ProvPhase>('idle');
+  const [provDeviceName, setProvDeviceName] = useState('');
+  const [provSsid, setProvSsid] = useState('');
+  const [provPass, setProvPass] = useState('');
+  const [provError, setProvError] = useState('');
+  const [provGatt, setProvGatt] = useState<BleSession | null>(null);
+
+  const runOta = async () => {
+    if (!device || otaStatus === 'building' || otaStatus === 'deploying') return;
+    setOtaError(''); setOtaLog(''); setOtaStatus('building');
     try {
-      setOtaBusy('building');
-      const build = await buildFirmware(device.id, {
-        wifi_ssid: otaForm.wifiSsid,
-        wifi_pass: otaForm.wifiPass,
-        version: otaForm.version || undefined,
-      });
-      setOtaBusy('deploying');
+      const build = await buildFirmware(device.id, {});
+      setOtaStatus('deploying');
       await triggerOta(device.id, build.build_id);
-      setOtaBusy('');
-      onOtaClose();
+      setOtaStatus('done');
+      setTimeout(() => setOtaStatus(s => s === 'done' ? '' : s), 4000);
     } catch (e) {
-      setOtaBusy('');
-      const err = e as { response?: { data?: { error?: string } }; message?: string };
+      setOtaStatus('error');
+      const err = e as { response?: { data?: { error?: string; log?: string } }; message?: string };
       setOtaError(err.response?.data?.error || err.message || 'Build / deploy failed');
+      const rawLog = err.response?.data?.log ?? '';
+      if (rawLog) setOtaLog(rawLog.split('\n').slice(-50).join('\n'));
     }
   };
+
+  // Pre-fill WiFi when provision modal opens; reset on close.
+  useEffect(() => {
+    if (!isProvOpen) { setProvPhase('idle'); setProvGatt(null); setProvError(''); return; }
+    loadProvWifi().then(({ ssid, pass }) => { setProvSsid(ssid); setProvPass(pass); });
+  }, [isProvOpen]);
+
+  async function doProvSend(session: BleSession, ssid: string, pass: string) {
+    if (!user || !device) return;
+    try {
+      await saveProvWifi(ssid, pass);
+      await session.write(SSID_CHAR, ssid,             true);
+      await session.write(PASS_CHAR, pass);
+      await session.write(DID_CHAR,  device.id);
+      await session.write(MUSR_CHAR, user.id);
+      await session.write(MPAS_CHAR, user.mqtt_secret);
+      if (user.mqtt_broker) await session.write(BRKR_CHAR, user.mqtt_broker);
+      if (user.mqtt_port)   await session.write(MPRT_CHAR, String(user.mqtt_port));
+      await session.write(CMIT_CHAR, '1',              true);
+      setProvPhase('done');
+    } catch (e) {
+      setProvError((e as Error).message ?? String(e));
+      setProvPhase('error');
+    }
+  }
+
+  async function provScan() {
+    setProvPhase('scanning'); setProvError('');
+    try {
+      const session = await bleConnect();
+      setProvDeviceName(session.deviceName);
+      setProvGatt(session);
+      // On native: reload creds fresh; if present, skip the WiFi form and auto-send.
+      if (isNative()) {
+        const { ssid, pass } = await loadProvWifi();
+        if (ssid) {
+          setProvSsid(ssid); setProvPass(pass);
+          setProvPhase('sending');
+          await doProvSend(session, ssid, pass);
+          return;
+        }
+      }
+      setProvPhase('connected');
+    } catch (e) {
+      const msg = (e as Error).message ?? String(e);
+      if (msg.toLowerCase().includes('cancel') || msg.includes('No device') || msg.includes('User cancelled'))
+        setProvPhase('idle');
+      else { setProvError(msg); setProvPhase('error'); }
+    }
+  }
+
+  async function provSend() {
+    if (!provGatt) return;
+    setProvPhase('sending'); setProvError('');
+    await doProvSend(provGatt, provSsid, provPass);
+  }
 
   useEffect(() => {
     if (!id) { router.replace('/rooms'); return; }
@@ -446,7 +571,28 @@ function RoomPageContent() {
   useEffect(() => {
     if (!editingId) return;
     const c = data?.components.find(x => x.id === editingId);
-    if (c) setEditDraft({ label: c.label, type: c.component_type, color: parseComponentColor(c.config) });
+    if (c) {
+      let cfg: Record<string, unknown> = {};
+      try { cfg = JSON.parse(c.config) ?? {}; } catch { /* ignore */ }
+      setEditDraft({
+        label: c.label, type: c.component_type, color: parseComponentColor(c.config),
+        pin: cfg.pin !== undefined ? String(cfg.pin) : '',
+        activeLow: Boolean(cfg.activeLow),
+        sensorType: (typeof cfg.sensorType === 'string' ? cfg.sensorType : 'analog') as SensorKind,
+        sdaPin:      cfg.sdaPin !== undefined ? String(cfg.sdaPin) : '',
+        sclPin:      cfg.sclPin !== undefined ? String(cfg.sclPin) : '',
+        shtc3Output: (cfg.shtc3Output as Shtc3Output) || 'temperature',
+        acProtocol:  (cfg.acProtocol as AcProtocol) || 'ir',
+        auxEmail:    (cfg.auxEmail as string) || '',
+        auxPassword: (cfg.auxPassword as string) || '',
+        auxRegion:   (cfg.auxRegion as AuxRegion) || 'usa',
+        tvProtocol:  (cfg.tvProtocol as TvProtocol) || 'ir',
+        lgTvIp:      (cfg.lgTvIp as string) || '',
+        lgTvPort:    cfg.lgTvPort !== undefined ? String(cfg.lgTvPort) : '3001',
+        lgTvMac:     (cfg.lgTvMac as string) || '',
+        lgTvKey:     (cfg.lgTvKey as string) || '',
+      });
+    }
   }, [editingId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const reload = () => getTemplate(id).then(setData);
@@ -512,6 +658,7 @@ function RoomPageContent() {
     await reload();
     setForm(defaultForm);
     onCompClose();
+    runOta();
   };
 
   const handleDeleteComponent = async (cid: string) => {
@@ -535,17 +682,53 @@ function RoomPageContent() {
     const cmd_suffix = typeChanged
       ? (editDraft.type === 'toggle' ? `${c.topic_suffix}_cmd` : undefined)
       : (c.cmd_suffix ?? undefined);
+    const isShtc3    = (editDraft.type === 'sensor' || editDraft.type === 'gauge') && editDraft.sensorType === 'shtc3';
+    const isAuxCloud = editDraft.type === 'ac' && editDraft.acProtocol === 'aux_cloud';
+    const isLgWebos  = editDraft.type === 'tv' && editDraft.tvProtocol === 'lg_webos';
+
+    const cfg: Record<string, unknown> = { ...currentCfg, color: editDraft.color };
+
+    if (!isShtc3 && !isAuxCloud && !isLgWebos) {
+      if (editDraft.pin !== '') cfg.pin = Number(editDraft.pin); else delete cfg.pin;
+    } else { delete cfg.pin; }
+
+    if (editDraft.type === 'toggle') cfg.activeLow = editDraft.activeLow; else delete cfg.activeLow;
+
+    if (editDraft.type === 'sensor' || editDraft.type === 'gauge') {
+      cfg.sensorType = editDraft.sensorType;
+      if (isShtc3) {
+        if (editDraft.sdaPin !== '') cfg.sdaPin = Number(editDraft.sdaPin); else delete cfg.sdaPin;
+        if (editDraft.sclPin !== '') cfg.sclPin = Number(editDraft.sclPin); else delete cfg.sclPin;
+        cfg.shtc3Output = editDraft.shtc3Output;
+      } else { delete cfg.sdaPin; delete cfg.sclPin; delete cfg.shtc3Output; }
+    } else { delete cfg.sensorType; }
+
+    if (editDraft.type === 'ac') {
+      cfg.acProtocol = editDraft.acProtocol;
+      if (isAuxCloud) {
+        cfg.auxEmail = editDraft.auxEmail; cfg.auxPassword = editDraft.auxPassword; cfg.auxRegion = editDraft.auxRegion;
+      } else { delete cfg.auxEmail; delete cfg.auxPassword; delete cfg.auxRegion; }
+    } else { delete cfg.acProtocol; delete cfg.auxEmail; delete cfg.auxPassword; delete cfg.auxRegion; }
+
+    if (editDraft.type === 'tv') {
+      cfg.tvProtocol = editDraft.tvProtocol;
+      if (isLgWebos) {
+        cfg.lgTvIp = editDraft.lgTvIp; cfg.lgTvPort = Number(editDraft.lgTvPort) || 3001;
+        cfg.lgTvMac = editDraft.lgTvMac; cfg.lgTvKey = editDraft.lgTvKey;
+      } else { delete cfg.lgTvIp; delete cfg.lgTvPort; delete cfg.lgTvMac; delete cfg.lgTvKey; }
+    } else { delete cfg.tvProtocol; delete cfg.lgTvIp; delete cfg.lgTvPort; delete cfg.lgTvMac; delete cfg.lgTvKey; }
     await updateComponent(c.id, {
       component_type: editDraft.type,
       label,
       topic_suffix: c.topic_suffix,
       cmd_suffix,
-      config: JSON.stringify({ ...currentCfg, color: editDraft.color }),
+      config: JSON.stringify(cfg),
       grid_x: c.grid_x, grid_y: c.grid_y, grid_w: c.grid_w, grid_h: c.grid_h,
     });
     setColorOverrides(prev => ({ ...prev, [c.id]: editDraft.color }));
     setEditingId(null);
     await reload();
+    runOta();
   };
 
   // Persist order by writing grid_y = index (grid_x = 0); the dashboard sorts by (grid_y, grid_x).
@@ -626,7 +809,6 @@ function RoomPageContent() {
       otaTargetVersion = o.version ?? '';
     } catch { /* ignore malformed */ }
   }
-  const otaInProgress = otaBusy !== '' || otaPhase === 'downloading' || otaPhase === 'applied';
 
   // ── Chrome pieces ─────────────────────────────────────────────────────────
   const onlinePill = (
@@ -820,32 +1002,29 @@ function RoomPageContent() {
     <div style={{ padding: 40, border: '2px dashed #2c313c', borderRadius: 12, textAlign: 'center', color: '#6f7787' }}>Setting up room…</div>
   ) : (
     <div>
-      {/* Build & Deploy (OTA) */}
+      {/* Firmware info */}
       <div style={{
         background: '#12141a', border: '2px solid #21242c', borderRadius: 12,
-        padding: '14px 16px', marginBottom: 14, display: 'flex', alignItems: 'center',
-        gap: 14, flexWrap: 'wrap',
+        padding: '14px 16px', marginBottom: 14,
       }}>
-        <div style={{ flex: 1, minWidth: 180 }}>
-          <div style={{ fontSize: 14, fontWeight: 800, color: '#f4f5f8' }}>Firmware</div>
-          <div style={{ fontSize: 12.5, color: '#8a919d', marginTop: 2 }}>
-            Running: <span style={{ color: '#c6cad4', fontWeight: 700 }}>{fwVersion ?? '—'}</span>
-            {otaPhase && (
-              <span style={{ marginLeft: 10, color: otaPhase === 'failed' ? '#ef7a6e' : '#5ed0c5', fontWeight: 700 }}>
-                OTA: {otaPhase}{otaTargetVersion ? ` → ${otaTargetVersion}` : ''}
-              </span>
-            )}
-          </div>
+        <div style={{ fontSize: 14, fontWeight: 800, color: '#f4f5f8' }}>Firmware</div>
+        <div style={{ fontSize: 12.5, color: '#8a919d', marginTop: 2 }}>
+          Running: <span style={{ color: '#c6cad4', fontWeight: 700 }}>{fwVersion ?? '—'}</span>
+          {otaPhase && (
+            <span style={{ marginLeft: 10, color: otaPhase === 'failed' ? '#ef7a6e' : '#5ed0c5', fontWeight: 700 }}>
+              OTA: {otaPhase}{otaTargetVersion ? ` → ${otaTargetVersion}` : ''}
+            </span>
+          )}
         </div>
-        <button
-          onClick={() => { setOtaError(''); onOtaOpen(); }}
-          disabled={otaInProgress}
-          style={{
-            background: otaInProgress ? '#2a2150' : '#7c5cff', border: 'none', color: '#fff',
-            borderRadius: 10, padding: '9px 16px', fontSize: 13.5, fontWeight: 800,
-            cursor: otaInProgress ? 'default' : 'pointer', fontFamily: 'inherit', opacity: otaInProgress ? 0.7 : 1,
-          }}
-        >{otaInProgress ? 'Updating…' : 'Build & Deploy (OTA)'}</button>
+        {otaLog && otaStatus === 'error' && (
+          <pre style={{
+            marginTop: 8, padding: '10px 12px', borderRadius: 8,
+            background: '#0b0c10', border: '1px solid #2c313c',
+            fontSize: 11, lineHeight: 1.5, color: '#9aa1ad',
+            maxHeight: 220, overflowY: 'auto', whiteSpace: 'pre-wrap',
+            wordBreak: 'break-all', fontFamily: "ui-monospace,'SF Mono',Menlo,monospace",
+          }}>{otaLog}</pre>
+        )}
       </div>
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
@@ -884,11 +1063,50 @@ function RoomPageContent() {
         )}
         {nameBlock}
         {onlinePill}
+        {!deviceOnline && (
+          <button
+            onClick={onProvOpen}
+            style={{
+              background: 'transparent', border: '2px solid #2c313c', color: '#8a919d',
+              borderRadius: 9, padding: '4px 11px', fontSize: 12, fontWeight: 700,
+              cursor: 'pointer', fontFamily: 'inherit', flexShrink: 0,
+            }}
+          >Sync Device</button>
+        )}
         <div style={{ flex: 1 }} />
         {isWide && (
           <button onClick={() => router.push('/rooms')} style={{ background: 'transparent', border: 'none', color: '#9aa1ad', fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>← Rooms</button>
         )}
       </div>
+
+      {/* OTA status strip */}
+      {(otaStatus !== '' || otaError) && (
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: 9, flexShrink: 0,
+          padding: isWide ? '7px 22px' : '6px 16px',
+          background: otaStatus === 'error' ? 'rgba(239,122,110,0.07)' : 'rgba(94,208,197,0.06)',
+          borderBottom: `1px solid ${otaStatus === 'error' ? '#3a1e1e' : '#1c2e2b'}`,
+        }}>
+          {(otaStatus === 'building' || otaStatus === 'deploying') && (
+            <span style={{ width: 12, height: 12, border: '2px solid #4a5268', borderTopColor: '#a78bfa', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.8s linear infinite', flexShrink: 0 }} />
+          )}
+          <span style={{
+            fontSize: 12.5, fontWeight: 700,
+            color: otaStatus === 'error' ? '#ef7a6e' : otaStatus === 'done' ? '#6bd089' : '#c6cad4',
+          }}>
+            {otaStatus === 'building'  ? 'Building firmware…' :
+             otaStatus === 'deploying' ? 'Device updating…' :
+             otaStatus === 'done'      ? '✓ Updated' :
+             otaStatus === 'error'     ? `Build failed: ${otaError}` : ''}
+          </span>
+          {otaStatus === 'error' && (
+            <button
+              onClick={() => { setOtaStatus(''); setOtaError(''); setOtaLog(''); }}
+              style={{ marginLeft: 'auto', background: 'none', border: 'none', color: '#8a919d', cursor: 'pointer', fontSize: 14, padding: '0 4px' }}
+            >✕</button>
+          )}
+        </div>
+      )}
 
       {/* Tab bar */}
       <div style={{ flexShrink: 0 }}>{tabBar}</div>
@@ -954,6 +1172,151 @@ function RoomPageContent() {
                 <option value="tv">Television</option>
               </select>
 
+              {/* Sensor type — above pin so protocol can hide the pin row */}
+              {(editDraft.type === 'sensor' || editDraft.type === 'gauge') && (
+                <>
+                  <label style={labelStyle}>SENSOR TYPE</label>
+                  <select value={editDraft.sensorType}
+                    onChange={e => setEditDraft(d => ({ ...d, sensorType: e.target.value as SensorKind }))}
+                    style={{ ...fieldStyle, marginBottom: 16, cursor: 'pointer' }}>
+                    <option value="analog">Analog</option>
+                    <option value="dht11">DHT11</option>
+                    <option value="dht22">DHT22</option>
+                    <option value="ds18b20">DS18B20</option>
+                    <option value="shtc3">SHTC3 (I²C temp + humidity)</option>
+                  </select>
+                </>
+              )}
+
+              {/* AC protocol selector */}
+              {editDraft.type === 'ac' && (
+                <>
+                  <label style={labelStyle}>PROTOCOL</label>
+                  <select value={editDraft.acProtocol}
+                    onChange={e => setEditDraft(d => ({ ...d, acProtocol: e.target.value as AcProtocol }))}
+                    style={{ ...fieldStyle, marginBottom: 16, cursor: 'pointer' }}>
+                    <option value="ir">IR emitter (DIY / generic)</option>
+                    <option value="aux_cloud">AUX Smart Cloud (WiFi)</option>
+                  </select>
+                </>
+              )}
+
+              {/* TV protocol selector */}
+              {editDraft.type === 'tv' && (
+                <>
+                  <label style={labelStyle}>PROTOCOL</label>
+                  <select value={editDraft.tvProtocol}
+                    onChange={e => setEditDraft(d => ({ ...d, tvProtocol: e.target.value as TvProtocol }))}
+                    style={{ ...fieldStyle, marginBottom: 16, cursor: 'pointer' }}>
+                    <option value="ir">IR emitter (DIY / generic)</option>
+                    <option value="lg_webos">LG WebOS (WiFi)</option>
+                  </select>
+                </>
+              )}
+
+              {/* Standard GPIO pin — hidden when using cloud/I²C protocols */}
+              {!(
+                ((editDraft.type === 'sensor' || editDraft.type === 'gauge') && editDraft.sensorType === 'shtc3') ||
+                (editDraft.type === 'ac' && editDraft.acProtocol === 'aux_cloud') ||
+                (editDraft.type === 'tv' && editDraft.tvProtocol === 'lg_webos')
+              ) && (
+                <>
+                  <label style={labelStyle}>GPIO PIN</label>
+                  <input value={editDraft.pin}
+                    onChange={e => setEditDraft(d => ({ ...d, pin: e.target.value.replace(/[^0-9]/g, '') }))}
+                    placeholder="e.g. 8" style={{ ...fieldStyle, marginBottom: 16 }} />
+                </>
+              )}
+
+              {editDraft.type === 'toggle' && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, color: '#c6cad4', fontSize: 13, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={editDraft.activeLow}
+                    onChange={e => setEditDraft(d => ({ ...d, activeLow: e.target.checked }))} />
+                  Active-low (ON drives the pin LOW)
+                </label>
+              )}
+
+              {/* SHTC3 I²C config */}
+              {(editDraft.type === 'sensor' || editDraft.type === 'gauge') && editDraft.sensorType === 'shtc3' && (
+                <>
+                  <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
+                    <div style={{ flex: 1 }}>
+                      <label style={labelStyle}>SDA PIN</label>
+                      <input value={editDraft.sdaPin}
+                        onChange={e => setEditDraft(d => ({ ...d, sdaPin: e.target.value.replace(/[^0-9]/g, '') }))}
+                        placeholder="e.g. 8" style={{ ...fieldStyle }} />
+                    </div>
+                    <div style={{ flex: 1 }}>
+                      <label style={labelStyle}>SCL PIN</label>
+                      <input value={editDraft.sclPin}
+                        onChange={e => setEditDraft(d => ({ ...d, sclPin: e.target.value.replace(/[^0-9]/g, '') }))}
+                        placeholder="e.g. 9" style={{ ...fieldStyle }} />
+                    </div>
+                  </div>
+                  <label style={labelStyle}>OUTPUT</label>
+                  <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
+                    {(['temperature', 'humidity'] as Shtc3Output[]).map(o => (
+                      <button key={o} onClick={() => setEditDraft(d => ({ ...d, shtc3Output: o }))}
+                        style={{ flex: 1, padding: '9px 0', borderRadius: 10, fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
+                          border: editDraft.shtc3Output === o ? '2px solid #a78bfa' : '2px solid #2c313c',
+                          background: editDraft.shtc3Output === o ? 'rgba(167,139,250,0.13)' : '#1b1e26',
+                          color: editDraft.shtc3Output === o ? '#f4f1fd' : '#c6cad4' }}>
+                        {o === 'temperature' ? 'Temperature' : 'Humidity'}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {/* AUX Cloud credentials */}
+              {editDraft.type === 'ac' && editDraft.acProtocol === 'aux_cloud' && (
+                <>
+                  <label style={labelStyle}>AUX ACCOUNT EMAIL</label>
+                  <input value={editDraft.auxEmail}
+                    onChange={e => setEditDraft(d => ({ ...d, auxEmail: e.target.value }))}
+                    placeholder="user@example.com" style={{ ...fieldStyle, marginBottom: 16 }} />
+                  <label style={labelStyle}>AUX ACCOUNT PASSWORD</label>
+                  <input type="password" value={editDraft.auxPassword}
+                    onChange={e => setEditDraft(d => ({ ...d, auxPassword: e.target.value }))}
+                    style={{ ...fieldStyle, marginBottom: 16 }} />
+                  <label style={labelStyle}>REGION</label>
+                  <select value={editDraft.auxRegion}
+                    onChange={e => setEditDraft(d => ({ ...d, auxRegion: e.target.value as AuxRegion }))}
+                    style={{ ...fieldStyle, marginBottom: 16, cursor: 'pointer' }}>
+                    <option value="usa">USA / Americas</option>
+                    <option value="eu">Europe</option>
+                  </select>
+                </>
+              )}
+
+              {/* LG WebOS credentials */}
+              {editDraft.type === 'tv' && editDraft.tvProtocol === 'lg_webos' && (
+                <>
+                  <label style={labelStyle}>TV IP ADDRESS</label>
+                  <input value={editDraft.lgTvIp}
+                    onChange={e => setEditDraft(d => ({ ...d, lgTvIp: e.target.value }))}
+                    placeholder="192.168.1.x" style={{ ...fieldStyle, marginBottom: 16 }} />
+                  <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
+                    <div style={{ flex: 1 }}>
+                      <label style={labelStyle}>PORT</label>
+                      <input value={editDraft.lgTvPort}
+                        onChange={e => setEditDraft(d => ({ ...d, lgTvPort: e.target.value.replace(/[^0-9]/g, '') }))}
+                        style={{ ...fieldStyle }} />
+                    </div>
+                    <div style={{ flex: 2 }}>
+                      <label style={labelStyle}>MAC (for Wake-on-LAN)</label>
+                      <input value={editDraft.lgTvMac}
+                        onChange={e => setEditDraft(d => ({ ...d, lgTvMac: e.target.value }))}
+                        placeholder="AA:BB:CC:DD:EE:FF" style={{ ...fieldStyle }} />
+                    </div>
+                  </div>
+                  <label style={labelStyle}>CLIENT KEY</label>
+                  <input value={editDraft.lgTvKey}
+                    onChange={e => setEditDraft(d => ({ ...d, lgTvKey: e.target.value }))}
+                    placeholder="Pairing key from LG TV" style={{ ...fieldStyle, marginBottom: 16 }} />
+                </>
+              )}
+
               <label style={labelStyle}>ACCENT COLOR</label>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
                 {ACCENT_PALETTE.map(clr => {
@@ -1015,21 +1378,8 @@ function RoomPageContent() {
                 <Input placeholder="e.g. Main Light" value={form.label}
                   onChange={e => setForm(f => ({ ...f, label: e.target.value }))} autoFocus />
               </FormControl>
-              <FormControl>
-                <FormLabel>GPIO pin</FormLabel>
-                <NumberInput min={0} max={48} value={form.pin}
-                  onChange={v => setForm(f => ({ ...f, pin: v }))}>
-                  <NumberInputField placeholder="e.g. 8 — ESP32-C3 onboard LED" />
-                </NumberInput>
-              </FormControl>
-              {form.component_type === 'toggle' && (
-                <FormControl>
-                  <Checkbox isChecked={form.activeLow}
-                    onChange={e => setForm(f => ({ ...f, activeLow: e.target.checked }))}>
-                    Active-low (ON drives the pin LOW — e.g. C3 onboard LED)
-                  </Checkbox>
-                </FormControl>
-              )}
+
+              {/* ── Sensor/Gauge fields ── */}
               {(form.component_type === 'sensor' || form.component_type === 'gauge') && (
                 <FormControl>
                   <FormLabel>Sensor type</FormLabel>
@@ -1039,9 +1389,110 @@ function RoomPageContent() {
                     <option value="dht11">DHT11 (temperature)</option>
                     <option value="dht22">DHT22 (temperature)</option>
                     <option value="ds18b20">DS18B20 (temperature)</option>
+                    <option value="shtc3">SHTC3 (temp + humidity, I²C)</option>
                   </Select>
                 </FormControl>
               )}
+              {/* Standard single pin — hidden for SHTC3 / AC cloud / TV WebOS */}
+              {!(
+                ((form.component_type === 'sensor' || form.component_type === 'gauge') && form.sensorType === 'shtc3') ||
+                (form.component_type === 'ac' && form.acProtocol === 'aux_cloud') ||
+                (form.component_type === 'tv' && form.tvProtocol === 'lg_webos')
+              ) && (
+                <FormControl>
+                  <FormLabel>GPIO pin</FormLabel>
+                  <NumberInput min={0} max={48} value={form.pin}
+                    onChange={v => setForm(f => ({ ...f, pin: v }))}>
+                    <NumberInputField placeholder="e.g. 8" />
+                  </NumberInput>
+                </FormControl>
+              )}
+              {form.component_type === 'toggle' && (
+                <FormControl>
+                  <Checkbox isChecked={form.activeLow}
+                    onChange={e => setForm(f => ({ ...f, activeLow: e.target.checked }))}>
+                    Active-low (ON drives the pin LOW — e.g. C3 onboard LED)
+                  </Checkbox>
+                </FormControl>
+              )}
+              {/* SHTC3 I²C pins + output selector */}
+              {(form.component_type === 'sensor' || form.component_type === 'gauge') && form.sensorType === 'shtc3' && (
+                <>
+                  <HStack align="end">
+                    <FormControl><FormLabel>SDA pin</FormLabel>
+                      <NumberInput min={0} max={48} value={form.sdaPin} onChange={v => setForm(f => ({ ...f, sdaPin: v }))}><NumberInputField placeholder="e.g. 8" /></NumberInput>
+                    </FormControl>
+                    <FormControl><FormLabel>SCL pin</FormLabel>
+                      <NumberInput min={0} max={48} value={form.sclPin} onChange={v => setForm(f => ({ ...f, sclPin: v }))}><NumberInputField placeholder="e.g. 9" /></NumberInput>
+                    </FormControl>
+                  </HStack>
+                  <FormControl>
+                    <FormLabel>Output</FormLabel>
+                    <RadioGroup value={form.shtc3Output} onChange={v => setForm(f => ({ ...f, shtc3Output: v as Shtc3Output }))}>
+                      <HStack spacing={6}><Radio value="temperature">Temperature (°C)</Radio><Radio value="humidity">Humidity (%)</Radio></HStack>
+                    </RadioGroup>
+                  </FormControl>
+                </>
+              )}
+
+              {/* ── AC fields ── */}
+              {form.component_type === 'ac' && (
+                <FormControl>
+                  <FormLabel>Protocol</FormLabel>
+                  <Select value={form.acProtocol} onChange={e => setForm(f => ({ ...f, acProtocol: e.target.value as AcProtocol }))}>
+                    <option value="ir">IR emitter (DIY / generic)</option>
+                    <option value="aux_cloud">AUX Smart Cloud (WiFi)</option>
+                  </Select>
+                </FormControl>
+              )}
+              {form.component_type === 'ac' && form.acProtocol === 'aux_cloud' && (
+                <>
+                  <FormControl isRequired><FormLabel>AUX account email</FormLabel>
+                    <Input value={form.auxEmail} onChange={e => setForm(f => ({ ...f, auxEmail: e.target.value }))} placeholder="user@example.com" />
+                  </FormControl>
+                  <FormControl isRequired><FormLabel>AUX account password</FormLabel>
+                    <Input type="password" value={form.auxPassword} onChange={e => setForm(f => ({ ...f, auxPassword: e.target.value }))} />
+                  </FormControl>
+                  <FormControl>
+                    <FormLabel>Region</FormLabel>
+                    <Select value={form.auxRegion} onChange={e => setForm(f => ({ ...f, auxRegion: e.target.value as AuxRegion }))}>
+                      <option value="usa">USA / Americas</option>
+                      <option value="eu">Europe</option>
+                    </Select>
+                  </FormControl>
+                </>
+              )}
+
+              {/* ── TV fields ── */}
+              {form.component_type === 'tv' && (
+                <FormControl>
+                  <FormLabel>Protocol</FormLabel>
+                  <Select value={form.tvProtocol} onChange={e => setForm(f => ({ ...f, tvProtocol: e.target.value as TvProtocol }))}>
+                    <option value="ir">IR emitter (DIY / generic)</option>
+                    <option value="lg_webos">LG WebOS (WiFi)</option>
+                  </Select>
+                </FormControl>
+              )}
+              {form.component_type === 'tv' && form.tvProtocol === 'lg_webos' && (
+                <>
+                  <FormControl isRequired><FormLabel>TV IP address</FormLabel>
+                    <Input value={form.lgTvIp} onChange={e => setForm(f => ({ ...f, lgTvIp: e.target.value }))} placeholder="192.168.1.x" />
+                  </FormControl>
+                  <HStack align="end">
+                    <FormControl><FormLabel>Port</FormLabel>
+                      <NumberInput min={1} max={65535} value={form.lgTvPort} onChange={v => setForm(f => ({ ...f, lgTvPort: v }))}><NumberInputField /></NumberInput>
+                    </FormControl>
+                    <FormControl><FormLabel>TV MAC (for Wake-on-LAN)</FormLabel>
+                      <Input value={form.lgTvMac} onChange={e => setForm(f => ({ ...f, lgTvMac: e.target.value }))} placeholder="AA:BB:CC:DD:EE:FF" />
+                    </FormControl>
+                  </HStack>
+                  <FormControl isRequired><FormLabel>Client key</FormLabel>
+                    <Input value={form.lgTvKey} onChange={e => setForm(f => ({ ...f, lgTvKey: e.target.value }))} placeholder="Pairing key from LG TV" />
+                  </FormControl>
+                </>
+              )}
+
+              {/* ── Gauge display config ── */}
               {form.component_type === 'gauge' && (
                 <>
                   <FormControl>
@@ -1077,6 +1528,7 @@ function RoomPageContent() {
                   )}
                 </>
               )}
+
               {!['ac', 'tv'].includes(form.component_type) && (
                 <FormControl>
                   <FormLabel>Color</FormLabel>
@@ -1098,45 +1550,91 @@ function RoomPageContent() {
         </ModalContent>
       </Modal>
 
-      {/* Build & Deploy (OTA) modal */}
-      <Modal isOpen={isOtaOpen} onClose={otaBusy ? () => {} : onOtaClose}>
+      {/* Sync Device (BLE provisioning) modal */}
+      <Modal isOpen={isProvOpen} onClose={onProvClose}>
         <ModalOverlay />
         <ModalContent>
-          <ModalHeader>Build &amp; Deploy firmware</ModalHeader>
+          <ModalHeader>Sync Device</ModalHeader>
           <ModalCloseButton />
           <ModalBody>
             <VStack spacing={4} align="stretch">
-              <Box fontSize="sm" color="#8a919d">
-                Compiles firmware from this room&apos;s components (pins &amp; types) and pushes it
-                to the device over the air. Wi-Fi credentials are used only for this build.
-              </Box>
-              <FormControl isRequired>
-                <FormLabel>Wi-Fi SSID</FormLabel>
-                <Input value={otaForm.wifiSsid} onChange={e => setOtaForm(f => ({ ...f, wifiSsid: e.target.value }))} autoFocus />
-              </FormControl>
-              <FormControl isRequired>
-                <FormLabel>Wi-Fi password</FormLabel>
-                <Input type="password" value={otaForm.wifiPass} onChange={e => setOtaForm(f => ({ ...f, wifiPass: e.target.value }))} />
-              </FormControl>
-              <FormControl>
-                <FormLabel>Version (optional)</FormLabel>
-                <Input placeholder="e.g. 0.5.0 — auto if blank" value={otaForm.version}
-                  onChange={e => setOtaForm(f => ({ ...f, version: e.target.value }))} />
-              </FormControl>
-              {otaError && <Box fontSize="sm" color="#ef7a6e">{otaError}</Box>}
+              {(provPhase === 'idle' || provPhase === 'scanning') && (
+                <>
+                  <Box fontSize="sm" color="#8a919d">
+                    Power on the Nexora device. Its LED glows solid while waiting.
+                    {!isNative() && <> The browser will show a picker — select the entry starting with{' '}
+                    <Box as="span" fontFamily="monospace" color="white">Nexora </Box>
+                    followed by 6 hex digits.</>}
+                  </Box>
+                  <Button colorScheme="purple" onClick={provScan} isLoading={provPhase === 'scanning'} loadingText="Scanning…"
+                    isDisabled={!isBleAvailable()}>
+                    Scan for Nexora devices
+                  </Button>
+                  {!isBleAvailable() && (
+                    <Box fontSize="xs" color="#ef7a6e">Web Bluetooth requires Chrome or Edge on desktop/Android.</Box>
+                  )}
+                </>
+              )}
+
+              {provPhase === 'sending' && (
+                <Box fontSize="sm" color="#8a919d">Sending credentials to {provDeviceName}…</Box>
+              )}
+
+              {provPhase === 'connected' && (
+                <>
+                  <Box fontSize="sm" color="green.300" fontWeight="medium">✓ Connected to {provDeviceName}</Box>
+                  <FormControl isRequired>
+                    <FormLabel>Wi-Fi SSID</FormLabel>
+                    <Input value={provSsid} onChange={e => setProvSsid(e.target.value)} placeholder="Your network name" autoFocus />
+                  </FormControl>
+                  <FormControl>
+                    <FormLabel>Wi-Fi password</FormLabel>
+                    <Input type="password" value={provPass} onChange={e => setProvPass(e.target.value)} placeholder="Password" />
+                  </FormControl>
+                  <Box fontSize="xs" color="#6f7787">
+                    Device identity (ID, MQTT credentials, broker) is sent automatically from this room&apos;s context.
+                  </Box>
+                </>
+              )}
+
+              {provPhase === 'done' && (
+                <Box>
+                  <Box fontSize="sm" color="green.300" fontWeight="medium" mb={2}>✓ Synced!</Box>
+                  <Box fontSize="sm" color="#8a919d">
+                    Credentials sent to <Box as="span" color="white">{provDeviceName}</Box>.
+                    The device will restart and connect within a few seconds.
+                  </Box>
+                </Box>
+              )}
+
+              {provPhase === 'error' && (
+                <Box fontSize="sm" color="#ef7a6e">{provError}</Box>
+              )}
             </VStack>
           </ModalBody>
           <ModalFooter>
-            <Button colorScheme="purple" mr={3} onClick={handleBuildDeploy}
-              isLoading={otaBusy !== ''}
-              loadingText={otaBusy === 'building' ? 'Building…' : 'Deploying…'}
-              isDisabled={!otaForm.wifiSsid.trim() || !otaForm.wifiPass.trim()}>
-              Build &amp; Deploy
+            {provPhase === 'connected' && (
+              <Button colorScheme="purple" mr={3} onClick={provSend} isDisabled={!provSsid.trim()}>
+                Sync
+              </Button>
+            )}
+            {provPhase === 'done' && (
+              <Button colorScheme="purple" mr={3} onClick={() => {
+                setProvPhase('idle'); setProvGatt(null); setProvDeviceName('');
+              }}>
+                Sync another
+              </Button>
+            )}
+            {(provPhase === 'error') && (
+              <Button variant="ghost" mr={3} onClick={() => setProvPhase('idle')}>Try again</Button>
+            )}
+            <Button variant="ghost" onClick={onProvClose}>
+              {provPhase === 'done' ? 'Close' : 'Cancel'}
             </Button>
-            <Button variant="ghost" onClick={onOtaClose} isDisabled={otaBusy !== ''}>Cancel</Button>
           </ModalFooter>
         </ModalContent>
       </Modal>
+
     </div>
   );
 }

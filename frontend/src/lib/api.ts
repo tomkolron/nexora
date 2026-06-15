@@ -29,6 +29,9 @@ export type User = {
   mqtt_secret: string;
   /** Index of the "Custom commands" block in the home layout (among rooms). */
   home_commands_position: number;
+  mqtt_broker: string;
+  mqtt_port: number;
+  mqtt_tls: boolean;
 };
 
 export const useGetUser = () => {
@@ -206,12 +209,27 @@ export type FirmwareBuild = {
   components: { type: string; key: string; pin: number }[];
 };
 
-/** Generate the firmware from the device's component config and compile it. */
+/** Generate the firmware from the device's component config and compile it.
+ *  wifi_ssid/wifi_pass may be omitted when bleProv is true — the device will
+ *  enter BLE provisioning mode on first boot to receive credentials wirelessly. */
 export const buildFirmware = async (
   deviceId: string,
-  input: { wifi_ssid: string; wifi_pass: string; version?: string },
+  input: { wifi_ssid?: string; wifi_pass?: string; version?: string },
 ): Promise<FirmwareBuild> => {
   const res = await api.post(`/devices/${deviceId}/ota/build`, input);
+  return res.data;
+};
+
+/** Upload a pre-built .bin as a build (no server-side compiler needed). */
+export const uploadFirmware = async (
+  deviceId: string,
+  file: File,
+  version?: string,
+): Promise<FirmwareBuild> => {
+  const qs = version ? `?version=${encodeURIComponent(version)}` : '';
+  const res = await api.post(`/devices/${deviceId}/ota/upload${qs}`, file, {
+    headers: { 'Content-Type': 'application/octet-stream' },
+  });
   return res.data;
 };
 
