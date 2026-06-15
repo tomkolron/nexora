@@ -1,6 +1,7 @@
 #include "NexoraDevice.h"
 #include "NexoraOTA.h"
 #include <ArduinoJson.h>
+#include <Preferences.h>
 #include <time.h>
 
 // Optional sensor drivers — compiled in only if the libraries are installed.
@@ -13,12 +14,39 @@
 #include <DallasTemperature.h>
 #define NEXORA_HAS_DS18B20 1
 #endif
+#if __has_include(<Adafruit_SHTC3.h>)
+#include <Wire.h>
+#include <Adafruit_SHTC3.h>
+#define NEXORA_HAS_SHTC3 1
+#endif
 
 namespace nexora {
 
 // PubSubClient takes a plain C callback, so route through a single instance.
 // One NexoraDevice per sketch (the normal case).
 static NexoraDevice* s_self = nullptr;
+
+// SHTC3 static state — sensor is read once per interval cycle and both the
+// temperature and humidity gauges pull from the cached values.
+#ifdef NEXORA_HAS_SHTC3
+static bool          s_shtc3Init = false;
+static uint8_t       s_shtc3Sda = 0, s_shtc3Scl = 0;
+static Adafruit_SHTC3 s_shtc3;
+static float         s_shtc3Temp = NAN, s_shtc3Hum = NAN;
+
+static void shtc3Refresh(uint8_t sda, uint8_t scl) {
+  if (!s_shtc3Init || sda != s_shtc3Sda || scl != s_shtc3Scl) {
+    Wire.begin(sda, scl);
+    s_shtc3.begin();
+    s_shtc3Init = true; s_shtc3Sda = sda; s_shtc3Scl = scl;
+  }
+  sensors_event_t hum, tmp;
+  if (s_shtc3.getEvent(&hum, &tmp)) {
+    s_shtc3Temp = tmp.temperature;
+    s_shtc3Hum  = hum.relative_humidity;
+  }
+}
+#endif
 static void mqttTrampoline(char* topic, uint8_t* payload, unsigned int length) {
   if (s_self) s_self->onMqttMessage(topic, payload, length);
 }
@@ -56,6 +84,17 @@ void NexoraDevice::addGauge(const String& key, SensorType type, uint8_t pin) {
   Component c; c.type = ComponentType::Gauge; c.key = key; c.pin = pin; c.sensor = type;
   registerComponent(c);
 }
+void NexoraDevice::addShtc3Temp(const String& key, uint8_t sda, uint8_t scl) {
+  Component c; c.type = ComponentType::Gauge; c.key = key;
+  c.sensor = SensorType::SHTC3; c.sdaPin = sda; c.sclPin = scl; c.shtc3Humidity = false;
+  registerComponent(c);
+}
+void NexoraDevice::addShtc3Humidity(const String& key, uint8_t sda, uint8_t scl) {
+  Component c; c.type = ComponentType::Gauge; c.key = key;
+  c.sensor = SensorType::SHTC3; c.sdaPin = sda; c.sclPin = scl; c.shtc3Humidity = true;
+  registerComponent(c);
+}
+
 void NexoraDevice::addAC(const String& key, uint8_t irPin, AcHandler handler) {
   Component c; c.type = ComponentType::AC; c.key = key; c.pin = irPin; c.ac = handler;
   registerComponent(c);
@@ -68,7 +107,7 @@ void NexoraDevice::addTV(const String& key, uint8_t irPin, TvHandler handler) {
 // ── Topic helpers ─────────────────────────────────────────────────────────────
 
 String NexoraDevice::base() const {
-  return String("home/") + _opts.userId + "/devices/" + _opts.deviceId;
+  return String("home/") + _userId + "/devices/" + _deviceId;
 }
 String NexoraDevice::topic(const String& suffix) const {
   return base() + "/" + suffix;
@@ -80,9 +119,58 @@ void NexoraDevice::begin() {
   s_self = this;
   Serial.begin(115200);
   delay(200); // let USB-CDC enumerate on native-USB chips (e.g. ESP32-C3)
-  Serial.printf("\n[nexora] NexoraDevice fw=%s device=%s\n", _opts.fwVersion, _opts.deviceId);
+  Serial.printf("\n[nexora] NexoraDevice fw=%s\n", _opts.fwVersion);
 
   if (_opts.statusLedPin >= 0) { pinMode(_opts.statusLedPin, OUTPUT); setLed(false); }
+
+  // ── Resolve credentials (NVS from BLE provisioning > compiled-in opts) ──────
+  // All five fields are loaded here; NVS wins when present (set by NexoraBLEProv).
+  // WiFi creds and device identity survive OTA reflashes because NVS is on its
+  // own flash partition — so re-provisioning is only ever needed once per device.
+  {
+    Preferences prefs;
+    prefs.begin(NVS_NS, true); // read-only
+    _wifiSsid   = prefs.getString(NVS_SSID,      "");
+    _wifiPass   = prefs.getString(NVS_PASS,      "");
+    _deviceId   = prefs.getString(NVS_DEVICE_ID, "");
+    _userId     = prefs.getString(NVS_MQTT_USER, "");
+    _mqttSecret = prefs.getString(NVS_MQTT_PASS, "");
+    _broker     = prefs.getString(NVS_BROKER,    "");
+    String portStr = prefs.getString(NVS_MPORT,  "");
+    if (portStr.length() > 0) _mqttPort = (uint16_t)portStr.toInt();
+    prefs.end();
+  }
+  // Fall back to compiled-in opts for any field not in NVS.
+  if (_wifiSsid.length()   == 0 && _opts.wifiSsid   && *_opts.wifiSsid)   _wifiSsid   = _opts.wifiSsid;
+  if (_wifiPass.length()   == 0 && _opts.wifiPass   && *_opts.wifiPass)   _wifiPass   = _opts.wifiPass;
+  if (_deviceId.length()   == 0 && _opts.deviceId   && *_opts.deviceId)   _deviceId   = _opts.deviceId;
+  if (_userId.length()     == 0 && _opts.userId     && *_opts.userId)     _userId     = _opts.userId;
+  if (_mqttSecret.length() == 0 && _opts.mqttSecret && *_opts.mqttSecret) _mqttSecret = _opts.mqttSecret;
+  if (_broker.length()     == 0 && _opts.broker     && *_opts.broker)     _broker     = _opts.broker;
+  if (_mqttPort            == 0) _mqttPort = _opts.mqttPort;
+
+  if (_wifiSsid.length() > 0)
+    Serial.printf("[nexora] WiFi: %s\n", _wifiSsid.c_str());
+  if (_broker.length() > 0)
+    Serial.printf("[nexora] broker: %s:%u  device=%s\n", _broker.c_str(), _mqttPort, _deviceId.c_str());
+
+  if (_wifiSsid.length() == 0 || _deviceId.length() == 0 || _broker.length() == 0) {
+    // Missing WiFi, device identity, or broker — enter BLE provisioning mode so the
+    // operator can push all credentials via the Nexora Provision page.
+    // NexoraBLEProv saves to NVS and calls ESP.restart(); this never returns.
+    Serial.println("[nexora] credentials incomplete — entering BLE provisioning mode");
+    // Name: "Nexora AABBCC" where AABBCC = lower 3 bytes of chip MAC.
+    // Short enough to fit in the BLE advertisement alongside the service UUID,
+    // and unique so the user can identify their device in the browser picker.
+    char suffix[7];
+    snprintf(suffix, sizeof(suffix), "%06llX", (unsigned long long)(ESP.getEfuseMac() & 0xFFFFFF));
+    String name = String("Nexora ") + suffix;
+    Serial.printf("[nexora] BLE name: %s\n", name.c_str());
+    setLed(true); // solid ON while waiting for BLE provisioning
+    NexoraBLEProv prov(name);
+    prov.run();
+    return; // unreachable — run() calls ESP.restart()
+  }
 
   // Drive toggle pins as outputs (default OFF, honoring active-low); sensors as inputs.
   for (size_t i = 0; i < _count; i++) {
@@ -95,8 +183,14 @@ void NexoraDevice::begin() {
     }
   }
 
-  // Transport: TLS (WiFiClientSecure) for prod, or plain MQTT for a local broker.
-  if (_opts.mqttTls) {
+  // Infer TLS from the resolved port (standard MQTT convention: 8883 = MQTTS, 1883 = plain).
+  // Falls back to compiled-in opts only for non-standard ports so that BLE-provisioned
+  // devices automatically use the right transport without a separate TLS characteristic.
+  bool useTls = (_mqttPort == 8883) ? true
+              : (_mqttPort == 1883) ? false
+              : _opts.mqttTls;
+
+  if (useTls) {
     if (_opts.caCert) _net.setCACert(_opts.caCert);
     else { Serial.println("[nexora] WARNING: no CA cert — TLS not validated (dev only)"); _net.setInsecure(); }
     _client.setClient(_net);
@@ -105,7 +199,7 @@ void NexoraDevice::begin() {
     _client.setClient(_netPlain);
   }
 
-  _client.setServer(_opts.broker, _opts.mqttPort);
+  _client.setServer(_broker.c_str(), _mqttPort);
   _client.setCallback(mqttTrampoline);
   _client.setBufferSize(1024); // headroom for the OTA command payload
 
@@ -124,7 +218,7 @@ void NexoraDevice::loop() {
     uint32_t now = millis();
     if (now - _lastWifiLogMs > 5000) {
       _lastWifiLogMs = now;
-      Serial.printf("[nexora] WiFi connecting to %s ...\n", _opts.wifiSsid);
+      Serial.printf("[nexora] WiFi connecting to %s ...\n", _wifiSsid.c_str());
     }
     return;
   }
@@ -141,10 +235,10 @@ void NexoraDevice::loop() {
 }
 
 void NexoraDevice::startWifi() {
-  Serial.printf("[nexora] WiFi begin: %s\n", _opts.wifiSsid);
+  Serial.printf("[nexora] WiFi begin: %s\n", _wifiSsid.c_str());
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  WiFi.begin(_opts.wifiSsid, _opts.wifiPass);
+  WiFi.begin(_wifiSsid.c_str(), _wifiPass.c_str());
 }
 
 void NexoraDevice::onWifiConnected() {
@@ -168,8 +262,9 @@ void NexoraDevice::reconnect() {
   if (_lastReconnectMs && now - _lastReconnectMs < _opts.reconnectDelayMs) return;
   _lastReconnectMs = now;
 
-  Serial.print("[nexora] MQTT connecting... ");
-  if (_client.connect(_opts.deviceId, _opts.userId, _opts.mqttSecret)) {
+  Serial.printf("[nexora] MQTT connecting to %s:%u as device=%s user=%s...\n",
+                _broker.c_str(), _mqttPort, _deviceId.c_str(), _userId.c_str());
+  if (_client.connect(_deviceId.c_str(), _userId.c_str(), _mqttSecret.c_str())) {
     Serial.println("connected");
     subscribeAll();
     // Report identity/version (retained so the dashboard always knows the build).
@@ -276,6 +371,11 @@ void NexoraDevice::publishState(const String& key, const String& value, bool ret
 // ── Sensors ─────────────────────────────────────────────────────────────────
 
 void NexoraDevice::readSensors() {
+#ifdef NEXORA_HAS_SHTC3
+  // Reset cached SHTC3 values so the first SHTC3 component in this cycle
+  // triggers a fresh I2C read; subsequent components reuse the same data.
+  s_shtc3Temp = NAN; s_shtc3Hum = NAN;
+#endif
   for (size_t i = 0; i < _count; i++) {
     const Component& c = _components[i];
     if (c.type != ComponentType::Sensor && c.type != ComponentType::Gauge) continue;
@@ -311,6 +411,17 @@ float NexoraDevice::readSensor(const Component& c) {
       return s.getTempCByIndex(0);
 #else
       Serial.println("[nexora] DS18B20 requested but DallasTemperature not installed");
+      return NAN;
+#endif
+    }
+
+    case SensorType::SHTC3: {
+#ifdef NEXORA_HAS_SHTC3
+      // Refresh from sensor on the first SHTC3 component per cycle; reuse cache after.
+      if (isnan(s_shtc3Temp) && isnan(s_shtc3Hum)) shtc3Refresh(c.sdaPin, c.sclPin);
+      return c.shtc3Humidity ? s_shtc3Hum : s_shtc3Temp;
+#else
+      Serial.println("[nexora] SHTC3 requested but Adafruit_SHTC3 not installed");
       return NAN;
 #endif
     }

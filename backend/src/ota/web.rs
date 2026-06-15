@@ -30,13 +30,14 @@ fn device_mqtt_tls() -> bool { env_or("NEXORA_DEVICE_MQTT_TLS", "true") != "fals
 
 #[derive(Deserialize)]
 pub struct BuildBody {
-    pub wifi_ssid: String,
-    pub wifi_pass: String,
+    pub wifi_ssid: Option<String>,
+    pub wifi_pass: Option<String>,
     pub version: Option<String>,
 }
 
 /// Turn the device's components into the build config build_local.py expects.
-/// Components without a `pin` in their config are skipped (nothing to drive).
+/// Standard components need a `pin` in their config; cloud/network components
+/// (aux_cloud AC, lg_webos TV, shtc3 sensor) substitute protocol-specific fields.
 fn build_config_json(
     user: &User,
     device: &ManagedDevice,
@@ -48,15 +49,46 @@ fn build_config_json(
     let mut comps = Vec::new();
     for c in components {
         let cfg: Value = serde_json::from_str(&c.config).unwrap_or(json!({}));
-        let pin = cfg.get("pin").and_then(|p| p.as_i64());
-        let Some(pin) = pin else { continue };
-        let mut entry = json!({ "type": c.component_type, "key": c.topic_suffix, "pin": pin });
-        if c.component_type == "toggle" {
-            entry["activeLow"] = json!(cfg.get("activeLow").and_then(|b| b.as_bool()).unwrap_or(false));
+
+        let sensor_type  = cfg.get("sensorType").and_then(|s| s.as_str()).unwrap_or("analog");
+        let ac_protocol  = cfg.get("acProtocol").and_then(|s| s.as_str()).unwrap_or("ir");
+        let tv_protocol  = cfg.get("tvProtocol").and_then(|s| s.as_str()).unwrap_or("ir");
+
+        let is_shtc3     = (c.component_type == "sensor" || c.component_type == "gauge")
+                           && sensor_type == "shtc3";
+        let is_aux_cloud = c.component_type == "ac" && ac_protocol == "aux_cloud";
+        let is_lg_webos  = c.component_type == "tv" && tv_protocol == "lg_webos";
+
+        let mut entry = json!({ "type": c.component_type, "key": c.topic_suffix });
+
+        if is_shtc3 {
+            entry["sensorType"]  = json!("shtc3");
+            entry["sdaPin"]      = json!(cfg.get("sdaPin").and_then(|p| p.as_i64()).unwrap_or(8));
+            entry["sclPin"]      = json!(cfg.get("sclPin").and_then(|p| p.as_i64()).unwrap_or(9));
+            entry["shtc3Output"] = json!(cfg.get("shtc3Output").and_then(|o| o.as_str()).unwrap_or("temperature"));
+        } else if is_aux_cloud {
+            entry["acProtocol"]  = json!("aux_cloud");
+            entry["auxEmail"]    = json!(cfg.get("auxEmail").and_then(|s| s.as_str()).unwrap_or(""));
+            entry["auxPassword"] = json!(cfg.get("auxPassword").and_then(|s| s.as_str()).unwrap_or(""));
+            entry["auxRegion"]   = json!(cfg.get("auxRegion").and_then(|s| s.as_str()).unwrap_or("usa"));
+        } else if is_lg_webos {
+            entry["tvProtocol"]  = json!("lg_webos");
+            entry["lgTvIp"]      = json!(cfg.get("lgTvIp").and_then(|s| s.as_str()).unwrap_or(""));
+            entry["lgTvPort"]    = json!(cfg.get("lgTvPort").and_then(|p| p.as_i64()).unwrap_or(3001));
+            entry["lgTvMac"]     = json!(cfg.get("lgTvMac").and_then(|s| s.as_str()).unwrap_or(""));
+            entry["lgTvKey"]     = json!(cfg.get("lgTvKey").and_then(|s| s.as_str()).unwrap_or(""));
+        } else {
+            // Standard pin-based component — skip if no pin configured
+            let Some(pin) = cfg.get("pin").and_then(|p| p.as_i64()) else { continue };
+            entry["pin"] = json!(pin);
+            if c.component_type == "toggle" {
+                entry["activeLow"] = json!(cfg.get("activeLow").and_then(|b| b.as_bool()).unwrap_or(false));
+            }
+            if c.component_type == "sensor" || c.component_type == "gauge" {
+                entry["sensorType"] = json!(sensor_type);
+            }
         }
-        if c.component_type == "sensor" || c.component_type == "gauge" {
-            entry["sensorType"] = json!(cfg.get("sensorType").and_then(|s| s.as_str()).unwrap_or("analog"));
-        }
+
         comps.push(entry);
     }
 
@@ -97,11 +129,20 @@ pub async fn build_firmware_api(
         format!("0.0.{}", chrono::Utc::now().timestamp() % 100000)
     });
 
-    let cfg = build_config_json(&user, &device, &components, &body.wifi_ssid, &body.wifi_pass, &version);
+    let wifi_ssid = body.wifi_ssid.as_deref().unwrap_or("");
+    let wifi_pass = body.wifi_pass.as_deref().unwrap_or("");
+    let ble_prov  = wifi_ssid.is_empty();
+    if ble_prov {
+        log::info!("[ota] build device={device_id}: no WiFi credentials — device will use BLE provisioning on first boot");
+    }
+    let cfg = build_config_json(&user, &device, &components, wifi_ssid, wifi_pass, &version);
+
+    let comp_count = cfg["components"].as_array().map(|a| a.len()).unwrap_or(0);
+    log::info!("[ota] build start device={device_id} version={version} components={comp_count}");
 
     let build = match db::create_build(conn, &user.id, &device_id, &version) {
         Ok(b) => b,
-        Err(e) => { log::error!("{e}"); return HttpResponse::InternalServerError().finish(); }
+        Err(e) => { log::error!("[ota] db create_build failed: {e}"); return HttpResponse::InternalServerError().finish(); }
     };
 
     // Write the build config to a temp file and invoke the (local) build service.
@@ -109,35 +150,55 @@ pub async fn build_firmware_api(
     std::fs::create_dir_all(&out_dir).ok();
     let cfg_path = PathBuf::from(&out_dir).join(format!("{}.config.json", build.id));
     if std::fs::write(&cfg_path, serde_json::to_vec_pretty(&cfg).unwrap()).is_err() {
-        return HttpResponse::InternalServerError().json(json!({"error": "cannot write build config"}));
+        let msg = "cannot write build config to disk";
+        log::error!("[ota] {msg} path={}", cfg_path.display());
+        db::finish_build(conn, &build.id, "failed", None, None, None, Some(msg)).ok();
+        return HttpResponse::InternalServerError().json(json!({"error": msg}));
     }
 
     let python = env_or("NEXORA_PYTHON", "python3");
     let script = build_script();
     let benv = build_env();
+    log::info!("[ota] running build: {python} {script} --config {} --env {benv}", cfg_path.display());
+
     let out_dir_c = out_dir.clone();
     let cfg_path_c = cfg_path.clone();
     let python_c = python.clone();
-    let output = tokio::task::spawn_blocking(move || {
-        std::process::Command::new(&python_c)
-            .arg(&script)
-            .arg("--config").arg(&cfg_path_c)
-            .arg("--out").arg(&out_dir_c)
-            .arg("--env").arg(&benv)
-            .output()
-    }).await;
+    let script_c = script.clone();
 
-    let output = match output {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) => {
-            let msg = format!("could not run build: {e} (python='{}', script='{}')", python, build_script());
-            log::error!("{msg}");
+    // 5-minute hard cap; PlatformIO cold-cache builds typically take 2-3 min.
+    let build_result = tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        tokio::task::spawn_blocking(move || {
+            std::process::Command::new(&python_c)
+                .arg(&script_c)
+                .arg("--config").arg(&cfg_path_c)
+                .arg("--out").arg(&out_dir_c)
+                .arg("--env").arg(&benv)
+                .output()
+        }),
+    ).await;
+
+    // Config file is no longer needed after the build attempt regardless of outcome.
+    std::fs::remove_file(&cfg_path).ok();
+
+    let output = match build_result {
+        Err(_elapsed) => {
+            let msg = "build timed out after 300s";
+            log::error!("[ota] {msg} device={device_id} build={}", build.id);
+            db::finish_build(conn, &build.id, "failed", None, None, None, Some(msg)).ok();
+            return HttpResponse::InternalServerError().json(json!({"error": msg}));
+        }
+        Ok(Ok(Ok(o))) => o,
+        Ok(Ok(Err(e))) => {
+            let msg = format!("could not run build script: {e} (python='{python}', script='{script}')");
+            log::error!("[ota] {msg}");
             db::finish_build(conn, &build.id, "failed", None, None, None, Some(&msg)).ok();
             return HttpResponse::InternalServerError().json(json!({"error": msg}));
         }
-        Err(e) => {
-            let msg = format!("build task failed: {e}");
-            log::error!("{msg}");
+        Ok(Err(e)) => {
+            let msg = format!("build task panicked: {e}");
+            log::error!("[ota] {msg}");
             db::finish_build(conn, &build.id, "failed", None, None, None, Some(&msg)).ok();
             return HttpResponse::InternalServerError().json(json!({"error": msg}));
         }
@@ -145,9 +206,14 @@ pub async fn build_firmware_api(
 
     let logs = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     if !output.status.success() {
+        // Log the tail of the build output so server logs are useful without a DB query.
+        let tail: String = logs.lines().rev().take(40).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+        log::error!("[ota] build FAILED device={device_id} build={}\n--- last 40 lines ---\n{tail}\n--- end ---", build.id);
         db::finish_build(conn, &build.id, "failed", None, None, None, Some(&logs)).ok();
         return HttpResponse::UnprocessableEntity().json(json!({"error": "build failed", "log": logs}));
     }
+
+    log::info!("[ota] build succeeded device={device_id} build={}", build.id);
 
     // build_local.py wrote firmware.bin + build.json to out_dir. Read + rename per build.
     let meta: Value = std::fs::read_to_string(PathBuf::from(&out_dir).join("build.json"))

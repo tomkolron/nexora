@@ -7,6 +7,7 @@
 //   void loop()  { dev.loop(); }
 
 #include "NexoraConfig.h"
+#include "NexoraBLEProv.h"
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
 
@@ -19,11 +20,13 @@ public:
   explicit NexoraDevice(const DeviceOptions& opts);
 
   // ── Component registration (call before begin()) ──────────────────────────
-  void addToggle(const String& key, uint8_t pin, bool activeLow = false);
-  void addSensor(const String& key, SensorType type, uint8_t pin);
-  void addGauge (const String& key, SensorType type, uint8_t pin);
-  void addAC    (const String& key, uint8_t irPin, AcHandler handler);
-  void addTV    (const String& key, uint8_t irPin, TvHandler handler);
+  void addToggle      (const String& key, uint8_t pin, bool activeLow = false);
+  void addSensor      (const String& key, SensorType type, uint8_t pin);
+  void addGauge       (const String& key, SensorType type, uint8_t pin);
+  void addShtc3Temp   (const String& key, uint8_t sdaPin, uint8_t sclPin);
+  void addShtc3Humidity(const String& key, uint8_t sdaPin, uint8_t sclPin);
+  void addAC          (const String& key, uint8_t irPin, AcHandler handler);
+  void addTV          (const String& key, uint8_t irPin, TvHandler handler);
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
   void begin();
@@ -72,6 +75,15 @@ private:
   bool             _wifiUp = false;
   bool             _ledOn = false;
   NexoraOTA*       _ota = nullptr;
+  // Resolved credentials — NVS values (from BLE provisioning) take priority over
+  // compiled-in opts; all populated in begin() before startWifi() is called.
+  String           _wifiSsid;
+  String           _wifiPass;
+  String           _deviceId;
+  String           _userId;
+  String           _mqttSecret;
+  String           _broker;
+  uint16_t         _mqttPort = 0;
 };
 
 } // namespace nexora

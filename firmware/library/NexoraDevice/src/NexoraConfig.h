@@ -19,7 +19,7 @@ namespace nexora {
 enum class ComponentType : uint8_t { Toggle, Sensor, Gauge, AC, TV };
 
 // How a Sensor/Gauge reads its value.
-enum class SensorType : uint8_t { Analog, DHT11, DHT22, DS18B20 };
+enum class SensorType : uint8_t { Analog, DHT11, DHT22, DS18B20, SHTC3 };
 
 // Whole AC state — mirrors AcState in frontend/src/lib/ac.ts. The unit encodes
 // the entire state in one IR frame, so we always carry all fields together.
@@ -45,12 +45,16 @@ using TvHandler = std::function<void(const TvCommand&)>;
 
 struct Component {
   ComponentType type = ComponentType::Toggle;
-  String        key;                         // topic suffix, e.g. "led", "temp", "ac"
+  String        key;                          // topic suffix, e.g. "led", "temp", "ac"
   uint8_t       pin = 0;                      // relay pin / sensor pin / IR pin
-  bool          activeLow = false;           // Toggle: drive LOW for "ON" (e.g. C3 onboard LED)
+  bool          activeLow = false;            // Toggle: drive LOW for "ON" (e.g. C3 onboard LED)
   SensorType    sensor = SensorType::Analog;  // Sensor/Gauge only
-  AcHandler     ac;                          // AC only
-  TvHandler     tv;                          // TV only
+  AcHandler     ac;                           // AC only
+  TvHandler     tv;                           // TV only
+  // SHTC3 I2C sensor — uses sdaPin/sclPin instead of pin
+  uint8_t       sdaPin = 0;
+  uint8_t       sclPin = 0;
+  bool          shtc3Humidity = false;        // false = temperature output, true = humidity
 };
 
 // Top-level device options passed to NexoraDevice. The build service fills these
