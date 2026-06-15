@@ -1,5 +1,6 @@
 pub mod db;
 pub mod models;
+pub mod sketch;
 pub mod web;
 
 pub use web::{
