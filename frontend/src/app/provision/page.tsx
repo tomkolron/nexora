@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   Box, Button, FormControl, FormLabel, Heading, Input,
   Text, VStack, HStack, Alert, AlertIcon, AlertDescription,
@@ -8,11 +8,13 @@ import {
 import { useRouter } from 'next/navigation';
 import { bleConnect, loadProvWifi, saveProvWifi, isBleAvailable, BleSession, SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR } from '@/lib/ble';
 import { isNative } from '@/lib/mobileSession';
+import { useGetUser, buildFirmware } from '@/lib/api';
 
-type Phase = 'idle' | 'scanning' | 'connected' | 'sending' | 'done' | 'error';
+type Phase = 'idle' | 'scanning' | 'connected' | 'sending' | 'building' | 'done' | 'error';
 
 export default function ProvisionPage() {
   const router = useRouter();
+  const { user } = useGetUser();
   const [phase, setPhase] = useState<Phase>('idle');
   const [deviceName, setDeviceName] = useState('');
   const [ssid, setSsid] = useState('');
@@ -20,22 +22,42 @@ export default function ProvisionPage() {
   const [deviceId, setDeviceId] = useState('');
   const [mqttUser, setMqttUser] = useState('');
   const [mqttPass, setMqttPass] = useState('');
-  const [broker, setBroker] = useState('');
-  const [mqttPort, setMqttPort] = useState('8883');
+  const [broker, setBroker] = useState(process.env.NEXT_PUBLIC_DEVICE_MQTT_BROKER ?? '');
+  const [mqttPort, setMqttPort] = useState(process.env.NEXT_PUBLIC_DEVICE_MQTT_PORT ?? '8883');
   const [errorMsg, setErrorMsg] = useState('');
   const [session, setSession] = useState<BleSession | null>(null);
 
+  useEffect(() => {
+    if (!user) return;
+    setBroker(b => b || user.mqtt_broker);
+    setMqttPort(p => p || String(user.mqtt_port));
+    setMqttUser(u => u || user.id);
+    setMqttPass(p => p || user.mqtt_secret);
+  }, [user]);
+
   async function doSend(s: BleSession, wifiSsid: string, wifiPass: string) {
+    // Fall back to user API data if state fields haven't been populated yet
+    // (race: user data may not have loaded before doSend is called on native).
+    const effectiveBroker   = broker   || user?.mqtt_broker             || '';
+    const effectivePort     = mqttPort || (user?.mqtt_port ? String(user.mqtt_port) : '');
+    const effectiveMqttUser = mqttUser || user?.id                      || '';
+    const effectiveMqttPass = mqttPass || user?.mqtt_secret             || '';
     try {
       await saveProvWifi(wifiSsid, wifiPass);
       await s.write(SSID_CHAR, wifiSsid,  true);
       await s.write(PASS_CHAR, wifiPass);
-      if (deviceId)  await s.write(DID_CHAR,  deviceId);
-      if (mqttUser)  await s.write(MUSR_CHAR, mqttUser);
-      if (mqttPass)  await s.write(MPAS_CHAR, mqttPass);
-      if (broker)    await s.write(BRKR_CHAR, broker);
-      if (mqttPort)  await s.write(MPRT_CHAR, mqttPort);
+      if (deviceId)           await s.write(DID_CHAR,  deviceId);
+      if (effectiveMqttUser)  await s.write(MUSR_CHAR, effectiveMqttUser);
+      if (effectiveMqttPass)  await s.write(MPAS_CHAR, effectiveMqttPass);
+      if (effectiveBroker)    await s.write(BRKR_CHAR, effectiveBroker);
+      if (effectivePort)      await s.write(MPRT_CHAR, effectivePort);
       await s.write(CMIT_CHAR, '1', true);
+      // Kick off OTA build immediately — device is rebooting while this compiles.
+      // The backend auto-triggers OTA the moment the device publishes status=online.
+      if (deviceId) {
+        setPhase('building');
+        await buildFirmware(deviceId, { wifi_ssid: wifiSsid, wifi_pass: wifiPass });
+      }
       setPhase('done');
     } catch (e) {
       setErrorMsg((e as Error).message ?? String(e));
@@ -155,7 +177,7 @@ export default function ProvisionPage() {
           )}
 
           {/* Step 2: Enter credentials */}
-          {(phase === 'connected' || phase === 'sending') && (
+          {(phase === 'connected' || phase === 'sending' || phase === 'building') && (
             <Box bg="#16181f" borderRadius="lg" p={5} border="1px solid #2a2d36">
               <VStack spacing={4} align="stretch">
                 <HStack>
@@ -259,8 +281,8 @@ export default function ProvisionPage() {
                 <Button
                   colorScheme="purple"
                   onClick={sendCredentials}
-                  isLoading={phase === 'sending'}
-                  loadingText="Sending…"
+                  isLoading={phase === 'sending' || phase === 'building'}
+                  loadingText={phase === 'building' ? 'Building firmware…' : 'Sending…'}
                   isDisabled={!ssid.trim() || !deviceId.trim() || !broker.trim()}
                   leftIcon={phase === 'sending' ? <Spinner size="xs" /> : undefined}
                 >
@@ -280,15 +302,15 @@ export default function ProvisionPage() {
                 </HStack>
                 <Text fontSize="sm" color="#8a919d">
                   Credentials sent to <Text as="span" color="white">{deviceName}</Text>.
-                  The device will restart and connect to <Text as="span" color="white">{ssid}</Text>{' '}
-                  within a few seconds, then appear online in the dashboard.
+                  The device will restart, connect to <Text as="span" color="white">{ssid}</Text>,
+                  and flash its firmware automatically — it will appear online in the dashboard within a minute.
                 </Text>
                 <HStack spacing={3}>
                   <Button colorScheme="purple" size="sm" onClick={() => router.push('/rooms')}>
                     Go to Rooms
                   </Button>
                   <Button variant="ghost" size="sm" color="#8a919d"
-                    onClick={() => { setPhase('idle'); setSsid(''); setPass(''); setDeviceId(''); setMqttUser(''); setMqttPass(''); setBroker(''); setMqttPort('8883'); setDeviceName(''); setSession(null); }}>
+                    onClick={() => { setPhase('idle'); setSsid(''); setPass(''); setDeviceId(''); setMqttUser(user?.id ?? ''); setMqttPass(user?.mqtt_secret ?? ''); setBroker(user?.mqtt_broker ?? process.env.NEXT_PUBLIC_DEVICE_MQTT_BROKER ?? ''); setMqttPort(user ? String(user.mqtt_port) : (process.env.NEXT_PUBLIC_DEVICE_MQTT_PORT ?? '8883')); setDeviceName(''); setSession(null); }}>
                     Sync another
                   </Button>
                 </HStack>

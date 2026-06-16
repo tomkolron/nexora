@@ -22,6 +22,15 @@
 
 namespace nexora {
 
+// After this many consecutive MQTT failures (WiFi up but broker unreachable /
+// wrong creds / wrong port), re-enable BLE so the device can be re-provisioned
+// without a USB flash.
+static constexpr uint16_t MQTT_FAIL_BLE_THRESHOLD = 5;
+
+// If WiFi has been down this long (wrong SSID/password, network changed),
+// also re-enable BLE.
+static constexpr uint32_t WIFI_DOWN_BLE_THRESHOLD_MS = 60000;
+
 // PubSubClient takes a plain C callback, so route through a single instance.
 // One NexoraDevice per sketch (the normal case).
 static NexoraDevice* s_self = nullptr;
@@ -205,6 +214,7 @@ void NexoraDevice::begin() {
 
   _ota = new NexoraOTA(*this);
 
+  _wifiDownMs = millis(); // start WiFi-down timer from boot
   startWifi(); // non-blocking; loop() drives the rest
 }
 
@@ -214,15 +224,23 @@ void NexoraDevice::loop() {
   // Wi-Fi gate — everything downstream needs the link. Non-blocking so a bare
   // board (or a flaky network) keeps running, blinking, and logging.
   if (WiFi.status() != WL_CONNECTED) {
-    if (_wifiUp) { _wifiUp = false; Serial.println("[nexora] WiFi lost"); }
+    if (_wifiUp) { _wifiUp = false; _wifiDownMs = millis(); Serial.println("[nexora] WiFi lost"); }
     uint32_t now = millis();
     if (now - _lastWifiLogMs > 5000) {
       _lastWifiLogMs = now;
       Serial.printf("[nexora] WiFi connecting to %s ...\n", _wifiSsid.c_str());
     }
+    if (!_bleFallbackActive && now - _wifiDownMs >= WIFI_DOWN_BLE_THRESHOLD_MS) {
+      startBleFallback();
+    }
     return;
   }
   if (!_wifiUp) onWifiConnected();
+
+  if (_bleFallbackActive && _bleProv && _bleProv->poll()) {
+    delay(500);
+    ESP.restart();
+  }
 
   if (!_client.connected()) reconnect();
   _client.loop();
@@ -232,6 +250,16 @@ void NexoraDevice::loop() {
     _lastSensorMs = now;
     readSensors();
   }
+}
+
+void NexoraDevice::startBleFallback() {
+  char suffix[7];
+  snprintf(suffix, sizeof(suffix), "%06llX", (unsigned long long)(ESP.getEfuseMac() & 0xFFFFFF));
+  String name = String("Nexora ") + suffix;
+  Serial.printf("[nexora] BLE fallback: advertising as '%s' — re-provision via app\n", name.c_str());
+  if (!_bleProv) _bleProv = new NexoraBLEProv(name);
+  _bleProv->begin();
+  _bleFallbackActive = true;
 }
 
 void NexoraDevice::startWifi() {
@@ -266,12 +294,21 @@ void NexoraDevice::reconnect() {
                 _broker.c_str(), _mqttPort, _deviceId.c_str(), _userId.c_str());
   if (_client.connect(_deviceId.c_str(), _userId.c_str(), _mqttSecret.c_str())) {
     Serial.println("connected");
+    _mqttFailCount = 0;
+    if (_bleFallbackActive && _bleProv) {
+      _bleProv->stop();
+      _bleFallbackActive = false;
+    }
     subscribeAll();
     // Report identity/version (retained so the dashboard always knows the build).
     _client.publish(topic("fw").c_str(), _opts.fwVersion, true);
     _client.publish(topic("status").c_str(), "online", true);
   } else {
     Serial.printf("failed rc=%d\n", _client.state());
+    _mqttFailCount++;
+    if (!_bleFallbackActive && _mqttFailCount >= MQTT_FAIL_BLE_THRESHOLD) {
+      startBleFallback();
+    }
   }
 }
 

@@ -61,6 +61,7 @@ private:
 
   void setLed(bool on);
   void updateStatusLed();
+  void startBleFallback();
 
   DeviceOptions    _opts;
   WiFiClientSecure _net;      // used when mqttTls
@@ -72,9 +73,13 @@ private:
   uint32_t         _lastReconnectMs = 0;
   uint32_t         _lastWifiLogMs = 0;
   uint32_t         _lastBlinkMs = 0;
+  uint32_t         _wifiDownMs = 0;    // millis() when WiFi went down (or begin() time)
+  uint16_t         _mqttFailCount = 0; // consecutive MQTT failures since last success
   bool             _wifiUp = false;
   bool             _ledOn = false;
+  bool             _bleFallbackActive = false;
   NexoraOTA*       _ota = nullptr;
+  NexoraBLEProv*   _bleProv = nullptr;
   // Resolved credentials — NVS values (from BLE provisioning) take priority over
   // compiled-in opts; all populated in begin() before startWifi() is called.
   String           _wifiSsid;

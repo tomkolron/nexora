@@ -1,22 +1,13 @@
 #pragma once
-// Embedded Ed25519 public key used to verify the OTA manifest signature
-// (see docs/plan-ota-updates.md §7.3). The matching PRIVATE key lives ONLY in
-// the build service and signs each firmware manifest.
-//
-// PLACEHOLDER — 32 zero bytes. Replace with the real public key before
-// production. While zeroed, NexoraOTA logs a warning and skips signature
-// verification (dev only); TLS still guards the download path.
-//
-// Generate a keypair (example, libsodium):
-//     // pk[32], sk[64]
-//     crypto_sign_keypair(pk, sk);
-// then paste the 32 public-key bytes below and keep sk in the build service.
+// Ed25519 public key for OTA manifest verification.
+// The matching private key is in certs/ota_private.pem (gitignored).
+// Backend signs manifests with it; firmware verifies before applying OTA.
 
 #include <stdint.h>
 
 static const uint8_t NEXORA_OTA_PUBLIC_KEY[32] = {
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x26, 0x1a, 0x01, 0xa2, 0xaf, 0x30, 0x73, 0x2d,
+  0x59, 0x27, 0xef, 0x11, 0x05, 0xa7, 0xb5, 0x23,
+  0xa0, 0x7e, 0x23, 0x2f, 0x27, 0x88, 0xa5, 0x39,
+  0x8b, 0x3c, 0x95, 0xa8, 0xe3, 0x58, 0x1c, 0xf4,
 };

@@ -1,14 +1,12 @@
 #pragma once
-// NexoraBLEProv — first-boot BLE WiFi provisioning.
+// NexoraBLEProv — first-boot BLE WiFi provisioning + MQTT failsafe re-provisioning.
 //
 // Uses the built-in Arduino-ESP32 BLE library (BLEDevice.h) which ships with
 // espressif32 @ 6.x (Arduino-ESP32 3.x / IDF 5.x). No external library needed.
 //
-// When a device has no WiFi credentials, NexoraDevice::begin() calls run().
-// A browser (Web Bluetooth, Chrome/Edge) connects and writes:
-//   SSID char  → WiFi network name
-//   PASS char  → WiFi password
-//   COMMIT char → "1" to apply: saves to NVS and restarts
+// First-boot (blocking): NexoraDevice::begin() calls run() when credentials are missing.
+// Failsafe (non-blocking): NexoraDevice::loop() calls begin() then poll() each tick when
+//   MQTT has failed too many times or WiFi has been down too long.
 //
 // UUIDs match the frontend /provision page exactly.
 
@@ -51,9 +49,22 @@ class NexoraBLEProv {
 public:
     explicit NexoraBLEProv(const String& deviceName) : _name(deviceName) {}
 
+    // ── Blocking first-boot path ──────────────────────────────────────────────
     // Blocks until credentials are received, saves to NVS, then restarts.
     // Never returns.
     void run();
+
+    // ── Non-blocking failsafe path ────────────────────────────────────────────
+    // Start BLE advertising in the background. Safe to call multiple times
+    // (no-op if already advertising). WiFi/MQTT keep running in parallel.
+    void begin();
+
+    // Call from the main loop. Returns true when a valid COMMIT was received
+    // and credentials are saved to NVS — caller must then call ESP.restart().
+    bool poll();
+
+    // Stop advertising (call once MQTT connects successfully).
+    void stop();
 
 private:
     String _name;
