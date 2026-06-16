@@ -25,8 +25,9 @@ frontend/out/
 # macOS
 .DS_Store
 
-# TLS certificates
+# TLS certificates and OTA keys (per-environment, run scripts/gen_ota_keys.sh)
 certs/
+firmware/keys/ota_public_key.h
 
 # IDE
 .vscode/
