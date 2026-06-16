@@ -15,22 +15,6 @@ function parseConfig(raw: string): Record<string, unknown> {
   try { return JSON.parse(raw) ?? {}; } catch { return {}; }
 }
 
-function polar(r: number, deg: number): [number, number] {
-  const a = (deg * Math.PI) / 180;
-  return [48 + r * Math.cos(a), 48 + r * Math.sin(a)];
-}
-
-function buildArcPath(r: number, startDeg: number, sweepDeg: number): string {
-  const [x0, y0] = polar(r, startDeg);
-  const [x1, y1] = polar(r, startDeg + sweepDeg);
-  const large = Math.abs(sweepDeg) > 180 ? 1 : 0;
-  return `M${x0.toFixed(2)} ${y0.toFixed(2)} A${r} ${r} 0 ${large} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
-}
-
-const GAUGE_R = 40;
-const GAUGE_START = 150;
-const GAUGE_SWEEP = 240;
-const trackPath = buildArcPath(GAUGE_R, GAUGE_START, GAUGE_SWEEP);
 
 type Props = {
   component: TemplateComponent;
@@ -67,20 +51,15 @@ function PillToggle({ isOn, color }: { isOn: boolean; color: string }) {
   );
 }
 
-// ─── Arc gauge ────────────────────────────────────────────────────────────────
-function GaugeArc({ fraction, accentColor, size, strokeWidth }: {
-  fraction: number; accentColor: string; size: number; strokeWidth: number;
-}) {
-  const valuePath = fraction > 0
-    ? buildArcPath(GAUGE_R, GAUGE_START, GAUGE_SWEEP * Math.min(fraction, 0.9999))
-    : null;
+// ─── Horizontal bar gauge ─────────────────────────────────────────────────────
+function GaugeBar({ fraction, accentColor }: { fraction: number; accentColor: string }) {
   return (
-    <svg viewBox="0 0 96 96" width={size} height={size}>
-      <path d={trackPath} fill="none" stroke="#272b34" strokeWidth={strokeWidth} strokeLinecap="round" />
-      {valuePath && (
-        <path d={valuePath} fill="none" stroke={accentColor} strokeWidth={strokeWidth} strokeLinecap="round" />
-      )}
-    </svg>
+    <div style={{ width: '100%', height: 6, borderRadius: 999, background: '#2c313c', overflow: 'hidden' }}>
+      <div style={{
+        height: '100%', width: `${Math.min(100, Math.round(fraction * 100))}%`,
+        background: accentColor, borderRadius: 999, transition: 'width 0.3s ease',
+      }} />
+    </div>
   );
 }
 
@@ -449,20 +428,19 @@ export default function DeviceWidget({ component, state, getState, connected, on
       const { label, fraction, lo, hi } = resolveGauge(cfg, state);
       return (
         <div style={{
-          display: 'flex', alignItems: 'center', gap: 16,
-          padding: '13px 18px', borderRadius: 12,
+          display: 'flex', flexDirection: 'column', gap: 10,
+          padding: '14px 18px', borderRadius: 12,
           background: '#15171d', border: '2px solid #2c313c',
           opacity: connected ? 1 : 0.45, transition: 'opacity 0.18s ease',
         }}>
-          <div style={{ position: 'relative', width: 78, height: 78, flexShrink: 0 }}>
-            <GaugeArc fraction={fraction} accentColor={color} size={78} strokeWidth={9} />
-            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <span style={{ fontSize: 15, fontWeight: 800, color: '#ffffff' }}>{label}</span>
-            </div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: '#9aa1ad' }}>{component.label}</span>
+            <span style={{ fontSize: 26, fontWeight: 800, color: '#ffffff', letterSpacing: '-0.02em' }}>{label}</span>
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ fontSize: 14, fontWeight: 700, color: '#e8eaf0' }}>{component.label}</span>
-            <span style={{ fontSize: 12, color: '#6f7787' }}>{lo} – {hi}</span>
+          <GaugeBar fraction={fraction} accentColor={color} />
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <span style={{ fontSize: 11, color: '#6f7787' }}>{lo}</span>
+            <span style={{ fontSize: 11, color: '#6f7787' }}>{hi}</span>
           </div>
         </div>
       );
@@ -564,22 +542,22 @@ export default function DeviceWidget({ component, state, getState, connected, on
     }
 
     if (component.component_type === 'gauge') {
-      const { label, fraction } = resolveGauge(cfg, state);
+      const { label, fraction, lo, hi } = resolveGauge(cfg, state);
       return (
         <div style={{
-          display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+          display: 'flex', flexDirection: 'column', justifyContent: 'space-between',
           minHeight: 118, padding: 14, borderRadius: 14,
           background: '#15171d', border: '2px solid #2c313c', opacity: connected ? 1 : 0.45,
         }}>
-          <div style={{ position: 'relative', width: 62, height: 62, flexShrink: 0 }}>
-            <GaugeArc fraction={fraction} accentColor={color} size={62} strokeWidth={10} />
-            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <span style={{ fontSize: 12, fontWeight: 800, color: '#ffffff' }}>{label}</span>
+          <span style={{ fontSize: 12, fontWeight: 600, color: '#9aa1ad' }}>{component.label}</span>
+          <span style={{ fontSize: 22, fontWeight: 800, color: '#ffffff', letterSpacing: '-0.02em', textAlign: 'right' }}>{label}</span>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <GaugeBar fraction={fraction} accentColor={color} />
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ fontSize: 10, color: '#6f7787' }}>{lo}</span>
+              <span style={{ fontSize: 10, color: '#6f7787' }}>{hi}</span>
             </div>
           </div>
-          <span style={{ fontSize: 12, fontWeight: 700, color: '#c6cad4', marginTop: 6, textAlign: 'center' }}>
-            {component.label}
-          </span>
         </div>
       );
     }
@@ -631,26 +609,15 @@ export default function DeviceWidget({ component, state, getState, connected, on
 
   if (component.component_type === 'gauge') {
     const { label, fraction, lo, hi } = resolveGauge(cfg, state);
-    const displayPct = fraction * 100;
-    const legacyArc = (cx: number, cy: number, r: number, startDeg: number, endDeg: number) => {
-      const rad = (d: number) => ((d - 90) * Math.PI) / 180;
-      const sx = cx + r * Math.cos(rad(startDeg)), sy = cy + r * Math.sin(rad(startDeg));
-      const ex = cx + r * Math.cos(rad(endDeg)), ey = cy + r * Math.sin(rad(endDeg));
-      const large = (endDeg - startDeg) > 180 ? 1 : 0;
-      return `M ${sx.toFixed(2)} ${sy.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${ex.toFixed(2)} ${ey.toFixed(2)}`;
-    };
-    const CX = 70, CY = 65, R = 50, SW = 8, START = 225, SWEEP = 270;
-    const fillEnd = displayPct > 0 ? START + SWEEP * (displayPct / 100) : START;
     return (
-      <Box h="full" px={3} pt={2} pb={2} display="flex" flexDirection="column">
-        <Text fontSize="xs" color="gray.400" fontWeight="medium" noOfLines={1} mb={0}>{component.label}</Text>
-        <Box flex={1} display="flex" flexDirection="column" alignItems="center" justifyContent="center">
-          <svg viewBox="0 0 140 115" width="100%" style={{ maxWidth: 160 }}>
-            <path d={legacyArc(CX, CY, R, START, START + SWEEP)} fill="none" stroke="#4A5568" strokeWidth={SW} strokeLinecap="round" />
-            {displayPct > 0 && <path d={legacyArc(CX, CY, R, START, fillEnd)} fill="none" stroke={color} strokeWidth={SW} strokeLinecap="round" />}
-            <text x={CX} y={CY + 7} textAnchor="middle" fill="white" fontSize="15" fontWeight="bold">{label}</text>
-          </svg>
-          <HStack justify="space-between" w="100%" maxW="160px" mt={-2} px={3}>
+      <Box h="full" px={3} pt={2} pb={2} display="flex" flexDirection="column" justifyContent="space-between">
+        <Text fontSize="xs" color="gray.400" fontWeight="medium" noOfLines={1}>{component.label}</Text>
+        <Text fontSize="2xl" fontWeight="extrabold" color="white" textAlign="right" letterSpacing="-0.02em">{label}</Text>
+        <Box>
+          <Box w="100%" h="6px" bg="#2c313c" borderRadius="full" overflow="hidden" mb={1}>
+            <Box h="100%" w={`${Math.min(100, Math.round(fraction * 100))}%`} bg={color} borderRadius="full" transition="width 0.3s ease" />
+          </Box>
+          <HStack justify="space-between">
             <Text fontSize="xs" color="gray.500">{lo}</Text>
             <Text fontSize="xs" color="gray.500">{hi}</Text>
           </HStack>
@@ -677,7 +644,7 @@ function resolveGauge(cfg: Record<string, unknown>, state: string | undefined) {
   if (preset === 'temperature') {
     const scale = (cfg.scale as string) === 'F' ? 'F' : 'C';
     const unit = scale === 'F' ? '°F' : '°C';
-    const [tlo, thi] = scale === 'F' ? [32, 212] : [-40, 100];
+    const [tlo, thi] = scale === 'F' ? [32, 212] : [0, 80];
     label = state !== undefined ? `${state}${unit}` : '—';
     fraction = isNaN(num) ? 0 : Math.min(1, Math.max(0, (num - tlo) / (thi - tlo)));
     lo = `${tlo}${unit}`; hi = `${thi}${unit}`;

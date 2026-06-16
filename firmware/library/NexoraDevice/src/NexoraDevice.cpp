@@ -14,10 +14,9 @@
 #include <DallasTemperature.h>
 #define NEXORA_HAS_DS18B20 1
 #endif
-#if __has_include(<Adafruit_SHTC3.h>)
+#ifdef NEXORA_HAS_SHTC3
 #include <Wire.h>
 #include <Adafruit_SHTC3.h>
-#define NEXORA_HAS_SHTC3 1
 #endif
 
 namespace nexora {
