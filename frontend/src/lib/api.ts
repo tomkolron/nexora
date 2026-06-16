@@ -203,15 +203,11 @@ export const deleteDevice = async (id: string) => {
 
 export type FirmwareBuild = {
   build_id: string;
-  version: string;
-  sha256: string | null;
-  size: number | null;
-  components: { type: string; key: string; pin: number }[];
+  status: string;
 };
 
-/** Generate the firmware from the device's component config and compile it.
- *  wifi_ssid/wifi_pass may be omitted when bleProv is true — the device will
- *  enter BLE provisioning mode on first boot to receive credentials wirelessly. */
+/** Kick off a firmware compile. Returns immediately with a build_id; the
+ *  backend publishes the result to home/{userId}/builds/{buildId} via MQTT. */
 export const buildFirmware = async (
   deviceId: string,
   input: { wifi_ssid?: string; wifi_pass?: string; version?: string },

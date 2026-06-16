@@ -113,101 +113,125 @@ fn build_config_json(
 
 pub async fn build_firmware_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
     body: web::Json<BuildBody>,
     path: web::Path<String>,
     req: HttpRequest,
 ) -> HttpResponse {
     let device_id = path.into_inner();
-    let conn = &mut pool.get().expect("db");
-    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
 
-    let device = match get_managed_device(conn, &device_id, &user.id) {
-        Ok(Some(d)) => d,
-        Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
-        Err(e) => { log::error!("{e}"); return HttpResponse::InternalServerError().finish(); }
+    // Gather everything from DB, then release the connection before spawning.
+    let (cfg, build_id, user_id, version) = {
+        let conn = &mut pool.get().expect("db");
+        let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+
+        let device = match get_managed_device(conn, &device_id, &user.id) {
+            Ok(Some(d)) => d,
+            Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
+            Err(e) => { log::error!("{e}"); return HttpResponse::InternalServerError().finish(); }
+        };
+        let components = list_components(conn, &device.template_id).unwrap_or_default();
+
+        let version = body.version.clone().unwrap_or_else(|| {
+            format!("0.0.{}", chrono::Utc::now().timestamp() % 100000)
+        });
+        let wifi_ssid = body.wifi_ssid.clone().unwrap_or_default();
+        let wifi_pass = body.wifi_pass.clone().unwrap_or_default();
+        if wifi_ssid.is_empty() {
+            log::info!("[ota] build device={device_id}: no WiFi — device will use BLE provisioning on first boot");
+        }
+
+        let cfg = build_config_json(&user, &device, &components, &wifi_ssid, &wifi_pass, &version);
+        let comp_count = cfg["components"].as_array().map(|a| a.len()).unwrap_or(0);
+        log::info!("[ota] build queued device={device_id} version={version} components={comp_count}");
+
+        let build = match db::create_build(conn, &user.id, &device_id, &version) {
+            Ok(b) => b,
+            Err(e) => { log::error!("[ota] db create_build: {e}"); return HttpResponse::InternalServerError().finish(); }
+        };
+
+        (cfg, build.id, user.id, version)
     };
-    let components = list_components(conn, &device.template_id).unwrap_or_default();
 
-    let version = body.version.clone().unwrap_or_else(|| {
-        format!("0.0.{}", chrono::Utc::now().timestamp() % 100000)
+    // Spawn compile in the background; publish outcome via MQTT.
+    let pool_bg  = pool.clone();
+    let mqtt_bg  = mqtt.clone();
+    let dev_id   = device_id.clone();
+    let bid      = build_id.clone();
+    let uid      = user_id.clone();
+
+    tokio::spawn(async move {
+        let topic    = format!("home/{uid}/builds/{bid}");
+        let fw_src   = firmware_src_dir();
+        let out_dir  = firmware_dir();
+        let benv     = build_env();
+        let pio      = pio_bin();
+
+        let build_result = tokio::time::timeout(
+            std::time::Duration::from_secs(300),
+            tokio::task::spawn_blocking(move || run_build(&cfg, &fw_src, &out_dir, &benv, &pio)),
+        ).await;
+
+        macro_rules! fail {
+            ($msg:expr, $log:expr) => {{
+                log::error!("[ota] build FAILED device={dev_id} build={bid}: {}", $msg);
+                if let Ok(mut c) = pool_bg.get() {
+                    db::finish_build(&mut c, &bid, "failed", None, None, None, Some($log)).ok();
+                }
+                let payload = json!({"status":"failed","error":$msg}).to_string();
+                mqtt_bg.publish(&topic, QoS::AtMostOnce, false, payload.into_bytes()).await.ok();
+                return;
+            }};
+        }
+
+        let (success, logs, bin_path) = match build_result {
+            Err(_)       => { fail!("build timed out after 300s", "timeout"); }
+            Ok(Err(e))   => { let m = format!("build task panicked: {e}"); fail!(m, "panic"); }
+            Ok(Ok(r))    => r,
+        };
+
+        if !success {
+            let tail: String = logs.lines().rev().take(40)
+                .collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+            log::error!("[ota] compile FAILED device={dev_id} build={bid}\n{tail}");
+            if let Ok(mut c) = pool_bg.get() {
+                db::finish_build(&mut c, &bid, "failed", None, None, None, Some(&logs)).ok();
+            }
+            let payload = json!({"status":"failed","error":"compile error","log":tail}).to_string();
+            mqtt_bg.publish(&topic, QoS::AtMostOnce, false, payload.into_bytes()).await.ok();
+            return;
+        }
+
+        log::info!("[ota] compile succeeded device={dev_id} build={bid}");
+
+        let data = match std::fs::read(&bin_path) {
+            Ok(d) => d,
+            Err(_) => { fail!("artifact missing", "artifact missing"); }
+        };
+        let sha  = format!("{:x}", Sha256::digest(&data));
+        let size = data.len() as i32;
+
+        let artifact = PathBuf::from(firmware_dir()).join(format!("{bid}.bin"));
+        if std::fs::rename(&bin_path, &artifact).is_err() {
+            fail!("artifact rename failed", "rename failed");
+        }
+        let artifact_str = artifact.to_string_lossy().to_string();
+
+        if let Ok(mut c) = pool_bg.get() {
+            db::finish_build(&mut c, &bid, "success", Some(&sha), Some(size), Some(&artifact_str), Some(&logs)).ok();
+        }
+
+        let payload = json!({
+            "status": "success",
+            "build_id": bid,
+            "version": version,
+            "sha256": sha,
+            "size": size,
+        }).to_string();
+        mqtt_bg.publish(&topic, QoS::AtMostOnce, false, payload.into_bytes()).await.ok();
     });
-    let wifi_ssid = body.wifi_ssid.as_deref().unwrap_or("");
-    let wifi_pass = body.wifi_pass.as_deref().unwrap_or("");
-    if wifi_ssid.is_empty() {
-        log::info!("[ota] build device={device_id}: no WiFi — device will use BLE provisioning on first boot");
-    }
 
-    let cfg = build_config_json(&user, &device, &components, wifi_ssid, wifi_pass, &version);
-    let comp_count = cfg["components"].as_array().map(|a| a.len()).unwrap_or(0);
-    let cfg_for_response = cfg.clone();
-    log::info!("[ota] build start device={device_id} version={version} components={comp_count}");
-
-    let build = match db::create_build(conn, &user.id, &device_id, &version) {
-        Ok(b) => b,
-        Err(e) => { log::error!("[ota] db create_build: {e}"); return HttpResponse::InternalServerError().finish(); }
-    };
-
-    let fw_src   = firmware_src_dir();
-    let out_dir  = firmware_dir();
-    let benv     = build_env();
-    let pio      = pio_bin();
-    let build_id = build.id.clone();
-
-    // 5-minute hard cap; PlatformIO cold-cache builds typically take 2-3 min.
-    let build_result = tokio::time::timeout(
-        std::time::Duration::from_secs(300),
-        tokio::task::spawn_blocking(move || run_build(&cfg, &fw_src, &out_dir, &benv, &pio)),
-    ).await;
-
-    let (status, logs, bin_path) = match build_result {
-        Err(_) => {
-            let msg = "build timed out after 300s";
-            log::error!("[ota] {msg} device={device_id} build={build_id}");
-            db::finish_build(conn, &build_id, "failed", None, None, None, Some(msg)).ok();
-            return HttpResponse::InternalServerError().json(json!({"error": msg}));
-        }
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => {
-            let msg = format!("build task panicked: {e}");
-            log::error!("[ota] {msg}");
-            db::finish_build(conn, &build.id, "failed", None, None, None, Some(&msg)).ok();
-            return HttpResponse::InternalServerError().json(json!({"error": msg}));
-        }
-    };
-
-    if !status {
-        let tail: String = logs.lines().rev().take(40)
-            .collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-        log::error!("[ota] build FAILED device={device_id} build={}\n--- last 40 lines ---\n{tail}\n---", build.id);
-        db::finish_build(conn, &build.id, "failed", None, None, None, Some(&logs)).ok();
-        return HttpResponse::UnprocessableEntity().json(json!({"error": "build failed", "log": logs}));
-    }
-
-    log::info!("[ota] build succeeded device={device_id} build={}", build.id);
-
-    let data = match std::fs::read(&bin_path) {
-        Ok(d) => d,
-        Err(_) => {
-            db::finish_build(conn, &build.id, "failed", None, None, None, Some("artifact missing")).ok();
-            return HttpResponse::InternalServerError().json(json!({"error": "artifact missing"}));
-        }
-    };
-    let sha = format!("{:x}", Sha256::digest(&data));
-    let size = data.len() as i32;
-
-    let artifact = PathBuf::from(firmware_dir()).join(format!("{}.bin", build.id));
-    if std::fs::rename(&bin_path, &artifact).is_err() {
-        db::finish_build(conn, &build.id, "failed", None, None, None, Some("artifact rename failed")).ok();
-        return HttpResponse::InternalServerError().json(json!({"error": "artifact missing"}));
-    }
-    let artifact_str = artifact.to_string_lossy().to_string();
-
-    db::finish_build(conn, &build.id, "success", Some(&sha), Some(size), Some(&artifact_str), Some(&logs)).ok();
-
-    HttpResponse::Ok().json(json!({
-        "build_id": build.id, "version": version, "sha256": sha, "size": size,
-        "components": cfg_for_response["components"],
-    }))
+    HttpResponse::Ok().json(json!({ "build_id": build_id, "status": "building" }))
 }
 
 // Returns (success, logs, firmware_bin_path).

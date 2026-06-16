@@ -52,11 +52,10 @@ export default function ProvisionPage() {
       if (effectiveBroker)    await s.write(BRKR_CHAR, effectiveBroker, true);
       if (effectivePort)      await s.write(MPRT_CHAR, effectivePort,   true);
       await s.write(CMIT_CHAR, '1', true);
-      // Kick off OTA build immediately — device is rebooting while this compiles.
-      // The backend auto-triggers OTA the moment the device publishes status=online.
+      // Kick off async OTA build — returns immediately; backend publishes result
+      // via MQTT and auto-triggers OTA when the device comes online.
       if (deviceId) {
-        setPhase('building');
-        await buildFirmware(deviceId, { wifi_ssid: wifiSsid, wifi_pass: wifiPass });
+        buildFirmware(deviceId, { wifi_ssid: wifiSsid, wifi_pass: wifiPass }).catch(() => {/* ignore */});
       }
       setPhase('done');
     } catch (e) {

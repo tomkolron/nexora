@@ -503,6 +503,9 @@ function RoomPageContent() {
   const [otaStatus, setOtaStatus] = useState<'' | 'building' | 'deploying' | 'done' | 'error'>('');
   const [otaError, setOtaError] = useState('');
   const [otaLog, setOtaLog] = useState('');
+  const [currentBuildId, setCurrentBuildId] = useState('');
+  // Timestamp of when OTA was triggered; used to detect device coming back online after reboot.
+  const [otaDeployedAt, setOtaDeployedAt] = useState<number | null>(null);
 
   type ProvPhase = 'idle' | 'scanning' | 'connected' | 'sending' | 'done' | 'error';
   const { isOpen: isProvOpen, onOpen: onProvOpen, onClose: onProvClose } = useDisclosure();
@@ -517,19 +520,57 @@ function RoomPageContent() {
     if (!device || otaStatus === 'building' || otaStatus === 'deploying') return;
     setOtaError(''); setOtaLog(''); setOtaStatus('building');
     try {
-      const build = await buildFirmware(device.id, {});
-      setOtaStatus('deploying');
-      await triggerOta(device.id, build.build_id);
-      setOtaStatus('done');
-      setTimeout(() => setOtaStatus(s => s === 'done' ? '' : s), 4000);
+      const { build_id } = await buildFirmware(device.id, {});
+      setCurrentBuildId(build_id);
+      // Result arrives via MQTT: home/{userId}/builds/{buildId}
     } catch (e) {
       setOtaStatus('error');
-      const err = e as { response?: { data?: { error?: string; log?: string } }; message?: string };
-      setOtaError(err.response?.data?.error || err.message || 'Build / deploy failed');
-      const rawLog = err.response?.data?.log ?? '';
-      if (rawLog) setOtaLog(rawLog.split('\n').slice(-50).join('\n'));
+      const err = e as { response?: { data?: { error?: string } }; message?: string };
+      setOtaError(err.response?.data?.error || err.message || 'Build failed');
     }
   };
+
+  // Listen for async build completion on MQTT.
+  useEffect(() => {
+    if (!currentBuildId || !user || !device) return;
+    const msg = messages[`home/${user.id}/builds/${currentBuildId}`];
+    if (!msg) return;
+    try {
+      const result = JSON.parse(msg) as { status: string; build_id?: string; error?: string; log?: string };
+      if (result.status === 'success' && result.build_id) {
+        setCurrentBuildId('');
+        setOtaStatus('deploying');
+        triggerOta(device.id, result.build_id)
+          .then(() => {
+            // Keep 'deploying' — the pong watcher below transitions to 'done' once
+            // the device reboots and comes back online with the new firmware.
+            setOtaDeployedAt(Date.now());
+          })
+          .catch(e => {
+            const err = e as { response?: { data?: { error?: string } }; message?: string };
+            setOtaStatus('error');
+            setOtaDeployedAt(null);
+            setOtaError(err.response?.data?.error || err.message || 'Deploy failed');
+          });
+      } else if (result.status === 'failed') {
+        setCurrentBuildId('');
+        setOtaStatus('error');
+        setOtaError(result.error || 'Build failed');
+        if (result.log) setOtaLog(result.log.split('\n').slice(-50).join('\n'));
+      }
+    } catch { /* ignore malformed */ }
+  }, [messages, currentBuildId, user, device]);
+
+  // Detect device coming back online after OTA reboot → mark as done.
+  const pongTs = user && device ? timestamps[`home/${user.id}/devices/${device.id}/pong`] : undefined;
+  useEffect(() => {
+    if (otaStatus !== 'deploying' || !otaDeployedAt || !pongTs) return;
+    if (pongTs > otaDeployedAt) {
+      setOtaStatus('done');
+      setOtaDeployedAt(null);
+      setTimeout(() => setOtaStatus(s => s === 'done' ? '' : s), 4000);
+    }
+  }, [pongTs, otaStatus, otaDeployedAt]);
 
   // Pre-fill WiFi when provision modal opens; reset on close.
   useEffect(() => {
@@ -891,15 +932,19 @@ function RoomPageContent() {
   }
 
   // ── Chrome pieces ─────────────────────────────────────────────────────────
+  const isUpdating = otaStatus === 'deploying';
   const onlinePill = (
     <span style={{
       display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 10px', borderRadius: 999,
       fontSize: 11, fontWeight: 800, letterSpacing: '0.06em',
-      background: deviceOnline ? 'rgba(167,139,250,0.16)' : '#1b1e26',
-      color: deviceOnline ? '#c4b5fd' : '#8a919d',
+      background: isUpdating ? 'rgba(234,179,8,0.12)' : (deviceOnline ? 'rgba(167,139,250,0.16)' : '#1b1e26'),
+      color: isUpdating ? '#fbbf24' : (deviceOnline ? '#c4b5fd' : '#8a919d'),
     }}>
-      <span style={{ width: 7, height: 7, borderRadius: '50%', background: deviceOnline ? '#a78bfa' : '#6f7787' }} />
-      {isWide ? (deviceOnline ? 'DEVICE ONLINE' : 'DEVICE OFFLINE') : (deviceOnline ? 'ONLINE' : 'OFFLINE')}
+      <span style={{ width: 7, height: 7, borderRadius: '50%', background: isUpdating ? '#fbbf24' : (deviceOnline ? '#a78bfa' : '#6f7787') }} />
+      {isWide
+        ? (isUpdating ? 'DEVICE UPDATING' : (deviceOnline ? 'DEVICE ONLINE' : 'DEVICE OFFLINE'))
+        : (isUpdating ? 'UPDATING' : (deviceOnline ? 'ONLINE' : 'OFFLINE'))
+      }
     </span>
   );
 
@@ -1198,7 +1243,7 @@ function RoomPageContent() {
         )}
         {nameBlock}
         {onlinePill}
-        {!deviceOnline && (
+        {!deviceOnline && !isUpdating && (
           <button
             onClick={onProvOpen}
             style={{
