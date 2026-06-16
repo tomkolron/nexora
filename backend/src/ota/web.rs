@@ -362,6 +362,12 @@ pub async fn trigger_ota_api(
     let (Some(sha), Some(size)) = (build.sha256.clone(), build.size) else {
         return HttpResponse::BadRequest().json(json!({"error": "build has no artifact"}));
     };
+    let artifact_on_disk = build.artifact_path.as_deref()
+        .map(|p| std::path::Path::new(p).exists())
+        .unwrap_or(false);
+    if !artifact_on_disk {
+        return HttpResponse::Gone().json(json!({"error": "build artifact no longer on disk — rebuild first"}));
+    }
 
     let url = format!("{}/firmware/{}/binary", firmware_base_url().trim_end_matches('/'), build.id);
     let expires = chrono::Utc::now().timestamp() + 3600;

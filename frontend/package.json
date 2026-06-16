@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "build:mobile": "BUILD_MODE=mobile NEXT_PUBLIC_API_URL=https://mqtt.trackbudget.app/api next build && npx cap sync",
+    "build:mobile": "BUILD_MODE=mobile NEXT_PUBLIC_API_URL=https://mqtt.trackbudget.app/api NEXT_PUBLIC_DEVICE_MQTT_BROKER=iot.trackbudget.app NEXT_PUBLIC_DEVICE_MQTT_PORT=8883 next build && npx cap sync",
     "start": "next start",
     "lint": "next lint",
     "clean": "rimraf .next node_modules"

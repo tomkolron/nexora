@@ -49,8 +49,8 @@ export default function ProvisionPage() {
       if (deviceId)           await s.write(DID_CHAR,  deviceId);
       if (effectiveMqttUser)  await s.write(MUSR_CHAR, effectiveMqttUser);
       if (effectiveMqttPass)  await s.write(MPAS_CHAR, effectiveMqttPass);
-      if (effectiveBroker)    await s.write(BRKR_CHAR, effectiveBroker);
-      if (effectivePort)      await s.write(MPRT_CHAR, effectivePort);
+      if (effectiveBroker)    await s.write(BRKR_CHAR, effectiveBroker, true);
+      if (effectivePort)      await s.write(MPRT_CHAR, effectivePort,   true);
       await s.write(CMIT_CHAR, '1', true);
       // Kick off OTA build immediately — device is rebooting while this compiles.
       // The backend auto-triggers OTA the moment the device publishes status=online.

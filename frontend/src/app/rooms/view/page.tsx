@@ -46,6 +46,13 @@ type AcProtocol   = 'ir' | 'aux_cloud';
 type TvProtocol   = 'ir' | 'lg_webos';
 type Shtc3Output  = 'temperature' | 'humidity';
 type AuxRegion    = 'usa' | 'eu';
+type EditDraftState = {
+  label: string; type: ComponentType; color: string;
+  pin: string; activeLow: boolean; sensorType: SensorKind;
+  sdaPin: string; sclPin: string; shtc3Output: Shtc3Output;
+  acProtocol: AcProtocol; auxEmail: string; auxPassword: string; auxRegion: AuxRegion;
+  tvProtocol: TvProtocol; lgTvIp: string; lgTvPort: string; lgTvMac: string; lgTvKey: string;
+};
 
 const defaultForm = {
   component_type: 'toggle' as ComponentType,
@@ -385,6 +392,50 @@ function PhoneRow({ c, color, tileOn, onGear, onRemove, onPersist }: {
   );
 }
 
+function buildComponentUpdate(draft: EditDraftState, original: TemplateComponent) {
+  let currentCfg: Record<string, unknown> = {};
+  try { currentCfg = JSON.parse(original.config) ?? {}; } catch { /* ignore */ }
+  const typeChanged = draft.type !== original.component_type;
+  const cmd_suffix = typeChanged
+    ? (draft.type === 'toggle' ? `${original.topic_suffix}_cmd` : undefined)
+    : (original.cmd_suffix ?? undefined);
+  const isShtc3    = (draft.type === 'sensor' || draft.type === 'gauge') && draft.sensorType === 'shtc3';
+  const isAuxCloud = draft.type === 'ac' && draft.acProtocol === 'aux_cloud';
+  const isLgWebos  = draft.type === 'tv' && draft.tvProtocol === 'lg_webos';
+  const cfg: Record<string, unknown> = { ...currentCfg, color: draft.color };
+  if (!isShtc3 && !isAuxCloud && !isLgWebos) {
+    if (draft.pin !== '') cfg.pin = Number(draft.pin); else delete cfg.pin;
+  } else { delete cfg.pin; }
+  if (draft.type === 'toggle') cfg.activeLow = draft.activeLow; else delete cfg.activeLow;
+  if (draft.type === 'sensor' || draft.type === 'gauge') {
+    cfg.sensorType = draft.sensorType;
+    if (isShtc3) {
+      if (draft.sdaPin !== '') cfg.sdaPin = Number(draft.sdaPin); else delete cfg.sdaPin;
+      if (draft.sclPin !== '') cfg.sclPin = Number(draft.sclPin); else delete cfg.sclPin;
+      cfg.shtc3Output = draft.shtc3Output;
+    } else { delete cfg.sdaPin; delete cfg.sclPin; delete cfg.shtc3Output; }
+  } else { delete cfg.sensorType; }
+  if (draft.type === 'ac') {
+    cfg.acProtocol = draft.acProtocol;
+    if (isAuxCloud) {
+      cfg.auxEmail = draft.auxEmail; cfg.auxPassword = draft.auxPassword; cfg.auxRegion = draft.auxRegion;
+    } else { delete cfg.auxEmail; delete cfg.auxPassword; delete cfg.auxRegion; }
+  } else { delete cfg.acProtocol; delete cfg.auxEmail; delete cfg.auxPassword; delete cfg.auxRegion; }
+  if (draft.type === 'tv') {
+    cfg.tvProtocol = draft.tvProtocol;
+    if (isLgWebos) {
+      cfg.lgTvIp = draft.lgTvIp; cfg.lgTvPort = Number(draft.lgTvPort) || 3001;
+      cfg.lgTvMac = draft.lgTvMac; cfg.lgTvKey = draft.lgTvKey;
+    } else { delete cfg.lgTvIp; delete cfg.lgTvPort; delete cfg.lgTvMac; delete cfg.lgTvKey; }
+  } else { delete cfg.tvProtocol; delete cfg.lgTvIp; delete cfg.lgTvPort; delete cfg.lgTvMac; delete cfg.lgTvKey; }
+  return {
+    component_type: draft.type, label: draft.label.trim(),
+    topic_suffix: original.topic_suffix, cmd_suffix,
+    config: JSON.stringify(cfg),
+    grid_x: original.grid_x, grid_y: original.grid_y, grid_w: original.grid_w, grid_h: original.grid_h,
+  };
+}
+
 function RoomPageContent() {
   const searchParams = useSearchParams();
   const id = searchParams.get('id') ?? '';
@@ -405,7 +456,13 @@ function RoomPageContent() {
   const [data, setData] = useState<TemplateWithComponents | null>(null);
   const [device, setDevice] = useState<ManagedDevice | null>(null);
   const [optimisticStates, setOptimisticStates] = useState<Record<string, string>>({});
-  const [colorOverrides, setColorOverrides] = useState<Record<string, string>>({});
+  const [pendingEdits, setPendingEdits] = useState<Record<string, { draft: EditDraftState; original: TemplateComponent }>>({});
+  const [pendingAdds, setPendingAdds] = useState<Array<{ tempId: string; form: typeof defaultForm }>>([]);
+  const [pendingDeletes, setPendingDeletes] = useState<string[]>([]);
+  const [isApplying, setIsApplying] = useState(false);
+  const pendingDeletesSet = new Set(pendingDeletes);
+  const hasPendingChanges = Object.keys(pendingEdits).length > 0 || pendingAdds.length > 0 || pendingDeletes.length > 0;
+  const pendingCount = Object.keys(pendingEdits).length + pendingAdds.length + pendingDeletes.length;
   const [form, setForm] = useState(defaultForm);
   const [roomName, setRoomName] = useState('');
   const [editingName, setEditingName] = useState(false);
@@ -489,8 +546,8 @@ function RoomPageContent() {
       await session.write(DID_CHAR,  device.id);
       await session.write(MUSR_CHAR, user.id);
       await session.write(MPAS_CHAR, user.mqtt_secret);
-      if (user.mqtt_broker) await session.write(BRKR_CHAR, user.mqtt_broker);
-      if (user.mqtt_port)   await session.write(MPRT_CHAR, String(user.mqtt_port));
+      if (user.mqtt_broker) await session.write(BRKR_CHAR, user.mqtt_broker, true);
+      if (user.mqtt_port)   await session.write(MPRT_CHAR, String(user.mqtt_port), true);
       await session.write(CMIT_CHAR, '1',              true);
       setProvPhase('done');
     } catch (e) {
@@ -570,6 +627,9 @@ function RoomPageContent() {
   // Prefill the edit-component draft when its modal opens.
   useEffect(() => {
     if (!editingId) return;
+    // If there's already a staged edit, restore that draft so the user sees their work.
+    const staged = pendingEdits[editingId];
+    if (staged) { setEditDraft({ ...staged.draft }); return; }
     const c = data?.components.find(x => x.id === editingId);
     if (c) {
       let cfg: Record<string, unknown> = {};
@@ -594,6 +654,15 @@ function RoomPageContent() {
       });
     }
   }, [editingId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-stage every field change as the user types — no save button needed.
+  useEffect(() => {
+    if (!editingId || !editDraft.label.trim()) return;
+    const original = pendingEdits[editingId]?.original
+      ?? data?.components.find(c => c.id === editingId);
+    if (!original) return;
+    setPendingEdits(prev => ({ ...prev, [editingId]: { draft: { ...editDraft }, original } }));
+  }, [editDraft]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const reload = () => getTemplate(id).then(setData);
 
@@ -640,95 +709,76 @@ function RoomPageContent() {
     return () => clearInterval(timer);
   }, [device?.id, user?.id, connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    const handler = (e: BeforeUnloadEvent) => {
+      if (!hasPendingChanges) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [hasPendingChanges]);
+
   const saveName = async () => { await updateTemplate(id, roomName); setEditingName(false); await reload(); };
 
-  const handleAddComponent = async () => {
-    if (!data) return;
-    const slug = slugify(form.label);
-    await createComponent(id, {
-      component_type: form.component_type,
-      label: form.label,
-      topic_suffix: slug,
-      cmd_suffix: form.component_type === 'toggle' ? `${slug}_cmd` : undefined,
-      config: buildConfig(form),
-      grid_x: 0,
-      grid_y: data.components.length, // appended at the end of the order
-      grid_w: 2, grid_h: 2,
-    });
-    await reload();
+  const handleAddComponent = () => {
+    if (!form.label.trim()) return;
+    const tempId = `pending-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    setPendingAdds(prev => [...prev, { tempId, form: { ...form } }]);
     setForm(defaultForm);
     onCompClose();
-    runOta();
   };
 
-  const handleDeleteComponent = async (cid: string) => {
+  const handleDeleteComponent = (cid: string) => {
     if (editingId === cid) setEditingId(null);
-    await deleteComponent(cid);
-    await reload();
+    // If it's a pending add, just remove it locally — no server call needed.
+    if (pendingAdds.some(pa => pa.tempId === cid)) {
+      setPendingAdds(prev => prev.filter(pa => pa.tempId !== cid));
+      return;
+    }
+    // Remove any staged edit for this component, then mark as pending delete.
+    setPendingEdits(prev => { const next = { ...prev }; delete next[cid]; return next; });
+    setPendingDeletes(prev => [...prev.filter(id => id !== cid), cid]);
   };
 
-  const colorOf = (c: TemplateComponent) => colorOverrides[c.id] ?? parseComponentColor(c.config);
+  const colorOf = (c: TemplateComponent) => {
+    const pe = pendingEdits[c.id];
+    if (pe) return pe.draft.color;
+    return parseComponentColor(c.config);
+  };
 
-  // Save name / type / accent color from the edit-component modal.
-  const saveComponentEdit = async (c: TemplateComponent) => {
-    const label = editDraft.label.trim();
-    if (!label) return;
-    let currentCfg: Record<string, unknown> = {};
-    try { currentCfg = JSON.parse(c.config) ?? {}; } catch { /* ignore */ }
-    // topic_suffix and cmd_suffix are the device contract (the firmware
-    // publishes/subscribes on these), so a rename/recolor leaves them untouched.
-    // Only an actual type change reworks cmd_suffix.
-    const typeChanged = editDraft.type !== c.component_type;
-    const cmd_suffix = typeChanged
-      ? (editDraft.type === 'toggle' ? `${c.topic_suffix}_cmd` : undefined)
-      : (c.cmd_suffix ?? undefined);
-    const isShtc3    = (editDraft.type === 'sensor' || editDraft.type === 'gauge') && editDraft.sensorType === 'shtc3';
-    const isAuxCloud = editDraft.type === 'ac' && editDraft.acProtocol === 'aux_cloud';
-    const isLgWebos  = editDraft.type === 'tv' && editDraft.tvProtocol === 'lg_webos';
 
-    const cfg: Record<string, unknown> = { ...currentCfg, color: editDraft.color };
-
-    if (!isShtc3 && !isAuxCloud && !isLgWebos) {
-      if (editDraft.pin !== '') cfg.pin = Number(editDraft.pin); else delete cfg.pin;
-    } else { delete cfg.pin; }
-
-    if (editDraft.type === 'toggle') cfg.activeLow = editDraft.activeLow; else delete cfg.activeLow;
-
-    if (editDraft.type === 'sensor' || editDraft.type === 'gauge') {
-      cfg.sensorType = editDraft.sensorType;
-      if (isShtc3) {
-        if (editDraft.sdaPin !== '') cfg.sdaPin = Number(editDraft.sdaPin); else delete cfg.sdaPin;
-        if (editDraft.sclPin !== '') cfg.sclPin = Number(editDraft.sclPin); else delete cfg.sclPin;
-        cfg.shtc3Output = editDraft.shtc3Output;
-      } else { delete cfg.sdaPin; delete cfg.sclPin; delete cfg.shtc3Output; }
-    } else { delete cfg.sensorType; }
-
-    if (editDraft.type === 'ac') {
-      cfg.acProtocol = editDraft.acProtocol;
-      if (isAuxCloud) {
-        cfg.auxEmail = editDraft.auxEmail; cfg.auxPassword = editDraft.auxPassword; cfg.auxRegion = editDraft.auxRegion;
-      } else { delete cfg.auxEmail; delete cfg.auxPassword; delete cfg.auxRegion; }
-    } else { delete cfg.acProtocol; delete cfg.auxEmail; delete cfg.auxPassword; delete cfg.auxRegion; }
-
-    if (editDraft.type === 'tv') {
-      cfg.tvProtocol = editDraft.tvProtocol;
-      if (isLgWebos) {
-        cfg.lgTvIp = editDraft.lgTvIp; cfg.lgTvPort = Number(editDraft.lgTvPort) || 3001;
-        cfg.lgTvMac = editDraft.lgTvMac; cfg.lgTvKey = editDraft.lgTvKey;
-      } else { delete cfg.lgTvIp; delete cfg.lgTvPort; delete cfg.lgTvMac; delete cfg.lgTvKey; }
-    } else { delete cfg.tvProtocol; delete cfg.lgTvIp; delete cfg.lgTvPort; delete cfg.lgTvMac; delete cfg.lgTvKey; }
-    await updateComponent(c.id, {
-      component_type: editDraft.type,
-      label,
-      topic_suffix: c.topic_suffix,
-      cmd_suffix,
-      config: JSON.stringify(cfg),
-      grid_x: c.grid_x, grid_y: c.grid_y, grid_w: c.grid_w, grid_h: c.grid_h,
-    });
-    setColorOverrides(prev => ({ ...prev, [c.id]: editDraft.color }));
-    setEditingId(null);
-    await reload();
-    runOta();
+  const applyChanges = async () => {
+    if (!data || isApplying || otaStatus === 'building' || otaStatus === 'deploying') return;
+    setIsApplying(true);
+    try {
+      for (const cid of pendingDeletes) {
+        await deleteComponent(cid);
+      }
+      for (const { form: f } of pendingAdds) {
+        const slug = slugify(f.label);
+        await createComponent(id, {
+          component_type: f.component_type,
+          label: f.label,
+          topic_suffix: slug,
+          cmd_suffix: f.component_type === 'toggle' ? `${slug}_cmd` : undefined,
+          config: buildConfig(f),
+          grid_x: 0, grid_y: 999,
+          grid_w: 2, grid_h: 2,
+        });
+      }
+      for (const [cid, { draft, original }] of Object.entries(pendingEdits)) {
+        if (pendingDeletesSet.has(cid)) continue;
+        await updateComponent(cid, buildComponentUpdate(draft, original));
+      }
+      await reload();
+      setPendingEdits({});
+      setPendingAdds([]);
+      setPendingDeletes([]);
+      runOta();
+    } finally {
+      setIsApplying(false);
+    }
   };
 
   // Persist order by writing grid_y = index (grid_x = 0); the dashboard sorts by (grid_y, grid_x).
@@ -793,7 +843,37 @@ function RoomPageContent() {
   }
 
   const byId = new Map(data.components.map(c => [c.id, c] as const));
-  const orderedComponents = order.map(cid => byId.get(cid)).filter((c): c is TemplateComponent => Boolean(c));
+
+  // Apply pending edits to server components for display (label, type, color).
+  const displayById = new Map(data.components.map(c => {
+    const pe = pendingEdits[c.id];
+    if (!pe) return [c.id, c] as const;
+    let cfg: Record<string, unknown> = {};
+    try { cfg = JSON.parse(c.config) ?? {}; } catch { /* ignore */ }
+    cfg.color = pe.draft.color;
+    return [c.id, { ...c, label: pe.draft.label, component_type: pe.draft.type, config: JSON.stringify(cfg) }] as const;
+  }));
+
+  // Ordered real components: exclude pending deletes, apply pending edit display values.
+  const orderedComponents = order
+    .filter(cid => !pendingDeletesSet.has(cid) && !pendingAdds.some(pa => pa.tempId === cid))
+    .map(cid => displayById.get(cid))
+    .filter((c): c is TemplateComponent => Boolean(c));
+
+  // Pending adds shown at the end of the list as unsaved preview cards.
+  const pendingAddComponents: TemplateComponent[] = pendingAdds.map((pa, i) => ({
+    id: pa.tempId,
+    template_id: id,
+    component_type: pa.form.component_type,
+    label: pa.form.label || 'New component',
+    topic_suffix: slugify(pa.form.label || 'component'),
+    cmd_suffix: pa.form.component_type === 'toggle' ? `${slugify(pa.form.label || 'component')}_cmd` : null,
+    config: buildConfig(pa.form),
+    grid_x: 0, grid_y: orderedComponents.length + i,
+    grid_w: 2, grid_h: 2,
+    created_at: new Date().toISOString(),
+  }));
+
   const editingComponent = editingId ? byId.get(editingId) ?? null : null;
   const generatedCode = user && device ? generateCode(user, device, orderedComponents, data.template.name) : '';
 
@@ -944,12 +1024,62 @@ function RoomPageContent() {
     );
   };
 
+  const pendingAddCard = (c: TemplateComponent) => {
+    const color = parseComponentColor(c.config);
+    return (
+      <div
+        key={c.id}
+        style={{
+          background: '#15171d', borderRadius: 14, padding: '13px 14px',
+          border: `2px dashed ${color}`, opacity: 0.85, display: 'flex', flexDirection: 'column',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+          <span style={{ flex: 1 }} />
+          <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.08em', color: '#e3b341', background: 'rgba(227,179,65,0.13)', borderRadius: 5, padding: '2px 7px' }}>PENDING</span>
+          <button onClick={() => handleDeleteComponent(c.id)} aria-label="Remove" style={{ ...smallBtnStyle(30), color: '#8a919d', fontSize: 14 }}>✕</button>
+        </div>
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: 12, marginTop: 13,
+          background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 11, padding: '12px 13px',
+        }}>
+          <IconTile type={c.component_type} on={false} color={color} size={36} />
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span style={{ fontSize: 15, fontWeight: 800, color: '#f4f5f8', lineHeight: 1.2 }}>{c.label}</span>
+            <span><TypeBadge type={c.component_type} color={color} /></span>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const pendingAddPhoneRow = (c: TemplateComponent) => {
+    const color = parseComponentColor(c.config);
+    return (
+      <div
+        key={c.id}
+        style={{
+          listStyle: 'none', display: 'flex', alignItems: 'center', gap: 10, padding: '10px 11px',
+          borderRadius: 13, background: '#15171d', border: `2px dashed ${color}`, opacity: 0.85,
+        }}
+      >
+        <IconTile type={c.component_type} on={false} color={color} size={32} />
+        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
+          <span style={{ fontSize: 14, fontWeight: 800, color: '#f4f5f8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.label}</span>
+          <span><TypeBadge type={c.component_type} color={color} /></span>
+        </div>
+        <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.08em', color: '#e3b341', background: 'rgba(227,179,65,0.13)', borderRadius: 5, padding: '2px 7px' }}>PENDING</span>
+        <button onClick={() => handleDeleteComponent(c.id)} aria-label="Remove" style={{ ...smallBtnStyle(32), color: '#8a919d', fontSize: 14 }}>✕</button>
+      </div>
+    );
+  };
+
   const layoutTab = isWide ? (
     <>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 12, marginBottom: 18 }}>
         <div>
           <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: '0.16em', color: '#7b8290', textTransform: 'uppercase', marginBottom: 6 }}>
-            COMPONENTS · {data.components.length}
+            COMPONENTS · {orderedComponents.length + pendingAddComponents.length}
           </div>
           <div style={{ fontSize: 14, color: '#8a919d' }}>Drag a card to reorder. Order flows left → right, then to the next row.</div>
         </div>
@@ -957,6 +1087,7 @@ function RoomPageContent() {
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(258px, 1fr))', gap: 12, alignItems: 'start' }}>
         {orderedComponents.map(gridCard)}
+        {pendingAddComponents.map(pendingAddCard)}
         {addTile}
       </div>
     </>
@@ -968,7 +1099,7 @@ function RoomPageContent() {
       <Reorder.Group
         axis="y"
         as="div"
-        values={order}
+        values={order.filter(cid => !pendingDeletesSet.has(cid) && !pendingAdds.some(pa => pa.tempId === cid))}
         onReorder={setOrder}
         style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 9 }}
       >
@@ -988,6 +1119,7 @@ function RoomPageContent() {
           );
         })}
       </Reorder.Group>
+      {pendingAddComponents.map(pendingAddPhoneRow)}
       <button
         onClick={onCompOpen}
         style={{
@@ -1059,7 +1191,10 @@ function RoomPageContent() {
         padding: isWide ? '15px 22px' : '13px 16px', borderBottom: '2px solid #21242c',
       }}>
         {!isWide && (
-          <button onClick={() => router.push('/rooms')} aria-label="Back to rooms" style={{ background: 'transparent', border: 'none', color: '#9aa1ad', fontSize: 18, cursor: 'pointer', padding: 0, flexShrink: 0 }}>←</button>
+          <button onClick={() => {
+            if (hasPendingChanges && !confirm('You have unsaved changes. Leave without applying?')) return;
+            router.push('/rooms');
+          }} aria-label="Back to rooms" style={{ background: 'transparent', border: 'none', color: '#9aa1ad', fontSize: 18, cursor: 'pointer', padding: 0, flexShrink: 0 }}>←</button>
         )}
         {nameBlock}
         {onlinePill}
@@ -1075,7 +1210,10 @@ function RoomPageContent() {
         )}
         <div style={{ flex: 1 }} />
         {isWide && (
-          <button onClick={() => router.push('/rooms')} style={{ background: 'transparent', border: 'none', color: '#9aa1ad', fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>← Rooms</button>
+          <button onClick={() => {
+            if (hasPendingChanges && !confirm('You have unsaved changes. Leave without applying?')) return;
+            router.push('/rooms');
+          }} style={{ background: 'transparent', border: 'none', color: '#9aa1ad', fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>← Rooms</button>
         )}
       </div>
 
@@ -1120,6 +1258,32 @@ function RoomPageContent() {
 
       {!isWide && <MobileTabBar />}
 
+      {/* Apply Changes floating bar */}
+      {hasPendingChanges && (
+        <div style={{
+          position: 'fixed', bottom: isWide ? 24 : 72, left: '50%', transform: 'translateX(-50%)',
+          zIndex: 50, display: 'flex', alignItems: 'center', gap: 14,
+          background: '#1b1e26', border: '2px solid #3a4150', borderRadius: 16,
+          padding: '13px 20px', boxShadow: '0 8px 40px rgba(0,0,0,0.55)',
+          whiteSpace: 'nowrap',
+        }}>
+          <span style={{ fontSize: 13, fontWeight: 700, color: '#c6cad4' }}>
+            {pendingCount} unsaved {pendingCount === 1 ? 'change' : 'changes'}
+          </span>
+          <button
+            onClick={applyChanges}
+            disabled={isApplying || otaStatus === 'building' || otaStatus === 'deploying'}
+            style={{
+              background: isApplying ? '#3a4150' : '#a78bfa',
+              color: isApplying ? '#8a919d' : '#16181f',
+              border: 'none', borderRadius: 11,
+              padding: '10px 18px', fontSize: 14, fontWeight: 800,
+              cursor: isApplying ? 'not-allowed' : 'pointer', fontFamily: 'inherit',
+            }}
+          >{isApplying ? 'Applying…' : 'Apply & Build Firmware'}</button>
+        </div>
+      )}
+
       {/* Edit component modal — name, type, accent color */}
       {editingComponent && (() => {
         const labelStyle: React.CSSProperties = { fontSize: 12, fontWeight: 700, letterSpacing: '0.04em', color: '#9aa1ad', margin: '0 0 9px', display: 'block' };
@@ -1128,7 +1292,6 @@ function RoomPageContent() {
           borderRadius: 11, padding: '11px 13px', color: '#f4f5f8', fontSize: 14, fontWeight: 600,
           fontFamily: 'inherit', outline: 'none',
         };
-        const canSave = editDraft.label.trim().length > 0;
         return (
           <>
             <div onClick={() => setEditingId(null)} style={{ position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(8,9,12,0.64)' }} />
@@ -1155,7 +1318,7 @@ function RoomPageContent() {
                 onChange={e => setEditDraft(d => ({ ...d, label: e.target.value }))}
                 placeholder="e.g. Main Light"
                 spellCheck={false}
-                onKeyDown={e => { if (e.key === 'Enter' && canSave) saveComponentEdit(editingComponent); }}
+                onKeyDown={e => { if (e.key === 'Enter') setEditingId(null); }}
                 style={{ ...fieldStyle, marginBottom: 16 }}
               />
 
@@ -1338,18 +1501,6 @@ function RoomPageContent() {
                 })}
               </div>
 
-              <div style={{ display: 'flex', gap: 10, marginTop: 22 }}>
-                <button onClick={() => setEditingId(null)} style={{ padding: '13px 18px', borderRadius: 13, border: '2px solid #2c313c', background: '#1b1e26', color: '#c6cad4', fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>Cancel</button>
-                <button
-                  onClick={() => saveComponentEdit(editingComponent)}
-                  disabled={!canSave}
-                  style={{
-                    flex: 1, padding: '13px 0', borderRadius: 13, border: 'none', fontSize: 15, fontWeight: 800, fontFamily: 'inherit',
-                    background: canSave ? editDraft.color : '#2c313c', color: canSave ? '#16181f' : '#6f7787',
-                    cursor: canSave ? 'pointer' : 'not-allowed',
-                  }}
-                >Save changes</button>
-              </div>
             </div>
           </>
         );

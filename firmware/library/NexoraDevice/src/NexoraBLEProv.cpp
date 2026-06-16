@@ -36,7 +36,8 @@ static void startBle(const String& name) {
     s_state->cmit.value = "";
 
     BLEServer*  server = BLEDevice::createServer();
-    BLEService* svc    = server->createService(NEXORA_PROV_SVC_UUID);
+    // 8 characteristics × 2 handles each + 1 service = 17 minimum; 20 gives headroom.
+    BLEService* svc    = server->createService(BLEUUID(NEXORA_PROV_SVC_UUID), 20);
 
     uint32_t props = BLECharacteristic::PROPERTY_WRITE
                    | BLECharacteristic::PROPERTY_WRITE_NR;
@@ -86,9 +87,9 @@ static bool commitAndSave() {
     if (s_state->brkr.value.length() > 0) prefs.putString(NVS_BROKER,    s_state->brkr.value);
     if (s_state->mprt.value.length() > 0) prefs.putString(NVS_MPORT,     s_state->mprt.value);
     prefs.end();
-    Serial.printf("[prov] saved SSID='%s' broker='%s' device='%s' — restarting\n",
+    Serial.printf("[prov] saved SSID='%s' broker='%s:%s' device='%s' — restarting\n",
                   s_state->ssid.value.c_str(), s_state->brkr.value.c_str(),
-                  s_state->did.value.c_str());
+                  s_state->mprt.value.c_str(), s_state->did.value.c_str());
     return true;
 }
 
