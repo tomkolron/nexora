@@ -103,7 +103,10 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     log::info!("Starting Nexora API at http://{}:{}", host, port);
 
     HttpServer::new(move || {
-        let frontend_url = std::env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".to_string());
+        let frontend_url = std::env::var("FRONTEND_URL")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "http://localhost:3000".to_string());
 
         let cors = Cors::default()
             .allowed_origin(&frontend_url)
