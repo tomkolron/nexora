@@ -8,20 +8,20 @@ import {
 import { useRouter } from 'next/navigation';
 import NextLink from 'next/link';
 import NavBar from '@/components/NavBar';
-import NexoraLogo from '@/components/NexoraLogo';
-import LogoutButton from '@/components/LogoutButton';
+import MobileHeader from '@/components/MobileHeader';
 import MobileTabBar from '@/components/MobileTabBar';
 import {
-  createTemplate, deleteDevice, deleteTemplate,
-  listDevices, listTemplates, Template,
+  createTemplate, deleteTemplate, listDevices, listTemplates, Template, updateDevice,
 } from '@/lib/api';
 
 export default function RoomsPage() {
   const [rooms, setRooms] = useState<Template[]>([]);
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState('');
+  const [deletingRoom, setDeletingRoom] = useState<Template | null>(null);
   const router = useRouter();
   const { isOpen, onOpen, onClose } = useDisclosure();
+  const { isOpen: isDeleteOpen, onOpen: onDeleteOpen, onClose: onDeleteClose } = useDisclosure();
 
   const containerRef = useRef<HTMLDivElement>(null);
   const [isWide, setIsWide] = useState(() =>
@@ -49,12 +49,19 @@ export default function RoomsPage() {
   };
 
   const handleDelete = async (id: string) => {
-    // Delete all devices attached to this room before deleting the room.
+    // Unassign (not delete) ESP32 devices from this room before deleting it.
     const allDevices = await listDevices();
     const attached = allDevices.filter(d => d.template_id === id);
-    await Promise.all(attached.map(d => deleteDevice(d.id)));
+    await Promise.all(attached.map(d => updateDevice(d.id, d.name, null)));
     await deleteTemplate(id);
     setRooms(prev => prev.filter(r => r.id !== id));
+  };
+
+  const confirmDelete = async () => {
+    if (!deletingRoom) return;
+    await handleDelete(deletingRoom.id);
+    onDeleteClose();
+    setDeletingRoom(null);
   };
 
   const content = loading ? (
@@ -99,7 +106,7 @@ export default function RoomsPage() {
             }}>
               Open
             </NextLink>
-            <button onClick={() => handleDelete(r.id)} style={{
+            <button onClick={() => { setDeletingRoom(r); onDeleteOpen(); }} style={{
               padding: '8px 12px', borderRadius: 8, background: 'transparent',
               border: '2px solid #2c313c', color: '#9aa1ad', fontSize: 13,
               fontWeight: 700, cursor: 'pointer',
@@ -133,13 +140,7 @@ export default function RoomsPage() {
       ) : (
         <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           {/* Brand row */}
-          <div style={{
-            padding: '16px 18px 12px', display: 'flex', justifyContent: 'space-between',
-            alignItems: 'center', flexShrink: 0, borderBottom: '2px solid #21242c',
-          }}>
-            <NexoraLogo />
-            <LogoutButton />
-          </div>
+          <MobileHeader />
 
           {/* Scrollable content */}
           <div style={{ flex: 1, overflowY: 'auto', padding: '16px' }}>
@@ -179,6 +180,26 @@ export default function RoomsPage() {
           <ModalFooter>
             <Button colorScheme="blue" mr={3} onClick={handleCreate} isDisabled={!name.trim()}>Create</Button>
             <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+
+      <Modal isOpen={isDeleteOpen} onClose={onDeleteClose}>
+        <ModalOverlay />
+        <ModalContent>
+          <ModalHeader>Delete room</ModalHeader>
+          <ModalCloseButton />
+          <ModalBody>
+            <p style={{ margin: 0, color: '#c6cad4', fontSize: 14 }}>
+              Delete <strong style={{ color: '#fff' }}>{deletingRoom?.name}</strong>?
+            </p>
+            <p style={{ margin: '10px 0 0', color: '#8a919d', fontSize: 13 }}>
+              ESP32 devices will be unassigned and remain in your device list. Integration devices will be unassigned and remain available.
+            </p>
+          </ModalBody>
+          <ModalFooter>
+            <Button colorScheme="red" mr={3} onClick={confirmDelete}>Delete</Button>
+            <Button variant="ghost" onClick={onDeleteClose}>Cancel</Button>
           </ModalFooter>
         </ModalContent>
       </Modal>

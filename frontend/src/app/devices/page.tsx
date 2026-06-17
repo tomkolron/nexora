@@ -6,13 +6,16 @@ import {
   ModalOverlay, Select, useDisclosure,
 } from '@chakra-ui/react';
 import NavBar from '@/components/NavBar';
+import MobileHeader from '@/components/MobileHeader';
 import MobileTabBar from '@/components/MobileTabBar';
 import {
-  ManagedDevice, Template,
+  ManagedDevice, Template, IntegrationDevice,
   buildFirmware, createDevice, decommissionDevice, deleteDevice, listDevices, listTemplates,
-  triggerOta, updateDevice,
+  triggerOta, updateDevice, listAllIntegrationDevices, assignIntegrationDeviceRoom,
+  sendIntegrationDeviceCommand,
   useGetUser,
 } from '@/lib/api';
+import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
 import { useMqtt } from '@/hooks/useMqtt';
 import { PONG_TIMEOUT_MS, PING_INTERVAL_MS, FORCE_CONNECTED } from '@/lib/deviceConstants';
 import {
@@ -29,6 +32,8 @@ export default function DevicesPage() {
 
   const [devices, setDevices] = useState<ManagedDevice[]>([]);
   const [rooms, setRooms] = useState<Template[]>([]);
+  const [intDevices, setIntDevices] = useState<IntegrationDevice[]>([]);
+  const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
   const [loading, setLoading] = useState(true);
 
   // Create modal
@@ -75,9 +80,12 @@ export default function DevicesPage() {
   }, []);
 
   const load = async () => {
-    const [devs, tmpl] = await Promise.all([listDevices(), listTemplates()]);
+    const [devs, tmpl, intDevs] = await Promise.all([
+      listDevices(), listTemplates(), listAllIntegrationDevices().catch(() => [] as IntegrationDevice[]),
+    ]);
     setDevices(devs);
     setRooms(tmpl);
+    setIntDevices(intDevs);
   };
 
   useEffect(() => { load().finally(() => setLoading(false)); }, []);
@@ -267,7 +275,7 @@ export default function DevicesPage() {
       background: '#0e0f13',
       ...(isWide ? { minHeight: '100dvh' } : { height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }),
     }}>
-      {isWide && <NavBar />}
+      {isWide ? <NavBar /> : <MobileHeader />}
 
       <div style={{ flex: 1, overflowY: isWide ? undefined : 'auto' }}>
         <div style={{ padding: isWide ? '28px 28px' : '20px 16px' }}>
@@ -334,6 +342,67 @@ export default function DevicesPage() {
                   </div>
                 );
               })}
+            </div>
+          )}
+          {/* Integration devices section */}
+          {intDevices.length > 0 && (
+            <div style={{ marginTop: 36 }}>
+              <div style={{ marginBottom: 14 }}>
+                <div style={{ fontSize: isWide ? 18 : 16, fontWeight: 800, color: '#fff' }}>Connected via Integrations</div>
+                <div style={{ fontSize: 13, color: '#6f7787', marginTop: 3 }}>
+                  Devices discovered through cloud integrations. Assign them to rooms to control from the room view.
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: isWide ? 'repeat(auto-fill, minmax(300px, 1fr))' : '1fr', gap: 12 }}>
+                {intDevices.map(dev => {
+                  const stateKey = `${dev.integration_id}:${dev.external_id}`;
+                  const effectiveState = stateKey in intOptimistic ? intOptimistic[stateKey] : dev.state;
+
+                  const handleCommand = async (command: string, params?: Record<string, unknown>) => {
+                    const next = applyIntegrationCommand(effectiveState, command, params);
+                    setIntOptimistic(p => ({ ...p, [stateKey]: next }));
+                    try {
+                      await sendIntegrationDeviceCommand(dev.integration_id, dev.external_id, command, params);
+                    } catch {
+                      setIntOptimistic(p => ({ ...p, [stateKey]: effectiveState }));
+                    }
+                  };
+
+                  const roomSelector = (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 12, color: '#6f7787', flexShrink: 0 }}>Room:</span>
+                      <select
+                        value={dev.room_id ?? ''}
+                        onChange={async e => {
+                          const roomId = e.target.value || null;
+                          await assignIntegrationDeviceRoom(dev.integration_id, dev.external_id, roomId);
+                          setIntDevices(prev => prev.map(d =>
+                            d.id === dev.id ? { ...d, room_id: roomId } : d
+                          ));
+                        }}
+                        style={{
+                          flex: 1, background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 8,
+                          color: dev.room_id ? '#9aa1ad' : '#e3b341', fontSize: 12, fontWeight: 700,
+                          padding: '4px 8px', fontFamily: 'inherit', cursor: 'pointer',
+                        }}
+                      >
+                        <option value="">Unassigned</option>
+                        {rooms.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+                      </select>
+                    </div>
+                  );
+
+                  return (
+                    <IntegrationDeviceTile
+                      key={stateKey}
+                      dev={dev}
+                      effectiveState={effectiveState}
+                      onCommand={handleCommand}
+                      footer={roomSelector}
+                    />
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>

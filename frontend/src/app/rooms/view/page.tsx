@@ -12,11 +12,14 @@ import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
 import { parseComponentColor } from '@/components/DeviceWidget';
 import {
-  ComponentType, ManagedDevice, TemplateComponent, TemplateWithComponents,
-  User, buildFirmware, createComponent, createDevice, deleteComponent,
-  getDeviceDashboard, getTemplate, listDevices, triggerOta, updateComponent, updateTemplate,
+  ComponentType, IntegrationDevice, ManagedDevice, TemplateComponent, TemplateWithComponents,
+  User, assignIntegrationDeviceRoom, buildFirmware, createComponent, createDevice, deleteComponent,
+  getDeviceDashboard, getTemplate, listDevices, listRoomIntegrationDevices, reorderIntegrationDevices,
+  sendIntegrationDeviceCommand, triggerOta, updateComponent, updateTemplate,
   useGetUser,
 } from '@/lib/api';
+import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
+import SideDrawer, { HamburgerIcon } from '@/components/SideDrawer';
 import { useMqtt } from '@/hooks/useMqtt';
 import { AC_CMD_SUFFIX, acCommandPayload, acStateEntries, readAcState } from '@/lib/ac';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
@@ -457,6 +460,15 @@ function RoomPageContent() {
 
   const [data, setData] = useState<TemplateWithComponents | null>(null);
   const [device, setDevice] = useState<ManagedDevice | null>(null);
+  const [intDevices, setIntDevices] = useState<IntegrationDevice[]>([]);
+  const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
+  const [intOrder, setIntOrder] = useState<string[]>([]);
+  const [intDragId, setIntDragId] = useState<string | null>(null);
+  const [navDrawerOpen, setNavDrawerOpen] = useState(false);
+  const intDragRef = useRef<string | null>(null);
+  const intOrderRef = useRef<string[]>([]);
+  const intDragChanged = useRef(false);
+  useEffect(() => { intOrderRef.current = intOrder; }, [intOrder]);
   const [optimisticStates, setOptimisticStates] = useState<Record<string, string>>({});
   const [pendingEdits, setPendingEdits] = useState<Record<string, { draft: EditDraftState; original: TemplateComponent }>>({});
   const [pendingAdds, setPendingAdds] = useState<Array<{ tempId: string; form: typeof defaultForm }>>([]);
@@ -578,7 +590,27 @@ function RoomPageContent() {
       }
       setOptimisticStates(seeded);
     });
+    listRoomIntegrationDevices(id).then(devs => {
+      setIntDevices(devs);
+      setIntOrder(devs.map(d => `${d.integration_id}:${d.external_id}`));
+    }).catch(() => {});
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleDetach = async (dev: IntegrationDevice) => {
+    const key = `${dev.integration_id}:${dev.external_id}`;
+    await assignIntegrationDeviceRoom(dev.integration_id, dev.external_id, null);
+    setIntDevices(prev => prev.filter(d => d.id !== dev.id));
+    setIntOrder(prev => prev.filter(k => k !== key));
+  };
+
+  const persistIntOrder = (newOrder: string[]) => {
+    const ids = newOrder
+      .map(key => intDevices.find(d => `${d.integration_id}:${d.external_id}` === key)?.id)
+      .filter((did): did is string => Boolean(did));
+    if (ids.length > 0) {
+      reorderIntegrationDevices(id, ids).catch(e => console.error('[int-order]', e));
+    }
+  };
 
   // Reconcile order whenever the component set changes (keeps local order, appends new, drops removed).
   useEffect(() => {
@@ -1074,12 +1106,106 @@ function RoomPageContent() {
     );
   };
 
+  // Integration device command handler (shared by grid card and phone row)
+  const intCmd = (dev: IntegrationDevice) => async (command: string, params?: Record<string, unknown>) => {
+    const key = `${dev.integration_id}:${dev.external_id}`;
+    const cur = key in intOptimistic ? intOptimistic[key] : dev.state;
+    const next = applyIntegrationCommand(cur, command, params);
+    setIntOptimistic(p => ({ ...p, [key]: next }));
+    try {
+      await sendIntegrationDeviceCommand(dev.integration_id, dev.external_id, command, params);
+    } catch {
+      setIntOptimistic(p => ({ ...p, [key]: cur }));
+    }
+  };
+
+  // Wide layout: draggable grid card for an integration device
+  const intGridCard = (key: string) => {
+    const dev = intDevices.find(d => `${d.integration_id}:${d.external_id}` === key);
+    if (!dev) return null;
+    const effectiveState = key in intOptimistic ? intOptimistic[key] : dev.state;
+    const isDragging = intDragId === key;
+    return (
+      <div
+        key={key}
+        draggable
+        onDragStart={() => { intDragRef.current = key; setIntDragId(key); intDragChanged.current = false; }}
+        onDragEnd={() => {
+          intDragRef.current = null;
+          setIntDragId(null);
+          if (intDragChanged.current) { intDragChanged.current = false; persistIntOrder(intOrderRef.current); }
+        }}
+        onDragEnter={() => {
+          const cur = intDragRef.current;
+          if (!cur || cur === key) return;
+          intDragChanged.current = true;
+          setIntOrder(prev => {
+            const from = prev.indexOf(cur), to = prev.indexOf(key);
+            if (from < 0 || to < 0) return prev;
+            const next = [...prev];
+            next.splice(from, 1);
+            next.splice(to, 0, cur);
+            return next;
+          });
+        }}
+        onDragOver={e => e.preventDefault()}
+        style={{
+          background: '#15171d', borderRadius: 14, padding: '13px 14px', cursor: 'grab',
+          border: isDragging ? '2px dashed #7aa2f7' : '2px solid #2c313c',
+          opacity: isDragging ? 0.5 : 1, display: 'flex', flexDirection: 'column',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 10 }}>
+          <span style={{ display: 'flex', flexShrink: 0 }} aria-hidden><GripIcon /></span>
+          <span style={{ flex: 1, fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', color: '#565e6c' }}>INTEGRATION</span>
+          <button
+            onClick={() => handleDetach(dev)}
+            onMouseDown={e => e.stopPropagation()}
+            aria-label="Detach from room"
+            style={{ ...smallBtnStyle(30), color: '#8a919d', fontSize: 12, fontWeight: 700, padding: '0 10px', width: 'auto' }}
+          >Detach</button>
+        </div>
+        <IntegrationDeviceTile dev={dev} effectiveState={effectiveState} onCommand={intCmd(dev)} />
+      </div>
+    );
+  };
+
+  // Narrow layout: Reorder.Item row for an integration device
+  const intPhoneRow = (key: string) => {
+    const dev = intDevices.find(d => `${d.integration_id}:${d.external_id}` === key);
+    if (!dev) return null;
+    const effectiveState = key in intOptimistic ? intOptimistic[key] : dev.state;
+    const stop = (e: React.PointerEvent) => e.stopPropagation();
+    return (
+      <Reorder.Item
+        value={key}
+        key={key}
+        as="div"
+        onDragEnd={() => persistIntOrder(intOrderRef.current)}
+        style={{ listStyle: 'none', borderRadius: 13, background: '#15171d', border: '2px solid #2c313c', overflow: 'hidden' }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 11px', cursor: 'grab' }}>
+          <span style={{ flexShrink: 0, display: 'flex' }} aria-hidden><GripIcon /></span>
+          <span style={{ flex: 1, fontSize: 14, fontWeight: 800, color: '#f4f5f8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{dev.name}</span>
+          <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.06em', color: '#565e6c', flexShrink: 0 }}>{dev.device_type.toUpperCase()}</span>
+          <button onClick={() => handleDetach(dev)} onPointerDown={stop} style={{ ...smallBtnStyle(32), color: '#8a919d', fontSize: 11, fontWeight: 700, padding: '0 8px', width: 'auto' }}>Detach</button>
+        </div>
+        {/* Stop pointer events on controls so slider drags don't trigger row reorder */}
+        <div onPointerDown={stop} style={{ padding: '0 11px 11px' }}>
+          <IntegrationDeviceTile dev={dev} effectiveState={effectiveState} onCommand={intCmd(dev)} />
+        </div>
+      </Reorder.Item>
+    );
+  };
+
+  const totalCount = orderedComponents.length + pendingAddComponents.length + intDevices.length;
+
   const layoutTab = isWide ? (
     <>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 12, marginBottom: 18 }}>
         <div>
           <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: '0.16em', color: '#7b8290', textTransform: 'uppercase', marginBottom: 6 }}>
-            COMPONENTS · {orderedComponents.length + pendingAddComponents.length}
+            COMPONENTS · {totalCount}
           </div>
           <div style={{ fontSize: 14, color: '#8a919d' }}>Drag a card to reorder. Order flows left → right, then to the next row.</div>
         </div>
@@ -1088,6 +1214,7 @@ function RoomPageContent() {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(258px, 1fr))', gap: 12, alignItems: 'start' }}>
         {orderedComponents.map(gridCard)}
         {pendingAddComponents.map(pendingAddCard)}
+        {intOrder.map(intGridCard)}
         {addTile}
       </div>
     </>
@@ -1120,6 +1247,22 @@ function RoomPageContent() {
         })}
       </Reorder.Group>
       {pendingAddComponents.map(pendingAddPhoneRow)}
+      {intOrder.length > 0 && (
+        <>
+          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.12em', color: '#565e6c', textTransform: 'uppercase', margin: '14px 0 8px' }}>
+            Integrations
+          </div>
+          <Reorder.Group
+            axis="y"
+            as="div"
+            values={intOrder}
+            onReorder={setIntOrder}
+            style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 9 }}
+          >
+            {intOrder.map(intPhoneRow)}
+          </Reorder.Group>
+        </>
+      )}
       <button
         onClick={onCompOpen}
         style={{
@@ -1236,6 +1379,15 @@ function RoomPageContent() {
         {nameBlock}
         {onlinePill}
         <div style={{ flex: 1 }} />
+        {!isWide && (
+          <button
+            onClick={() => setNavDrawerOpen(true)}
+            aria-label="More pages"
+            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px 6px', color: '#9aa1ad', display: 'flex', alignItems: 'center', flexShrink: 0 }}
+          >
+            <HamburgerIcon />
+          </button>
+        )}
         {isWide && (
           <button onClick={() => {
             if (hasPendingChanges && !confirm('You have unsaved changes. Leave without applying?')) return;
@@ -1284,6 +1436,8 @@ function RoomPageContent() {
       )}
 
       {!isWide && <MobileTabBar />}
+
+      <SideDrawer open={navDrawerOpen} onClose={() => setNavDrawerOpen(false)} />
 
       {/* Apply Changes floating bar */}
       {hasPendingChanges && (

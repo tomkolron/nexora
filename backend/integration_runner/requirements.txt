@@ -1,0 +1,30 @@
+# Core sidecar runtime
+fastapi==0.111.0
+uvicorn[standard]==0.30.1
+httpx==0.27.0
+pydantic==2.7.4
+
+# Integration-specific libraries (install only what you need)
+# Each plugin gracefully raises ValueError if its library is missing.
+
+# SwitchBot — no extra library needed (uses httpx directly)
+
+# Tuya / SmartLife / 400+ brands
+# tuya-iot-python-sdk==0.6.6
+
+# LIFX — no extra library needed (uses httpx directly)
+
+# Govee — no extra library needed (uses httpx directly)
+
+# Philips Hue — no extra library needed (uses httpx directly)
+
+# Shelly — no extra library needed (uses httpx directly)
+
+# TP-Link Kasa (local LAN)
+# python-kasa==0.7.2
+
+# Meross (cloud)
+# meross_iot==0.4.7.8
+
+# Yeelight (local LAN)
+# yeelight==0.7.12

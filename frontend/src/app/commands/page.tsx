@@ -1,8 +1,7 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import NavBar from '@/components/NavBar';
-import NexoraLogo from '@/components/NexoraLogo';
-import LogoutButton from '@/components/LogoutButton';
+import MobileHeader from '@/components/MobileHeader';
 import MobileTabBar from '@/components/MobileTabBar';
 import CommandModal from '@/components/CommandModal';
 import { CommandGlyph } from '@/components/CommandIcons';
@@ -227,10 +226,7 @@ export default function CommandsPage() {
       ) : (
         // ── Narrow layout ─────────────────────────────────────────────────────
         <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <div style={{ padding: '16px 18px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0, borderBottom: '2px solid #21242c' }}>
-            <NexoraLogo />
-            <LogoutButton />
-          </div>
+          <MobileHeader />
           <div style={{ flex: 1, overflowY: 'auto', padding: '16px 14px 18px' }}>
             <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: '0.16em', color: '#7b8290', marginBottom: 5 }}>CROSS-ROOM</div>
             <h2 style={{ fontSize: 21, fontWeight: 800, letterSpacing: '-0.01em', color: '#fff', margin: '0 0 16px' }}>Custom commands</h2>

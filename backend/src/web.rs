@@ -3,6 +3,12 @@ use actix_web::{http, web, App, HttpResponse, HttpServer};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, TlsConfiguration, Transport};
 
 use crate::commands::{create_command_api, delete_command_api, list_commands_api, update_command_api};
+use crate::integrations::{
+    assign_device_room_api, create_integration_api, delete_integration_api,
+    list_all_integration_devices_api, list_integration_devices_api,
+    list_integrations_api, list_plugins_api, list_room_integration_devices_api,
+    reorder_room_integration_devices_api, send_device_command_api, sync_integration_api,
+};
 use crate::db::{build_pool, run_migrations};
 use crate::devices::{control_led_api, get_readings_api, insert_sensor_reading, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api, upsert_device_state};
 use crate::ota::{build_firmware_api, download_firmware_api, ota_status_api, trigger_ota_api, upload_firmware_api};
@@ -110,6 +116,9 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
         }
     });
 
+    // Start background integration polling (every 30 s)
+    crate::integrations::start_polling(pool.clone());
+
     let mqtt_data = web::Data::new(mqtt_client);
 
     log::info!("Starting Nexora API at http://{}:{}", host, port);
@@ -176,6 +185,18 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .route("/commands", web::post().to(create_command_api))
             .route("/commands/{id}", web::put().to(update_command_api))
             .route("/commands/{id}", web::delete().to(delete_command_api))
+            // Integrations
+            .route("/integrations/plugins", web::get().to(list_plugins_api))
+            .route("/integrations/all-devices", web::get().to(list_all_integration_devices_api))
+            .route("/integrations", web::get().to(list_integrations_api))
+            .route("/integrations", web::post().to(create_integration_api))
+            .route("/integrations/{id}", web::delete().to(delete_integration_api))
+            .route("/integrations/{id}/devices", web::get().to(list_integration_devices_api))
+            .route("/integrations/{id}/sync", web::post().to(sync_integration_api))
+            .route("/integrations/{id}/devices/{device_id}/room", web::put().to(assign_device_room_api))
+            .route("/integrations/{id}/devices/{device_id}/command", web::post().to(send_device_command_api))
+            .route("/rooms/{room_id}/integration-devices", web::get().to(list_room_integration_devices_api))
+            .route("/rooms/{room_id}/integration-devices/order", web::put().to(reorder_room_integration_devices_api))
             // MQTT auth (internal — called by mosquitto-go-auth)
             .route("/mqtt/auth", web::post().to(mqtt_auth_api))
             .route("/mqtt/superuser", web::post().to(mqtt_superuser_api))

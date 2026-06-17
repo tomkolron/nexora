@@ -133,11 +133,44 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    integrations (id) {
+        id -> Text,
+        user_id -> Text,
+        kind -> Text,
+        name -> Text,
+        config -> Text,
+        status -> Text,
+        error -> Nullable<Text>,
+        created_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    integration_devices (id) {
+        id -> Text,
+        integration_id -> Text,
+        external_id -> Text,
+        name -> Text,
+        device_type -> Text,
+        state -> Nullable<Text>,
+        updated_at -> Nullable<Timestamp>,
+        room_id -> Nullable<Text>,
+        position -> Integer,
+    }
+}
+
+diesel::joinable!(integrations -> users (user_id));
+diesel::joinable!(integration_devices -> integrations (integration_id));
+diesel::joinable!(integration_devices -> templates (room_id));
+
 diesel::allow_tables_to_appear_in_same_query!(
     commands,
     device_firmware,
     device_states,
     firmware_builds,
+    integration_devices,
+    integrations,
     managed_devices,
     ota_events,
     sensor_readings,

@@ -2,7 +2,8 @@
 import { useState } from 'react';
 import { Reorder, useDragControls } from 'framer-motion';
 import DeviceWidget from '@/components/DeviceWidget';
-import { DeviceDashboard, Template, TemplateComponent } from '@/lib/api';
+import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
+import { DeviceDashboard, IntegrationDevice, Template, TemplateComponent, sendIntegrationDeviceCommand } from '@/lib/api';
 import { ActionState } from '@/lib/commands';
 
 const CONTROLLABLE = ['toggle', 'ac', 'tv'];
@@ -12,6 +13,8 @@ type Props = {
   board: DeviceDashboard | null;
   /** Components to show grayed out when no device is attached. */
   fallbackComponents?: TemplateComponent[];
+  /** Integration devices assigned to this room. */
+  intDevices?: IntegrationDevice[];
   layout: 'wide' | 'narrow';
   online: boolean;
   connected: boolean;
@@ -47,9 +50,10 @@ function DotsIcon() {
   );
 }
 
-export default function DraggableRoom({ room, board, fallbackComponents, layout, online, connected, getState, onCommand, onRoomAction }: Props) {
+export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], layout, online, connected, getState, onCommand, onRoomAction }: Props) {
   const controls = useDragControls();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
   const isWide = layout === 'wide';
 
   const sortedComponents = board ? [...board.components].sort((a, b) =>
@@ -60,6 +64,18 @@ export default function DraggableRoom({ room, board, fallbackComponents, layout,
   const runRoom = (target: ActionState) => {
     setMenuOpen(false);
     onRoomAction(room.id, target);
+  };
+
+  const handleIntCommand = (dev: IntegrationDevice) => async (command: string, params?: Record<string, unknown>) => {
+    const stateKey = `${dev.integration_id}:${dev.external_id}`;
+    const current = stateKey in intOptimistic ? intOptimistic[stateKey] : dev.state;
+    const next = applyIntegrationCommand(current, command, params);
+    setIntOptimistic(p => ({ ...p, [stateKey]: next }));
+    try {
+      await sendIntegrationDeviceCommand(dev.integration_id, dev.external_id, command, params);
+    } catch {
+      setIntOptimistic(p => ({ ...p, [stateKey]: current }));
+    }
   };
 
   const menuItem = (label: string, dotColor: string, onClick: () => void) => (
@@ -171,6 +187,34 @@ export default function DraggableRoom({ room, board, fallbackComponents, layout,
               deviceId={board.device.id}
             />
           ))}
+        </div>
+      )}
+
+      {/* Integration devices assigned to this room */}
+      {intDevices.length > 0 && (
+        <div style={{ marginTop: board && board.components.length > 0 ? 10 : 0 }}>
+          {(board && board.components.length > 0) && (
+            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.12em', color: '#565e6c', textTransform: 'uppercase', marginBottom: 8 }}>
+              Integrations
+            </div>
+          )}
+          <div style={{
+            display: 'grid', gap: isWide ? 12 : 10,
+            gridTemplateColumns: isWide ? 'repeat(auto-fit, minmax(220px, 1fr))' : 'repeat(2, 1fr)',
+          }}>
+            {intDevices.map(dev => {
+              const stateKey = `${dev.integration_id}:${dev.external_id}`;
+              const effectiveState = stateKey in intOptimistic ? intOptimistic[stateKey] : dev.state;
+              return (
+                <IntegrationDeviceTile
+                  key={stateKey}
+                  dev={dev}
+                  effectiveState={effectiveState}
+                  onCommand={handleIntCommand(dev)}
+                />
+              );
+            })}
+          </div>
         </div>
       )}
     </Reorder.Item>

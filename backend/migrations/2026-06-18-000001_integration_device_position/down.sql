@@ -1,0 +1,1 @@
+-- SQLite does not support dropping columns; this migration is not reversible
