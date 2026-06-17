@@ -12,7 +12,7 @@ import NexoraLogo from '@/components/NexoraLogo';
 import LogoutButton from '@/components/LogoutButton';
 import MobileTabBar from '@/components/MobileTabBar';
 import {
-  createDevice, createTemplate, deleteDevice, deleteTemplate,
+  createTemplate, deleteDevice, deleteTemplate,
   listDevices, listTemplates, Template,
 } from '@/lib/api';
 
@@ -43,16 +43,16 @@ export default function RoomsPage() {
   const handleCreate = async () => {
     if (!name.trim()) return;
     const template = await createTemplate(name.trim());
-    await createDevice(name.trim(), template.id);
     setName('');
     onClose();
     router.push(`/rooms/view?id=${template.id}`);
   };
 
   const handleDelete = async (id: string) => {
+    // Delete all devices attached to this room before deleting the room.
     const allDevices = await listDevices();
-    const device = allDevices.find(d => d.template_id === id);
-    if (device) await deleteDevice(device.id);
+    const attached = allDevices.filter(d => d.template_id === id);
+    await Promise.all(attached.map(d => deleteDevice(d.id)));
     await deleteTemplate(id);
     setRooms(prev => prev.filter(r => r.id !== id));
   };

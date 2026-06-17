@@ -5,6 +5,7 @@ use serde_json::json;
 
 use crate::db::DbPool;
 use crate::users::{db::get_user_by_id_and_mqtt_secret, require_auth};
+use super::db::get_sensor_readings;
 
 // ── MQTT auth endpoints (called by mosquitto-go-auth plugin) ──────────────────
 
@@ -69,6 +70,34 @@ pub async fn mqtt_acl_api(body: web::Json<MqttAclRequest>) -> HttpResponse {
         HttpResponse::Ok().finish()
     } else {
         HttpResponse::Unauthorized().finish()
+    }
+}
+
+// ── Sensor readings (time-series) ─────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct ReadingsQuery {
+    pub topic: String,
+    pub since: Option<String>,
+    pub limit: Option<i64>,
+}
+
+pub async fn get_readings_api(
+    pool: web::Data<DbPool>,
+    req: HttpRequest,
+    path: web::Path<String>,
+    query: web::Query<ReadingsQuery>,
+) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    let device_id = path.into_inner();
+    let since = query.since.as_deref().and_then(|s| {
+        chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.naive_utc())
+    });
+    let limit = query.limit.unwrap_or(5000).min(5000);
+    match get_sensor_readings(conn, &user.id, &device_id, &query.topic, since, limit) {
+        Ok(rows) => HttpResponse::Ok().json(rows),
+        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
     }
 }
 

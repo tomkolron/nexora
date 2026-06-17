@@ -26,7 +26,7 @@ diesel::table! {
     managed_devices (id) {
         id -> Text,
         user_id -> Text,
-        template_id -> Text,
+        template_id -> Nullable<Text>,
         name -> Text,
         created_at -> Timestamp,
     }
@@ -122,6 +122,17 @@ diesel::joinable!(managed_devices -> users (user_id));
 diesel::joinable!(template_components -> templates (template_id));
 diesel::joinable!(templates -> users (user_id));
 
+diesel::table! {
+    sensor_readings (id) {
+        id -> Integer,
+        user_id -> Text,
+        device_id -> Text,
+        topic -> Text,
+        value -> Double,
+        recorded_at -> Timestamp,
+    }
+}
+
 diesel::allow_tables_to_appear_in_same_query!(
     commands,
     device_firmware,
@@ -129,6 +140,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     firmware_builds,
     managed_devices,
     ota_events,
+    sensor_readings,
     template_components,
     templates,
     users,

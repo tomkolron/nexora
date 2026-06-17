@@ -146,13 +146,13 @@ pub fn delete_component(conn: &mut SqliteConnection, id: &str) -> QueryResult<us
 pub fn create_managed_device(
     conn: &mut SqliteConnection,
     user_id: &str,
-    template_id: &str,
+    template_id: Option<&str>,
     name: &str,
 ) -> QueryResult<ManagedDevice> {
     let new = NewManagedDevice {
         id: Uuid::new_v4().to_string(),
         user_id: user_id.to_string(),
-        template_id: template_id.to_string(),
+        template_id: template_id.map(str::to_string),
         name: name.to_string(),
     };
     diesel::insert_into(managed_devices::table).values(&new).execute(conn)?;
@@ -173,9 +173,16 @@ pub fn get_managed_device(conn: &mut SqliteConnection, id: &str, user_id: &str) 
         .optional()
 }
 
-pub fn update_managed_device(conn: &mut SqliteConnection, id: &str, user_id: &str, name: &str, template_id: &str) -> QueryResult<usize> {
+pub fn update_managed_device(conn: &mut SqliteConnection, id: &str, user_id: &str, name: &str, template_id: Option<&str>) -> QueryResult<usize> {
     diesel::update(managed_devices::table.filter(managed_devices::id.eq(id).and(managed_devices::user_id.eq(user_id))))
         .set((managed_devices::name.eq(name), managed_devices::template_id.eq(template_id)))
+        .execute(conn)
+}
+
+pub fn decommission_managed_device(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<usize> {
+    let none: Option<&str> = None;
+    diesel::update(managed_devices::table.filter(managed_devices::id.eq(id).and(managed_devices::user_id.eq(user_id))))
+        .set(managed_devices::template_id.eq(none))
         .execute(conn)
 }
 

@@ -1,4 +1,5 @@
 use actix_web::{web, HttpRequest, HttpResponse};
+use rumqttc::{AsyncClient, QoS};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
@@ -8,8 +9,8 @@ use crate::devices::db::get_device_states_for_device;
 use crate::users::require_auth;
 use super::db::{
     create_component, create_managed_device, create_template, delete_component,
-    delete_managed_device, delete_template, get_managed_device, get_template,
-    list_components, list_managed_devices, list_templates, reorder_home,
+    decommission_managed_device, delete_managed_device, delete_template, get_managed_device,
+    get_template, list_components, list_managed_devices, list_templates, reorder_home,
     update_component, update_managed_device, update_template,
 };
 
@@ -55,13 +56,13 @@ pub struct UpdateComponentBody {
 #[derive(Deserialize)]
 pub struct CreateDeviceBody {
     pub name: String,
-    pub template_id: String,
+    pub template_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub struct UpdateDeviceBody {
     pub name: String,
-    pub template_id: String,
+    pub template_id: Option<String>,
 }
 
 // ── Templates ─────────────────────────────────────────────────────────────────
@@ -182,7 +183,7 @@ pub async fn list_devices_api(pool: web::Data<DbPool>, req: HttpRequest) -> Http
 pub async fn create_device_api(pool: web::Data<DbPool>, req: HttpRequest, body: web::Json<CreateDeviceBody>) -> HttpResponse {
     let conn = &mut pool.get().expect("db");
     let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
-    match create_managed_device(conn, &user.id, &body.template_id, &body.name) {
+    match create_managed_device(conn, &user.id, body.template_id.as_deref(), &body.name) {
         Ok(d) => HttpResponse::Created().json(d),
         Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
     }
@@ -199,13 +200,6 @@ pub async fn get_device_api(pool: web::Data<DbPool>, req: HttpRequest, path: web
         Err(e) => { log::error!("{e}"); return HttpResponse::InternalServerError().finish(); }
     };
 
-    let template = match get_template(conn, &device.template_id, &user.id) {
-        Ok(Some(t)) => t,
-        _ => return HttpResponse::InternalServerError().finish(),
-    };
-
-    let components = list_components(conn, &template.id).unwrap_or_default();
-
     let raw_states = get_device_states_for_device(conn, &user.id, &device.id).unwrap_or_default();
     let prefix = format!("{}/", device.id);
     let states: HashMap<String, String> = raw_states
@@ -213,18 +207,43 @@ pub async fn get_device_api(pool: web::Data<DbPool>, req: HttpRequest, path: web
         .filter_map(|s| s.device_id.strip_prefix(&prefix).map(|k| (k.to_string(), s.state)))
         .collect();
 
-    HttpResponse::Ok().json(json!({
-        "device": device,
-        "template": template,
-        "components": components,
-        "states": states,
-    }))
+    match &device.template_id {
+        Some(tid) => {
+            let template = match get_template(conn, tid, &user.id) {
+                Ok(Some(t)) => t,
+                _ => return HttpResponse::InternalServerError().finish(),
+            };
+            let components = list_components(conn, &template.id).unwrap_or_default();
+            HttpResponse::Ok().json(json!({ "device": device, "template": template, "components": components, "states": states }))
+        }
+        None => HttpResponse::Ok().json(json!({ "device": device, "template": null, "components": [], "states": states })),
+    }
 }
 
 pub async fn update_device_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>, body: web::Json<UpdateDeviceBody>) -> HttpResponse {
     let conn = &mut pool.get().expect("db");
     let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
-    match update_managed_device(conn, &path.into_inner(), &user.id, &body.name, &body.template_id) {
+    match update_managed_device(conn, &path.into_inner(), &user.id, &body.name, body.template_id.as_deref()) {
+        Ok(0) => HttpResponse::NotFound().finish(),
+        Ok(_) => HttpResponse::NoContent().finish(),
+        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+    }
+}
+
+pub async fn decommission_device_api(pool: web::Data<DbPool>, mqtt: web::Data<AsyncClient>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    let device_id_str = path.into_inner();
+    // Fetch device first so we have the user_id for the MQTT topic.
+    let device = match get_managed_device(conn, &device_id_str, &user.id) {
+        Ok(Some(d)) => d,
+        Ok(None) => return HttpResponse::NotFound().finish(),
+        Err(e) => { log::error!("{e}"); return HttpResponse::InternalServerError().finish(); }
+    };
+    // Publish nvs_clear so the device erases its NVS credentials and restarts.
+    let topic = format!("home/{}/devices/{}/nvs_clear", user.id, device.id);
+    mqtt.publish(&topic, QoS::AtLeastOnce, false, b"1").await.ok();
+    match decommission_managed_device(conn, &device_id_str, &user.id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => HttpResponse::NoContent().finish(),
         Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }

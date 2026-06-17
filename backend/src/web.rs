@@ -4,11 +4,11 @@ use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, TlsConfiguration, Tr
 
 use crate::commands::{create_command_api, delete_command_api, list_commands_api, update_command_api};
 use crate::db::{build_pool, run_migrations};
-use crate::devices::{control_led_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api, upsert_device_state};
+use crate::devices::{control_led_api, get_readings_api, insert_sensor_reading, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api, upsert_device_state};
 use crate::ota::{build_firmware_api, download_firmware_api, ota_status_api, trigger_ota_api, upload_firmware_api};
 use crate::templates::{
     create_component_api, create_device_api, create_template_api,
-    delete_component_api, delete_device_api, delete_template_api,
+    decommission_device_api, delete_component_api, delete_device_api, delete_template_api,
     get_device_api, get_template_api,
     list_devices_api, list_templates_api, reorder_templates_api,
     update_component_api, update_device_api, update_template_api,
@@ -60,9 +60,14 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                             match crate::ota::db::record_report(&mut conn, user_id, device_id, suffix, payload) {
                                 Ok(true) => {}
                                 _ => {
-                                    if suffix != "status" && suffix != "pong" && !payload.is_empty() {
+                                    if suffix == "log" {
+                                        log::debug!("[device] {device_id}: {payload}");
+                                    } else if suffix != "status" && suffix != "pong" && !payload.is_empty() {
                                         let key = format!("{}/{}", device_id, suffix);
                                         upsert_device_state(&mut conn, user_id, &key, payload).ok();
+                                        if let Ok(val) = payload.parse::<f64>() {
+                                            insert_sensor_reading(&mut conn, user_id, device_id, suffix, val).ok();
+                                        }
                                     }
                                 }
                             }
@@ -158,6 +163,8 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .route("/devices/{id}", web::get().to(get_device_api))
             .route("/devices/{id}", web::put().to(update_device_api))
             .route("/devices/{id}", web::delete().to(delete_device_api))
+            .route("/devices/{id}/decommission", web::post().to(decommission_device_api))
+            .route("/devices/{id}/readings", web::get().to(get_readings_api))
             // OTA
             .route("/devices/{id}/ota/build", web::post().to(build_firmware_api))
             .route("/devices/{id}/ota/upload", web::post().to(upload_firmware_api))

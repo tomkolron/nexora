@@ -57,6 +57,15 @@ struct Component {
   bool          shtc3Humidity = false;        // false = temperature output, true = humidity
 };
 
+// A physical button that toggles a registered component (not visible in the UI).
+// Wired to a GPIO pin with INPUT_PULLUP; pressing grounds the pin (active-low).
+struct PhysicalButton {
+  String  key;          // must match the component key of the toggle to control
+  uint8_t pin = 0;
+  bool    lastState = HIGH; // debounce: previous raw pin level
+  uint32_t lastMs   = 0;   // millis() of last edge for debounce
+};
+
 // Top-level device options passed to NexoraDevice. The build service fills these
 // from the device's stored credentials + config.
 struct DeviceOptions {

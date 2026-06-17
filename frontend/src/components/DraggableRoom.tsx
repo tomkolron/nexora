@@ -2,22 +2,21 @@
 import { useState } from 'react';
 import { Reorder, useDragControls } from 'framer-motion';
 import DeviceWidget from '@/components/DeviceWidget';
-import { DeviceDashboard, Template } from '@/lib/api';
+import { DeviceDashboard, Template, TemplateComponent } from '@/lib/api';
 import { ActionState } from '@/lib/commands';
 
 const CONTROLLABLE = ['toggle', 'ac', 'tv'];
 
 type Props = {
   room: Template;
-  board: DeviceDashboard;
+  board: DeviceDashboard | null;
+  /** Components to show grayed out when no device is attached. */
+  fallbackComponents?: TemplateComponent[];
   layout: 'wide' | 'narrow';
-  /** Device reachable — drives the status dot. */
   online: boolean;
-  /** Whether widgets should accept input. */
   connected: boolean;
   getState: (deviceId: string, topicSuffix: string) => string | undefined;
   onCommand: (deviceId: string, cmdSuffix: string, value: string) => void;
-  /** Apply All on / All off to every controllable device in this room. */
   onRoomAction: (roomId: string, target: ActionState) => void;
 };
 
@@ -48,15 +47,15 @@ function DotsIcon() {
   );
 }
 
-export default function DraggableRoom({ room, board, layout, online, connected, getState, onCommand, onRoomAction }: Props) {
+export default function DraggableRoom({ room, board, fallbackComponents, layout, online, connected, getState, onCommand, onRoomAction }: Props) {
   const controls = useDragControls();
   const [menuOpen, setMenuOpen] = useState(false);
   const isWide = layout === 'wide';
 
-  const sortedComponents = [...board.components].sort((a, b) =>
+  const sortedComponents = board ? [...board.components].sort((a, b) =>
     a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x
-  );
-  const hasControllable = board.components.some(c => CONTROLLABLE.includes(c.component_type));
+  ) : [];
+  const hasControllable = board ? board.components.some(c => CONTROLLABLE.includes(c.component_type)) : false;
 
   const runRoom = (target: ActionState) => {
     setMenuOpen(false);
@@ -134,7 +133,24 @@ export default function DraggableRoom({ room, board, layout, online, connected, 
         )}
       </div>
 
-      {board.components.length === 0 ? (
+      {!board ? (
+        <>
+          <p style={{ fontSize: isWide ? 13 : 12, color: '#6f7787', margin: '0 0 10px' }}>
+            No device attached.{' '}
+            <a href="/devices" style={{ color: '#a78bfa', textDecoration: 'none' }}>Add one →</a>
+          </p>
+          {(fallbackComponents ?? []).length > 0 && (
+            <div style={{
+              display: 'grid', gap: isWide ? 12 : 10, opacity: 0.35, pointerEvents: 'none',
+              gridTemplateColumns: isWide ? 'repeat(auto-fit, minmax(320px, 1fr))' : 'repeat(2, 1fr)',
+            }}>
+              {[...(fallbackComponents ?? [])].sort((a, b) => a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x).map(c => (
+                <DeviceWidget key={c.id} component={c} state={undefined} connected={false} onCommand={() => {}} layout={layout} />
+              ))}
+            </div>
+          )}
+        </>
+      ) : board.components.length === 0 ? (
         <p style={{ fontSize: isWide ? 14 : 13, color: '#6f7787', margin: 0 }}>
           {isWide ? 'No components in this room yet.' : 'No components yet.'}
         </p>
@@ -152,6 +168,7 @@ export default function DraggableRoom({ room, board, layout, online, connected, 
               connected={connected}
               onCommand={(cmd, val) => onCommand(board.device.id, cmd, val)}
               layout={layout}
+              deviceId={board.device.id}
             />
           ))}
         </div>

@@ -314,6 +314,7 @@ void NexoraDevice::reconnect() {
 void NexoraDevice::subscribeAll() {
   _client.subscribe(topic("ping").c_str());
   _client.subscribe(topic("ota/cmd").c_str());
+  _client.subscribe(topic("nvs_clear").c_str());
   for (size_t i = 0; i < _count; i++) {
     const Component& c = _components[i];
     switch (c.type) {
@@ -346,6 +347,16 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
 
   if (suffix == "ping") { _client.publish(topic("pong").c_str(), "1", false); return; }
   if (suffix == "ota/cmd") { if (_ota) _ota->handleCommand(msg); return; }
+  if (suffix == "nvs_clear") {
+    Serial.println("[nexora] nvs_clear received — erasing credentials and restarting");
+    Preferences prefs;
+    prefs.begin(NVS_NS, false);
+    prefs.clear();
+    prefs.end();
+    delay(500);
+    ESP.restart();
+    return;
+  }
 
   handleCommand(suffix, msg);
 }

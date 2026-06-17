@@ -4,8 +4,8 @@ import { SensorReading, getDeviceReadings } from '@/lib/api';
 
 type TimeRange = '1h' | '6h' | '24h' | '7d';
 
-const RANGE_LIMITS: Record<TimeRange, number> = {
-  '1h': 60, '6h': 180, '24h': 500, '7d': 2000,
+const RANGE_SECONDS: Record<TimeRange, number> = {
+  '1h': 3600, '6h': 6 * 3600, '24h': 24 * 3600, '7d': 7 * 24 * 3600,
 };
 
 function formatTooltipTime(iso: string, range: TimeRange): string {
@@ -44,7 +44,8 @@ export default function SensorChart({
   useEffect(() => {
     if (!deviceId) { setReadings([]); return; }
     setHoverIdx(null);
-    getDeviceReadings(deviceId, topic, RANGE_LIMITS[range]).then(setReadings);
+    const since = new Date(Date.now() - RANGE_SECONDS[range] * 1000).toISOString();
+    getDeviceReadings(deviceId, topic, since).then(setReadings);
   }, [deviceId, topic, range]);
 
   const handleMouseMove = useCallback((e: React.MouseEvent) => {

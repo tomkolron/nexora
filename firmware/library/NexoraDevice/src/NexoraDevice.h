@@ -21,6 +21,9 @@ public:
 
   // ── Component registration (call before begin()) ──────────────────────────
   void addToggle      (const String& key, uint8_t pin, bool activeLow = false);
+  // Register a physical button that toggles the named component.
+  // The pin is configured INPUT_PULLUP; press = drive to GND. Not shown in UI.
+  void addButton      (const String& toggleKey, uint8_t pin);
   void addSensor      (const String& key, SensorType type, uint8_t pin);
   void addGauge       (const String& key, SensorType type, uint8_t pin);
   void addShtc3Temp   (const String& key, uint8_t sdaPin, uint8_t sclPin);
@@ -35,6 +38,11 @@ public:
   // Publish a value on a component's state topic. Public so custom sketches can
   // push readings the library doesn't know how to take.
   void publishState(const String& key, const String& value, bool retain = true);
+
+  // Publish a log message to home/<uid>/devices/<did>/log (non-retained).
+  // Also prints to Serial so it appears in the serial monitor.
+  // The server logs these at debug level and does not persist them.
+  void publishLog(const String& msg);
 
   PubSubClient& mqtt() { return _client; }
   const DeviceOptions& options() const { return _opts; }
@@ -62,6 +70,7 @@ private:
   void setLed(bool on);
   void updateStatusLed();
   void startBleFallback();
+  void pollButtons();
 
   DeviceOptions    _opts;
   WiFiClientSecure _net;      // used when mqttTls
@@ -80,6 +89,9 @@ private:
   bool             _bleFallbackActive = false;
   NexoraOTA*       _ota = nullptr;
   NexoraBLEProv*   _bleProv = nullptr;
+  PhysicalButton   _buttons[NEXORA_MAX_COMPONENTS];
+  size_t           _buttonCount = 0;
+  String           _toggleStates[NEXORA_MAX_COMPONENTS]; // parallel to _components; "ON"/"OFF"
   // Resolved credentials — NVS values (from BLE provisioning) take priority over
   // compiled-in opts; all populated in begin() before startWifi() is called.
   String           _wifiSsid;

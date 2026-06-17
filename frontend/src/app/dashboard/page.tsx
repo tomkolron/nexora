@@ -10,7 +10,8 @@ import MobileTabBar from '@/components/MobileTabBar';
 import DraggableRoom from '@/components/DraggableRoom';
 import HomeCommands from '@/components/HomeCommands';
 import {
-  DeviceDashboard, getDeviceDashboard, listDevices, listTemplates, reorderHome, Template, useGetUser,
+  DeviceDashboard, getDeviceDashboard, getTemplate, listDevices, listTemplates, reorderHome,
+  Template, TemplateComponent, useGetUser,
 } from '@/lib/api';
 import {
   ActionState, applyActions, applyCommand, buildCatalog, Command,
@@ -31,6 +32,7 @@ export default function DashboardPage() {
 
   const [rooms, setRooms] = useState<Template[]>([]);
   const [dashboards, setDashboards] = useState<Record<string, DeviceDashboard>>({});
+  const [fallbackComponents, setFallbackComponents] = useState<Record<string, TemplateComponent[]>>({});;
   const [optimisticStates, setOptimisticStates] = useState<Record<string, string>>({});
   const [commands, setCommands] = useState<Command[]>([]);
   const [commandsPos, setCommandsPos] = useState(0);
@@ -65,12 +67,21 @@ export default function DashboardPage() {
         results.forEach((r) => {
           if (r.status === 'fulfilled') {
             const board = r.value;
-            if (!boardMap[board.device.template_id]) {
-              boardMap[board.device.template_id] = board;
+            const tid = board.device.template_id;
+            if (tid && !boardMap[tid]) {
+              boardMap[tid] = board;
             }
           }
         });
         setDashboards(boardMap);
+        // For rooms with no device, fetch components so we can render them grayed out.
+        const unassigned = tmpls.filter(t => !boardMap[t.id]);
+        const tmplResults = await Promise.allSettled(unassigned.map(t => getTemplate(t.id)));
+        const compMap: Record<string, TemplateComponent[]> = {};
+        tmplResults.forEach(r => {
+          if (r.status === 'fulfilled') compMap[r.value.template.id] = r.value.components;
+        });
+        setFallbackComponents(compMap);
       })
       .finally(() => setLoading(false));
   }, [user]);
@@ -124,9 +135,7 @@ export default function DashboardPage() {
   };
 
   const roomBoards = useMemo(() =>
-    rooms
-      .map(r => ({ room: r, board: dashboards[r.id] ?? null }))
-      .filter((rb): rb is { room: Template; board: DeviceDashboard } => rb.board !== null),
+    rooms.map(r => ({ room: r, board: dashboards[r.id] ?? null })),
     [rooms, dashboards]
   );
 
@@ -155,7 +164,7 @@ export default function DashboardPage() {
   // The commands block is interleaved among the rooms at `commandsPos`.
   type HomeItem =
     | { key: 'commands'; kind: 'commands' }
-    | { key: string; kind: 'room'; room: Template; board: DeviceDashboard };
+    | { key: string; kind: 'room'; room: Template; board: DeviceDashboard | null };
 
   const homeItems: HomeItem[] = useMemo(() => {
     const roomItems: HomeItem[] = roomBoards.map(({ room, board }) => ({ key: room.id, kind: 'room', room, board }));
@@ -190,12 +199,13 @@ export default function DashboardPage() {
       {homeItems.map(it => it.kind === 'commands' ? (
         <HomeCommands key="commands" commands={homeCommands} layout={layout} appliedId={appliedCmdId} onRun={runCommand} />
       ) : (() => {
-        const devOnline = FORCE_CONNECTED || getDeviceStatus(it.board.device.id) === 'online';
+        const devOnline = it.board ? (FORCE_CONNECTED || getDeviceStatus(it.board.device.id) === 'online') : false;
         return (
           <DraggableRoom
             key={it.room.id}
             room={it.room}
             board={it.board}
+            fallbackComponents={fallbackComponents[it.room.id]}
             layout={layout}
             online={devOnline}
             connected={FORCE_CONNECTED || (connected && devOnline)}
@@ -236,7 +246,7 @@ export default function DashboardPage() {
           <NavBar />
           <div style={{ padding: 24 }}>
             {homeLayout('wide')}
-            {roomBoards.length === 0 && emptyState}
+            {rooms.length === 0 && emptyState}
           </div>
         </div>
       ) : (
@@ -253,7 +263,7 @@ export default function DashboardPage() {
           {/* Scrollable content */}
           <div style={{ flex: 1, overflowY: 'auto', padding: '16px 16px 18px' }}>
             {homeLayout('narrow')}
-            {roomBoards.length === 0 && <div style={{ paddingTop: homeCommands.length ? 0 : 16 }}>{emptyState}</div>}
+            {rooms.length === 0 && <div style={{ paddingTop: homeCommands.length ? 0 : 16 }}>{emptyState}</div>}
           </div>
 
           {/* Bottom tab bar */}

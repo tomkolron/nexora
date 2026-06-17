@@ -8,6 +8,7 @@ const links = [
   { href: '/dashboard', label: 'Home' },
   { href: '/commands', label: 'Commands' },
   { href: '/rooms', label: 'Rooms' },
+  { href: '/devices', label: 'Devices' },
 ];
 
 export default function NavBar() {

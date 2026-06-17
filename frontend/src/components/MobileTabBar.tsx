@@ -8,6 +8,7 @@ export default function MobileTabBar() {
     { href: '/dashboard', label: 'Home' },
     { href: '/commands', label: 'Commands' },
     { href: '/rooms', label: 'Rooms' },
+    { href: '/devices', label: 'Devices' },
   ];
   return (
     <div style={{ borderTop: '2px solid #21242c', display: 'flex', flexShrink: 0 }}>

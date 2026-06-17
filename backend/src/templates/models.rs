@@ -59,7 +59,7 @@ pub struct NewTemplateComponent {
 pub struct ManagedDevice {
     pub id: String,
     pub user_id: String,
-    pub template_id: String,
+    pub template_id: Option<String>,
     pub name: String,
     pub created_at: NaiveDateTime,
 }
@@ -69,6 +69,6 @@ pub struct ManagedDevice {
 pub struct NewManagedDevice {
     pub id: String,
     pub user_id: String,
-    pub template_id: String,
+    pub template_id: Option<String>,
     pub name: String,
 }

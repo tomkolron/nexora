@@ -130,7 +130,9 @@ pub async fn build_firmware_api(
             Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
             Err(e) => { log::error!("{e}"); return HttpResponse::InternalServerError().finish(); }
         };
-        let components = list_components(conn, &device.template_id).unwrap_or_default();
+        let components = device.template_id.as_deref()
+            .map(|tid| list_components(conn, tid).unwrap_or_default())
+            .unwrap_or_default();
 
         let version = body.version.clone().unwrap_or_else(|| {
             format!("0.0.{}", chrono::Utc::now().timestamp() % 100000)

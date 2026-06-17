@@ -54,7 +54,8 @@ export default function CommandsPage() {
         results.forEach(r => {
           if (r.status === 'fulfilled') {
             const board = r.value;
-            if (!boardMap[board.device.template_id]) boardMap[board.device.template_id] = board;
+            const tid = board.device.template_id;
+            if (tid && !boardMap[tid]) boardMap[tid] = board;
           }
         });
         setDashboards(boardMap);

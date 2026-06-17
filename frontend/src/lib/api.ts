@@ -164,7 +164,7 @@ export const deleteComponent = async (id: string) => {
 export type ManagedDevice = {
   id: string;
   user_id: string;
-  template_id: string;
+  template_id: string | null;
   name: string;
   created_at: string;
 };
@@ -181,8 +181,8 @@ export const listDevices = async (): Promise<ManagedDevice[]> => {
   return res.data;
 };
 
-export const createDevice = async (name: string, template_id: string): Promise<ManagedDevice> => {
-  const res = await api.post('/devices', { name, template_id });
+export const createDevice = async (name: string, template_id?: string | null): Promise<ManagedDevice> => {
+  const res = await api.post('/devices', { name, template_id: template_id ?? null });
   return res.data;
 };
 
@@ -191,23 +191,45 @@ export const getDeviceDashboard = async (id: string): Promise<DeviceDashboard> =
   return res.data;
 };
 
-export const updateDevice = async (id: string, name: string, template_id: string) => {
-  await api.put(`/devices/${id}`, { name, template_id });
+export const updateDevice = async (id: string, name: string, template_id?: string | null) => {
+  await api.put(`/devices/${id}`, { name, template_id: template_id ?? null });
+};
+
+export const decommissionDevice = async (id: string) => {
+  await api.post(`/devices/${id}/decommission`);
 };
 
 export const deleteDevice = async (id: string) => {
   await api.delete(`/devices/${id}`);
 };
 
+export type SensorReading = {
+  id: number;
+  user_id: string;
+  device_id: string;
+  topic: string;
+  value: number;
+  recorded_at: string;
+};
+
+export const getDeviceReadings = async (deviceId: string, topic: string, since: string): Promise<SensorReading[]> => {
+  const res = await api.get(`/devices/${deviceId}/readings`, { params: { topic, since } });
+  return res.data;
+};
+
 // ── OTA ───────────────────────────────────────────────────────────────────────
 
 export type FirmwareBuild = {
   build_id: string;
-  status: string;
+  version: string;
+  sha256: string | null;
+  size: number | null;
+  components: { type: string; key: string; pin: number }[];
 };
 
-/** Kick off a firmware compile. Returns immediately with a build_id; the
- *  backend publishes the result to home/{userId}/builds/{buildId} via MQTT. */
+/** Generate the firmware from the device's component config and compile it.
+ *  wifi_ssid/wifi_pass may be omitted when bleProv is true — the device will
+ *  enter BLE provisioning mode on first boot to receive credentials wirelessly. */
 export const buildFirmware = async (
   deviceId: string,
   input: { wifi_ssid?: string; wifi_pass?: string; version?: string },
