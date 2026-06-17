@@ -20,8 +20,6 @@ import {
 import { useMqtt } from '@/hooks/useMqtt';
 import { AC_CMD_SUFFIX, acCommandPayload, acStateEntries, readAcState } from '@/lib/ac';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
-import { bleConnect, loadProvWifi, saveProvWifi, isBleAvailable, BleSession, SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR } from '@/lib/ble';
-import { isNative } from '@/lib/mobileSession';
 
 function slugify(s: string) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'component';
@@ -52,6 +50,7 @@ type EditDraftState = {
   sdaPin: string; sclPin: string; shtc3Output: Shtc3Output;
   acProtocol: AcProtocol; auxEmail: string; auxPassword: string; auxRegion: AuxRegion;
   tvProtocol: TvProtocol; lgTvIp: string; lgTvPort: string; lgTvMac: string; lgTvKey: string;
+  trackHistory: boolean;
 };
 
 const defaultForm = {
@@ -67,6 +66,7 @@ const defaultForm = {
   tempScale: 'C' as 'C' | 'F',
   rangeMin: '0', rangeMax: '100', rangeUnit: '',
   color: '#a78bfa',
+  trackHistory: false as boolean,
   // AC
   acProtocol: 'ir' as AcProtocol,
   auxEmail: '',
@@ -100,6 +100,7 @@ function buildConfig(form: typeof defaultForm) {
       if (form.sclPin !== '') base.sclPin = Number(form.sclPin);
       base.shtc3Output = form.shtc3Output;
     }
+    if (form.component_type === 'gauge') base.trackHistory = form.trackHistory;
   }
 
   if (form.component_type === 'ac') {
@@ -414,7 +415,8 @@ function buildComponentUpdate(draft: EditDraftState, original: TemplateComponent
       if (draft.sclPin !== '') cfg.sclPin = Number(draft.sclPin); else delete cfg.sclPin;
       cfg.shtc3Output = draft.shtc3Output;
     } else { delete cfg.sdaPin; delete cfg.sclPin; delete cfg.shtc3Output; }
-  } else { delete cfg.sensorType; }
+    if (draft.type === 'gauge') cfg.trackHistory = draft.trackHistory; else delete cfg.trackHistory;
+  } else { delete cfg.sensorType; delete cfg.trackHistory; }
   if (draft.type === 'ac') {
     cfg.acProtocol = draft.acProtocol;
     if (isAuxCloud) {
@@ -467,17 +469,12 @@ function RoomPageContent() {
   const [roomName, setRoomName] = useState('');
   const [editingName, setEditingName] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState<{
-    label: string; type: ComponentType; color: string;
-    pin: string; activeLow: boolean; sensorType: SensorKind;
-    sdaPin: string; sclPin: string; shtc3Output: Shtc3Output;
-    acProtocol: AcProtocol; auxEmail: string; auxPassword: string; auxRegion: AuxRegion;
-    tvProtocol: TvProtocol; lgTvIp: string; lgTvPort: string; lgTvMac: string; lgTvKey: string;
-  }>({
+  const [editDraft, setEditDraft] = useState<EditDraftState>({
     label: '', type: 'toggle', color: '#a78bfa', pin: '', activeLow: false, sensorType: 'analog',
     sdaPin: '', sclPin: '', shtc3Output: 'temperature',
     acProtocol: 'ir', auxEmail: '', auxPassword: '', auxRegion: 'usa',
     tvProtocol: 'ir', lgTvIp: '', lgTvPort: '3001', lgTvMac: '', lgTvKey: '',
+    trackHistory: false,
   });
 
   // Order = the persisted artifact (mapped onto grid_y so the dashboard renders it).
@@ -499,22 +496,14 @@ function RoomPageContent() {
     return () => obs.disconnect();
   }, []);
 
+  const [debugLogs, setDebugLogs] = useState<string[]>([]);
+  const [showDebug, setShowDebug] = useState(false);
   const { isOpen: isCompOpen, onOpen: onCompOpen, onClose: onCompClose } = useDisclosure();
   const [otaStatus, setOtaStatus] = useState<'' | 'building' | 'deploying' | 'done' | 'error'>('');
   const [otaError, setOtaError] = useState('');
   const [otaLog, setOtaLog] = useState('');
   const [currentBuildId, setCurrentBuildId] = useState('');
-  // Timestamp of when OTA was triggered; used to detect device coming back online after reboot.
   const [otaDeployedAt, setOtaDeployedAt] = useState<number | null>(null);
-
-  type ProvPhase = 'idle' | 'scanning' | 'connected' | 'sending' | 'done' | 'error';
-  const { isOpen: isProvOpen, onOpen: onProvOpen, onClose: onProvClose } = useDisclosure();
-  const [provPhase, setProvPhase] = useState<ProvPhase>('idle');
-  const [provDeviceName, setProvDeviceName] = useState('');
-  const [provSsid, setProvSsid] = useState('');
-  const [provPass, setProvPass] = useState('');
-  const [provError, setProvError] = useState('');
-  const [provGatt, setProvGatt] = useState<BleSession | null>(null);
 
   const runOta = async () => {
     if (!device || otaStatus === 'building' || otaStatus === 'deploying') return;
@@ -522,7 +511,7 @@ function RoomPageContent() {
     try {
       const { build_id } = await buildFirmware(device.id, {});
       setCurrentBuildId(build_id);
-      // Result arrives via MQTT: home/{userId}/builds/{buildId}
+      // Build result arrives via MQTT: home/{userId}/builds/{buildId}
     } catch (e) {
       setOtaStatus('error');
       const err = e as { response?: { data?: { error?: string } }; message?: string };
@@ -541,11 +530,7 @@ function RoomPageContent() {
         setCurrentBuildId('');
         setOtaStatus('deploying');
         triggerOta(device.id, result.build_id)
-          .then(() => {
-            // Keep 'deploying' — the pong watcher below transitions to 'done' once
-            // the device reboots and comes back online with the new firmware.
-            setOtaDeployedAt(Date.now());
-          })
+          .then(() => setOtaDeployedAt(Date.now()))
           .catch(e => {
             const err = e as { response?: { data?: { error?: string } }; message?: string };
             setOtaStatus('error');
@@ -559,7 +544,7 @@ function RoomPageContent() {
         if (result.log) setOtaLog(result.log.split('\n').slice(-50).join('\n'));
       }
     } catch { /* ignore malformed */ }
-  }, [messages, currentBuildId, user, device]);
+  }, [messages, currentBuildId, user, device]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Detect device coming back online after OTA reboot → mark as done.
   const pongTs = user && device ? timestamps[`home/${user.id}/devices/${device.id}/pong`] : undefined;
@@ -570,63 +555,7 @@ function RoomPageContent() {
       setOtaDeployedAt(null);
       setTimeout(() => setOtaStatus(s => s === 'done' ? '' : s), 4000);
     }
-  }, [pongTs, otaStatus, otaDeployedAt]);
-
-  // Pre-fill WiFi when provision modal opens; reset on close.
-  useEffect(() => {
-    if (!isProvOpen) { setProvPhase('idle'); setProvGatt(null); setProvError(''); return; }
-    loadProvWifi().then(({ ssid, pass }) => { setProvSsid(ssid); setProvPass(pass); });
-  }, [isProvOpen]);
-
-  async function doProvSend(session: BleSession, ssid: string, pass: string) {
-    if (!user || !device) return;
-    try {
-      await saveProvWifi(ssid, pass);
-      await session.write(SSID_CHAR, ssid,             true);
-      await session.write(PASS_CHAR, pass);
-      await session.write(DID_CHAR,  device.id);
-      await session.write(MUSR_CHAR, user.id);
-      await session.write(MPAS_CHAR, user.mqtt_secret);
-      if (user.mqtt_broker) await session.write(BRKR_CHAR, user.mqtt_broker, true);
-      if (user.mqtt_port)   await session.write(MPRT_CHAR, String(user.mqtt_port), true);
-      await session.write(CMIT_CHAR, '1',              true);
-      setProvPhase('done');
-    } catch (e) {
-      setProvError((e as Error).message ?? String(e));
-      setProvPhase('error');
-    }
-  }
-
-  async function provScan() {
-    setProvPhase('scanning'); setProvError('');
-    try {
-      const session = await bleConnect();
-      setProvDeviceName(session.deviceName);
-      setProvGatt(session);
-      // On native: reload creds fresh; if present, skip the WiFi form and auto-send.
-      if (isNative()) {
-        const { ssid, pass } = await loadProvWifi();
-        if (ssid) {
-          setProvSsid(ssid); setProvPass(pass);
-          setProvPhase('sending');
-          await doProvSend(session, ssid, pass);
-          return;
-        }
-      }
-      setProvPhase('connected');
-    } catch (e) {
-      const msg = (e as Error).message ?? String(e);
-      if (msg.toLowerCase().includes('cancel') || msg.includes('No device') || msg.includes('User cancelled'))
-        setProvPhase('idle');
-      else { setProvError(msg); setProvPhase('error'); }
-    }
-  }
-
-  async function provSend() {
-    if (!provGatt) return;
-    setProvPhase('sending'); setProvError('');
-    await doProvSend(provGatt, provSsid, provPass);
-  }
+  }, [pongTs, otaStatus, otaDeployedAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!id) { router.replace('/rooms'); return; }
@@ -692,16 +621,33 @@ function RoomPageContent() {
         lgTvPort:    cfg.lgTvPort !== undefined ? String(cfg.lgTvPort) : '3001',
         lgTvMac:     (cfg.lgTvMac as string) || '',
         lgTvKey:     (cfg.lgTvKey as string) || '',
+        trackHistory: Boolean(cfg.trackHistory),
       });
     }
   }, [editingId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-stage every field change as the user types — no save button needed.
+  // Skip staging when the draft is identical to the saved component (no-op open/close).
   useEffect(() => {
     if (!editingId || !editDraft.label.trim()) return;
     const original = pendingEdits[editingId]?.original
       ?? data?.components.find(c => c.id === editingId);
     if (!original) return;
+    const update = buildComponentUpdate(editDraft, original);
+    if (
+      update.component_type === original.component_type &&
+      update.label === original.label &&
+      update.config === original.config
+    ) {
+      // Draft matches saved state — remove any stale pending edit if present.
+      setPendingEdits(prev => {
+        if (!prev[editingId]) return prev;
+        const next = { ...prev };
+        delete next[editingId];
+        return next;
+      });
+      return;
+    }
     setPendingEdits(prev => ({ ...prev, [editingId]: { draft: { ...editDraft }, original } }));
   }, [editDraft]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -736,6 +682,15 @@ function RoomPageContent() {
   })();
   const deviceOnline = deviceStatus === 'online';
   const controlEnabled = FORCE_CONNECTED || (connected && deviceOnline);
+
+  // Append incoming log messages to the debug panel (keep last 100).
+  const logTopic = user && device ? `home/${user.id}/devices/${device.id}/log` : '';
+  useEffect(() => {
+    if (!logTopic) return;
+    const msg = messages[logTopic];
+    if (!msg) return;
+    setDebugLogs(prev => [...prev.slice(-99), msg]);
+  }, [messages[logTopic]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!device || !user || !connected) return;
@@ -1184,14 +1139,31 @@ function RoomPageContent() {
         background: '#12141a', border: '2px solid #21242c', borderRadius: 12,
         padding: '14px 16px', marginBottom: 14,
       }}>
-        <div style={{ fontSize: 14, fontWeight: 800, color: '#f4f5f8' }}>Firmware</div>
-        <div style={{ fontSize: 12.5, color: '#8a919d', marginTop: 2 }}>
-          Running: <span style={{ color: '#c6cad4', fontWeight: 700 }}>{fwVersion ?? '—'}</span>
-          {otaPhase && (
-            <span style={{ marginLeft: 10, color: otaPhase === 'failed' ? '#ef7a6e' : '#5ed0c5', fontWeight: 700 }}>
-              OTA: {otaPhase}{otaTargetVersion ? ` → ${otaTargetVersion}` : ''}
-            </span>
-          )}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div>
+            <div style={{ fontSize: 14, fontWeight: 800, color: '#f4f5f8' }}>Firmware</div>
+            <div style={{ fontSize: 12.5, color: '#8a919d', marginTop: 2 }}>
+              Running: <span style={{ color: '#c6cad4', fontWeight: 700 }}>{fwVersion ?? '—'}</span>
+              {otaPhase && (
+                <span style={{ marginLeft: 10, color: otaPhase === 'failed' ? '#ef7a6e' : '#5ed0c5', fontWeight: 700 }}>
+                  OTA: {otaPhase}{otaTargetVersion ? ` → ${otaTargetVersion}` : ''}
+                </span>
+              )}
+            </div>
+          </div>
+          <button
+            onClick={runOta}
+            disabled={!device || otaStatus === 'building' || otaStatus === 'deploying'}
+            style={{
+              background: (otaStatus === 'building' || otaStatus === 'deploying') ? '#2a2e38' : '#a78bfa',
+              color: (otaStatus === 'building' || otaStatus === 'deploying') ? '#6f7787' : '#16181f',
+              border: 'none', borderRadius: 10, padding: '9px 16px',
+              fontSize: 13, fontWeight: 800, cursor: (otaStatus === 'building' || otaStatus === 'deploying') ? 'not-allowed' : 'pointer',
+              fontFamily: 'inherit', whiteSpace: 'nowrap', flexShrink: 0,
+            }}
+          >
+            {otaStatus === 'building' ? 'Building…' : otaStatus === 'deploying' ? 'Updating…' : 'Build & Update'}
+          </button>
         </div>
         {otaLog && otaStatus === 'error' && (
           <pre style={{
@@ -1206,11 +1178,31 @@ function RoomPageContent() {
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
         <span style={{ fontSize: 12.5, color: '#6f7787' }}>Generated sketch (reference)</span>
-        <button
-          onClick={() => navigator.clipboard.writeText(generatedCode)}
-          style={{ background: '#1b1e26', border: '2px solid #2c313c', color: '#c6cad4', borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
-        >Copy</button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          {showDebug && (
+            <button
+              onClick={() => setDebugLogs([])}
+              style={{ background: '#1b1e26', border: '2px solid #2c313c', color: '#9aa1ad', borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
+            >Clear</button>
+          )}
+          <button
+            onClick={() => setShowDebug(v => !v)}
+            style={{ background: showDebug ? '#1c2e2b' : '#1b1e26', border: `2px solid ${showDebug ? '#5ed0c5' : '#2c313c'}`, color: showDebug ? '#5ed0c5' : '#9aa1ad', borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
+          >Debug</button>
+          <button
+            onClick={() => navigator.clipboard.writeText(generatedCode)}
+            style={{ background: '#1b1e26', border: '2px solid #2c313c', color: '#c6cad4', borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
+          >Copy</button>
+        </div>
       </div>
+      {showDebug && (
+        <div style={{ background: '#0b0c10', border: '2px solid #1c2e2b', borderRadius: 12, padding: '12px 16px', marginBottom: 12, maxHeight: 200, overflowY: 'auto', fontFamily: "ui-monospace,'SF Mono',Menlo,monospace", fontSize: 11, lineHeight: 1.6 }}>
+          {debugLogs.length === 0
+            ? <span style={{ color: '#3a4150' }}>No log messages received yet. Call dev.publishLog(&quot;hello&quot;) on the device.</span>
+            : debugLogs.map((m, i) => <div key={i} style={{ color: '#5ed0c5' }}>{m}</div>)
+          }
+        </div>
+      )}
       <div style={{
         background: '#0b0c10', border: '2px solid #21242c', borderRadius: 12, padding: '18px 20px',
         overflowX: 'auto', maxHeight: '64vh', overflowY: 'auto',
@@ -1243,16 +1235,6 @@ function RoomPageContent() {
         )}
         {nameBlock}
         {onlinePill}
-        {!deviceOnline && !isUpdating && (
-          <button
-            onClick={onProvOpen}
-            style={{
-              background: 'transparent', border: '2px solid #2c313c', color: '#8a919d',
-              borderRadius: 9, padding: '4px 11px', fontSize: 12, fontWeight: 700,
-              cursor: 'pointer', fontFamily: 'inherit', flexShrink: 0,
-            }}
-          >Sync Device</button>
-        )}
         <div style={{ flex: 1 }} />
         {isWide && (
           <button onClick={() => {
@@ -1525,6 +1507,13 @@ function RoomPageContent() {
                 </>
               )}
 
+              {editDraft.type === 'gauge' && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, color: '#c6cad4', fontSize: 13, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={editDraft.trackHistory} onChange={e => setEditDraft(d => ({ ...d, trackHistory: e.target.checked }))} />
+                  Track values over time (history chart in dashboard)
+                </label>
+              )}
+
               <label style={labelStyle}>ACCENT COLOR</label>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
                 {ACCENT_PALETTE.map(clr => {
@@ -1725,6 +1714,14 @@ function RoomPageContent() {
                 </>
               )}
 
+              {form.component_type === 'gauge' && (
+                <FormControl>
+                  <Checkbox isChecked={form.trackHistory} onChange={e => setForm(f => ({ ...f, trackHistory: e.target.checked }))}>
+                    Track values over time (show history chart in dashboard)
+                  </Checkbox>
+                </FormControl>
+              )}
+
               {!['ac', 'tv'].includes(form.component_type) && (
                 <FormControl>
                   <FormLabel>Color</FormLabel>
@@ -1746,90 +1743,6 @@ function RoomPageContent() {
         </ModalContent>
       </Modal>
 
-      {/* Sync Device (BLE provisioning) modal */}
-      <Modal isOpen={isProvOpen} onClose={onProvClose}>
-        <ModalOverlay />
-        <ModalContent>
-          <ModalHeader>Sync Device</ModalHeader>
-          <ModalCloseButton />
-          <ModalBody>
-            <VStack spacing={4} align="stretch">
-              {(provPhase === 'idle' || provPhase === 'scanning') && (
-                <>
-                  <Box fontSize="sm" color="#8a919d">
-                    Power on the Nexora device. Its LED glows solid while waiting.
-                    {!isNative() && <> The browser will show a picker — select the entry starting with{' '}
-                    <Box as="span" fontFamily="monospace" color="white">Nexora </Box>
-                    followed by 6 hex digits.</>}
-                  </Box>
-                  <Button colorScheme="purple" onClick={provScan} isLoading={provPhase === 'scanning'} loadingText="Scanning…"
-                    isDisabled={!isBleAvailable()}>
-                    Scan for Nexora devices
-                  </Button>
-                  {!isBleAvailable() && (
-                    <Box fontSize="xs" color="#ef7a6e">Web Bluetooth requires Chrome or Edge on desktop/Android.</Box>
-                  )}
-                </>
-              )}
-
-              {provPhase === 'sending' && (
-                <Box fontSize="sm" color="#8a919d">Sending credentials to {provDeviceName}…</Box>
-              )}
-
-              {provPhase === 'connected' && (
-                <>
-                  <Box fontSize="sm" color="green.300" fontWeight="medium">✓ Connected to {provDeviceName}</Box>
-                  <FormControl isRequired>
-                    <FormLabel>Wi-Fi SSID</FormLabel>
-                    <Input value={provSsid} onChange={e => setProvSsid(e.target.value)} placeholder="Your network name" autoFocus />
-                  </FormControl>
-                  <FormControl>
-                    <FormLabel>Wi-Fi password</FormLabel>
-                    <Input type="password" value={provPass} onChange={e => setProvPass(e.target.value)} placeholder="Password" />
-                  </FormControl>
-                  <Box fontSize="xs" color="#6f7787">
-                    Device identity (ID, MQTT credentials, broker) is sent automatically from this room&apos;s context.
-                  </Box>
-                </>
-              )}
-
-              {provPhase === 'done' && (
-                <Box>
-                  <Box fontSize="sm" color="green.300" fontWeight="medium" mb={2}>✓ Synced!</Box>
-                  <Box fontSize="sm" color="#8a919d">
-                    Credentials sent to <Box as="span" color="white">{provDeviceName}</Box>.
-                    The device will restart and connect within a few seconds.
-                  </Box>
-                </Box>
-              )}
-
-              {provPhase === 'error' && (
-                <Box fontSize="sm" color="#ef7a6e">{provError}</Box>
-              )}
-            </VStack>
-          </ModalBody>
-          <ModalFooter>
-            {provPhase === 'connected' && (
-              <Button colorScheme="purple" mr={3} onClick={provSend} isDisabled={!provSsid.trim()}>
-                Sync
-              </Button>
-            )}
-            {provPhase === 'done' && (
-              <Button colorScheme="purple" mr={3} onClick={() => {
-                setProvPhase('idle'); setProvGatt(null); setProvDeviceName('');
-              }}>
-                Sync another
-              </Button>
-            )}
-            {(provPhase === 'error') && (
-              <Button variant="ghost" mr={3} onClick={() => setProvPhase('idle')}>Try again</Button>
-            )}
-            <Button variant="ghost" onClick={onProvClose}>
-              {provPhase === 'done' ? 'Close' : 'Cancel'}
-            </Button>
-          </ModalFooter>
-        </ModalContent>
-      </Modal>
 
     </div>
   );

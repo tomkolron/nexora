@@ -2,6 +2,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { Box, HStack, Text } from '@chakra-ui/react';
 import { TemplateComponent } from '@/lib/api';
+import SensorChart from '@/components/SensorChart';
 import {
   AC_FANS, AC_MODES, AC_SWINGS, AC_TEMP_MAX, AC_TEMP_MIN, AcState,
   acCommandPayload, readAcState,
@@ -24,6 +25,7 @@ type Props = {
   connected: boolean;
   onCommand: (cmdSuffix: string, value: string) => void;
   layout?: 'wide' | 'narrow';
+  deviceId?: string;
 };
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -46,18 +48,6 @@ function PillToggle({ isOn, color }: { isOn: boolean; color: string }) {
         background: '#ffffff', top: 3, left: 3,
         transition: 'transform 0.18s ease',
         transform: isOn ? 'translateX(24px)' : 'translateX(0)',
-      }} />
-    </div>
-  );
-}
-
-// ─── Horizontal bar gauge ─────────────────────────────────────────────────────
-function GaugeBar({ fraction, accentColor }: { fraction: number; accentColor: string }) {
-  return (
-    <div style={{ width: '100%', height: 6, borderRadius: 999, background: '#2c313c', overflow: 'hidden' }}>
-      <div style={{
-        height: '100%', width: `${Math.min(100, Math.round(fraction * 100))}%`,
-        background: accentColor, borderRadius: 999, transition: 'width 0.3s ease',
       }} />
     </div>
   );
@@ -142,14 +132,14 @@ function IconSwatch({ icon, size = 38 }: { icon: React.ReactNode; size?: number 
 }
 
 // ─── Main component ───────────────────────────────────────────────────────────
-export default function DeviceWidget({ component, state, getState, connected, onCommand, layout }: Props) {
+export default function DeviceWidget({ component, state, getState, connected, onCommand, layout, deviceId }: Props) {
+  const cfg = parseConfig(component.config);
+  const color = (cfg.color as string) || '#a78bfa';
+
   const [expanded, setExpanded] = useState(false);
   const [launching, setLaunching] = useState<string | null>(null);
   const launchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (launchTimer.current) clearTimeout(launchTimer.current); }, []);
-
-  const cfg = parseConfig(component.config);
-  const color = (cfg.color as string) || '#a78bfa';
   const base = component.topic_suffix;
 
   // AC sub-state
@@ -427,25 +417,22 @@ export default function DeviceWidget({ component, state, getState, connected, on
     if (component.component_type === 'gauge') {
       const { label, fraction, lo, hi } = resolveGauge(cfg, state);
       return (
-        <div style={{
-          display: 'flex', flexDirection: 'column', gap: 10,
-          padding: '14px 18px', borderRadius: 12,
-          background: '#15171d', border: '2px solid #2c313c',
-          opacity: connected ? 1 : 0.45, transition: 'opacity 0.18s ease',
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 13, fontWeight: 600, color: '#9aa1ad' }}>{component.label}</span>
-            <span style={{ fontSize: 26, fontWeight: 800, color: '#ffffff', letterSpacing: '-0.02em' }}>{label}</span>
-          </div>
-          <GaugeBar fraction={fraction} accentColor={color} />
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 11, color: '#6f7787' }}>{lo}</span>
-            <span style={{ fontSize: 11, color: '#6f7787' }}>{hi}</span>
-          </div>
-        </div>
+        <SensorChart
+          deviceId={deviceId}
+          topic={component.topic_suffix}
+          color={color}
+          componentLabel={component.label}
+          currentValueLabel={label}
+          fraction={fraction}
+          lo={lo}
+          hi={hi}
+          connected={connected}
+          layout="wide"
+        />
       );
     }
 
+    // Sensor (default wide)
     return (
       <div style={{
         display: 'flex', alignItems: 'center', gap: 14, padding: '15px 18px', borderRadius: 12,
@@ -544,24 +531,22 @@ export default function DeviceWidget({ component, state, getState, connected, on
     if (component.component_type === 'gauge') {
       const { label, fraction, lo, hi } = resolveGauge(cfg, state);
       return (
-        <div style={{
-          display: 'flex', flexDirection: 'column', justifyContent: 'space-between',
-          minHeight: 118, padding: 14, borderRadius: 14,
-          background: '#15171d', border: '2px solid #2c313c', opacity: connected ? 1 : 0.45,
-        }}>
-          <span style={{ fontSize: 12, fontWeight: 600, color: '#9aa1ad' }}>{component.label}</span>
-          <span style={{ fontSize: 22, fontWeight: 800, color: '#ffffff', letterSpacing: '-0.02em', textAlign: 'right' }}>{label}</span>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            <GaugeBar fraction={fraction} accentColor={color} />
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ fontSize: 10, color: '#6f7787' }}>{lo}</span>
-              <span style={{ fontSize: 10, color: '#6f7787' }}>{hi}</span>
-            </div>
-          </div>
-        </div>
+        <SensorChart
+          deviceId={deviceId}
+          topic={component.topic_suffix}
+          color={color}
+          componentLabel={component.label}
+          currentValueLabel={label}
+          fraction={fraction}
+          lo={lo}
+          hi={hi}
+          connected={connected}
+          layout="narrow"
+        />
       );
     }
 
+    // Sensor (default narrow)
     return (
       <div style={{
         display: 'flex', flexDirection: 'column', alignItems: 'flex-start',
