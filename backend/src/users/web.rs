@@ -6,6 +6,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use log::{error, info};
 
+use crate::auth_codes::PendingCodes;
 use crate::db::DbPool;
 use crate::tokens::{create_token, verify_token};
 use super::db::{create_user, get_user_by_email_and_vendor, get_user_by_id};
@@ -123,6 +124,7 @@ pub async fn google_auth_start(query: web::Query<AuthStartQuery>) -> HttpRespons
 
 pub async fn google_auth_callback(
     pool: web::Data<DbPool>,
+    codes: web::Data<PendingCodes>,
     query: web::Query<HashMap<String, String>>,
 ) -> HttpResponse {
     let code = match query.get("code") {
@@ -191,7 +193,11 @@ pub async fn google_auth_callback(
         .finish();
 
     let redirect_to = if is_mobile {
-        format!("com.nexora.app://callback?token={}", token)
+        // Pass a short-lived one-time code instead of the full JWT in the URL.
+        // The mobile app calls GET /auth/exchange?code=<code> to swap it for a token.
+        let code = uuid::Uuid::new_v4().to_string();
+        codes.insert(code.clone(), token).await;
+        format!("com.nexora.app://callback?code={}", code)
     } else {
         format!("{}/dashboard", frontend_url)
     };
@@ -214,6 +220,34 @@ pub async fn signout() -> HttpResponse {
         .cookie(cookie)
         .append_header(("Location", format!("{}/login", frontend_url)))
         .finish()
+}
+
+// ── Mobile auth code exchange ─────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct ExchangeQuery {
+    pub code: String,
+}
+
+pub async fn exchange_code(
+    codes: web::Data<PendingCodes>,
+    query: web::Query<ExchangeQuery>,
+) -> HttpResponse {
+    match codes.consume(&query.code).await {
+        Some(token) => {
+            let cookie = Cookie::build("session_token", token.clone())
+                .http_only(true)
+                .same_site(SameSite::None)
+                .secure(true)
+                .max_age(Duration::days(7))
+                .path("/")
+                .finish();
+            HttpResponse::Ok()
+                .cookie(cookie)
+                .json(json!({"token": token}))
+        }
+        None => HttpResponse::Unauthorized().json(json!({"error": "invalid or expired code"})),
+    }
 }
 
 // ── Get current user ──────────────────────────────────────────────────────────

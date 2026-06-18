@@ -3,7 +3,16 @@ use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 
 use crate::schema::{integration_devices, integrations};
+use crate::crypto::{decrypt_config, encrypt_config};
 use super::models::{Integration, IntegrationDevice, NewIntegration, UpsertIntegrationDevice};
+
+fn decrypt_integration(mut i: Integration) -> Integration {
+    match decrypt_config(&i.config) {
+        Ok(plain) => i.config = plain,
+        Err(e) => log::error!("[crypto] failed to decrypt config for integration {}: {e}", i.id),
+    }
+    i
+}
 
 pub fn create_integration(
     conn: &mut SqliteConnection,
@@ -19,7 +28,7 @@ pub fn create_integration(
             user_id: user_id.to_string(),
             kind: kind.to_string(),
             name: name.to_string(),
-            config: config.to_string(),
+            config: encrypt_config(config),
         })
         .execute(conn)?;
     Ok(())
@@ -29,10 +38,13 @@ pub fn list_integrations(
     conn: &mut SqliteConnection,
     user_id: &str,
 ) -> Result<Vec<Integration>, diesel::result::Error> {
-    integrations::table
+    Ok(integrations::table
         .filter(integrations::user_id.eq(user_id))
         .order(integrations::created_at.asc())
-        .load::<Integration>(conn)
+        .load::<Integration>(conn)?
+        .into_iter()
+        .map(decrypt_integration)
+        .collect())
 }
 
 pub fn get_integration(
@@ -40,16 +52,21 @@ pub fn get_integration(
     id: &str,
     user_id: &str,
 ) -> Result<Option<Integration>, diesel::result::Error> {
-    integrations::table
+    Ok(integrations::table
         .filter(integrations::id.eq(id).and(integrations::user_id.eq(user_id)))
         .first::<Integration>(conn)
-        .optional()
+        .optional()?
+        .map(decrypt_integration))
 }
 
 pub fn get_all_integrations(
     conn: &mut SqliteConnection,
 ) -> Result<Vec<Integration>, diesel::result::Error> {
-    integrations::table.load::<Integration>(conn)
+    Ok(integrations::table
+        .load::<Integration>(conn)?
+        .into_iter()
+        .map(decrypt_integration)
+        .collect())
 }
 
 pub fn delete_integration(
@@ -157,10 +174,23 @@ pub fn list_integration_devices_for_room(
         .load::<IntegrationDevice>(conn)
 }
 
-pub fn reorder_integration_devices(
+pub fn reorder_integration_devices_for_user(
     conn: &mut SqliteConnection,
+    user_id: &str,
     ids: &[String],
 ) -> Result<(), diesel::result::Error> {
+    // Verify every supplied ID belongs to this user before touching any rows.
+    let owned: Vec<String> = integration_devices::table
+        .inner_join(integrations::table)
+        .filter(integrations::user_id.eq(user_id))
+        .filter(integration_devices::id.eq_any(ids))
+        .select(integration_devices::id)
+        .load(conn)?;
+
+    if owned.len() != ids.len() {
+        return Err(diesel::result::Error::NotFound);
+    }
+
     conn.transaction(|conn| {
         for (pos, id) in ids.iter().enumerate() {
             diesel::update(integration_devices::table.filter(integration_devices::id.eq(id)))

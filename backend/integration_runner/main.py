@@ -7,6 +7,7 @@ import importlib
 import inspect
 import pkgutil
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
@@ -41,16 +42,16 @@ async def startup():
 # ── Request/response models ───────────────────────────────────────────────────
 
 class ConfigBody(BaseModel):
-    config: dict[str, str]
+    config: dict[str, Any]
 
 
 class StatesBody(BaseModel):
-    config: dict[str, str]
+    config: dict[str, Any]
     device_ids: list[str]
 
 
 class CommandBody(BaseModel):
-    config: dict[str, str]
+    config: dict[str, Any]
     device_id: str
     command: str
     params: dict = {}

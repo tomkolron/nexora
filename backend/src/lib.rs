@@ -1,4 +1,6 @@
+pub mod auth_codes;
 pub mod commands;
+pub mod crypto;
 pub mod db;
 pub mod devices;
 pub mod integrations;

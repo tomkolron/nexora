@@ -56,6 +56,16 @@ void NexoraBridge::loop() {
 }
 
 void NexoraBridge::executeRequest() {
+  if (!_pendingUrl.startsWith("http://")) {
+    Serial.printf("[bridge] rejected url (must be http://): %s\n", _pendingUrl.c_str());
+    JsonDocument err;
+    err["id"]    = _pendingId;
+    err["error"] = "url must use http://";
+    String out; serializeJson(err, out);
+    _dev.mqtt().publish(_dev.topic("bridge/res").c_str(), out.c_str(), false);
+    return;
+  }
+
   HTTPClient http;
   if (!http.begin(_pendingUrl)) {
     Serial.printf("[bridge] begin() failed for %s\n", _pendingUrl.c_str());

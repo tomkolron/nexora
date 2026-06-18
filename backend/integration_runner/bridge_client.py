@@ -79,6 +79,9 @@ class BridgeHttpClient:
     """
 
     def __init__(self, user_id: str, device_id: str):
+        for val, name in ((user_id, "user_id"), (device_id, "bridge_device_id")):
+            if not val or any(c in val for c in ('/', '#', '+')):
+                raise ValueError(f"Invalid {name}: must not contain '/', '#', or '+'")
         self._user_id   = user_id
         self._device_id = device_id
         self._req_topic = f"home/{user_id}/devices/{device_id}/bridge/req"

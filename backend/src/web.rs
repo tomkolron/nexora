@@ -1,4 +1,5 @@
 use actix_cors::Cors;
+use actix_governor::{Governor, GovernorConfigBuilder};
 use actix_web::{http, web, App, HttpResponse, HttpServer};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, TlsConfiguration, Transport};
 
@@ -19,7 +20,8 @@ use crate::templates::{
     list_devices_api, list_templates_api, reorder_templates_api,
     update_component_api, update_device_api, update_template_api,
 };
-use crate::users::{get_user_api, google_auth_callback, google_auth_start, signout};
+use crate::auth_codes::PendingCodes;
+use crate::users::{exchange_code, get_user_api, google_auth_callback, google_auth_start, signout};
 
 async fn health() -> HttpResponse {
     HttpResponse::Ok().finish()
@@ -28,6 +30,19 @@ async fn health() -> HttpResponse {
 pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     let pool = build_pool();
     run_migrations(&pool);
+
+    if std::env::var("NEXORA_ENCRYPTION_KEY").is_err() {
+        log::warn!("[crypto] NEXORA_ENCRYPTION_KEY not set — integration credentials will be stored in plaintext");
+    }
+
+    let pending_codes = web::Data::new(PendingCodes::new());
+
+    // Rate limit: max ~10 requests/minute per IP on auth endpoints.
+    let auth_governor = GovernorConfigBuilder::default()
+        .seconds_per_request(6) // 1 req/6 s = 10/min sustained
+        .burst_size(5)
+        .finish()
+        .unwrap();
 
     // ── MQTT client ───────────────────────────────────────────────────────────
     let mqtt_host = std::env::var("MQTT_HOST").unwrap_or_else(|_| "localhost".to_string());
@@ -68,7 +83,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                                 _ => {
                                     if suffix == "log" {
                                         log::debug!("[device] {device_id}: {payload}");
-                                    } else if suffix != "status" && suffix != "pong" && !payload.is_empty() {
+                                    } else if suffix != "status" && suffix != "pong" && !suffix.starts_with("bridge/") && !payload.is_empty() {
                                         let key = format!("{}/{}", device_id, suffix);
                                         upsert_device_state(&mut conn, user_id, &key, payload).ok();
                                         if let Ok(val) = payload.parse::<f64>() {
@@ -124,6 +139,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     log::info!("Starting Nexora API at http://{}:{}", host, port);
 
     HttpServer::new(move || {
+        let auth_governor = auth_governor.clone();
         let frontend_url = std::env::var("FRONTEND_URL")
             .ok()
             .filter(|s| !s.is_empty())
@@ -144,14 +160,20 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .wrap(cors)
             .app_data(web::Data::new(pool.clone()))
             .app_data(mqtt_data.clone())
+            .app_data(pending_codes.clone())
             .app_data(web::PayloadConfig::new(16 * 1024 * 1024)) // firmware uploads (~1MB)
             .route("/health", web::get().to(health))
-            // Auth
-            .route("/auth/google", web::get().to(google_auth_start))
-            .route("/auth/google/login", web::get().to(google_auth_start))
-            .route("/auth/google/signup", web::get().to(google_auth_start))
-            .route("/auth/google/callback", web::get().to(google_auth_callback))
-            .route("/auth/signout", web::get().to(signout))
+            // Auth — rate-limited
+            .service(
+                web::scope("/auth")
+                    .wrap(Governor::new(&auth_governor))
+                    .route("/google", web::get().to(google_auth_start))
+                    .route("/google/login", web::get().to(google_auth_start))
+                    .route("/google/signup", web::get().to(google_auth_start))
+                    .route("/google/callback", web::get().to(google_auth_callback))
+                    .route("/exchange", web::get().to(exchange_code))
+                    .route("/signout", web::get().to(signout))
+            )
             // Users
             .route("/users/me", web::get().to(get_user_api))
             .route("/devices/led", web::post().to(control_led_api))

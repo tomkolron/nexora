@@ -6,7 +6,7 @@ use crate::users::require_auth;
 use super::db::{
     assign_device_room, create_integration, delete_integration, get_integration,
     list_all_integration_devices_for_user, list_integration_devices,
-    list_integration_devices_for_room, list_integrations, reorder_integration_devices,
+    list_integration_devices_for_room, list_integrations, reorder_integration_devices_for_user,
     set_device_state, upsert_integration_device,
 };
 use super::models::{AssignRoomBody, CreateIntegrationBody, ReorderDevicesBody, SendCommandBody};
@@ -14,7 +14,12 @@ use super::sidecar;
 
 // ── List available plugins (from sidecar) ────────────────────────────────────
 
-pub async fn list_plugins_api(_req: HttpRequest) -> HttpResponse {
+pub async fn list_plugins_api(
+    pool: web::Data<DbPool>,
+    req: HttpRequest,
+) -> HttpResponse {
+    let conn = &mut pool.get().expect("db");
+    if let Err(r) = require_auth(&req, conn) { return r; }
     match sidecar::list_plugins().await {
         Ok(plugins) => HttpResponse::Ok().json(plugins),
         Err(e) => {
@@ -49,8 +54,16 @@ pub async fn create_integration_api(
     let conn = &mut pool.get().expect("db");
     let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
 
+    // If the integration uses an ESP32 LAN bridge, record the owning user's ID
+    // in the config so the sidecar can build the correct MQTT topic without
+    // relying on the single-user NEXORA_USER_ID env var.
+    let mut config = body.config.clone();
+    if config.get("bridge_device_id").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false) {
+        config["bridge_user_id"] = serde_json::Value::String(user.id.clone());
+    }
+
     // Validate credentials via sidecar before saving
-    match sidecar::validate(&body.kind, &body.config).await {
+    match sidecar::validate(&body.kind, &config).await {
         Err(e) => {
             return HttpResponse::BadRequest().json(serde_json::json!({"error": e}));
         }
@@ -58,7 +71,7 @@ pub async fn create_integration_api(
     }
 
     let id = Uuid::new_v4().to_string();
-    match create_integration(conn, &id, &user.id, &body.kind, &body.name, &body.config.to_string()) {
+    match create_integration(conn, &id, &user.id, &body.kind, &body.name, &config.to_string()) {
         Ok(_) => HttpResponse::Ok().json(serde_json::json!({ "id": id })),
         Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
     }
@@ -191,13 +204,14 @@ pub async fn list_all_integration_devices_api(
 pub async fn reorder_room_integration_devices_api(
     pool: web::Data<DbPool>,
     req: HttpRequest,
-    path: web::Path<String>,
+    _path: web::Path<String>,
     body: web::Json<ReorderDevicesBody>,
 ) -> HttpResponse {
     let conn = &mut pool.get().expect("db");
-    match require_auth(&req, conn) { Ok(_) => {} Err(r) => return r };
-    match reorder_integration_devices(conn, &body.ids) {
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    match reorder_integration_devices_for_user(conn, &user.id, &body.ids) {
         Ok(_) => HttpResponse::NoContent().finish(),
+        Err(diesel::result::Error::NotFound) => HttpResponse::Forbidden().finish(),
         Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
     }
 }
@@ -257,12 +271,11 @@ pub async fn send_device_command_api(
     ).await {
         Err(e) => HttpResponse::BadRequest().json(serde_json::json!({"error": e})),
         Ok(_) => {
-            let new_state = match body.command.to_uppercase().as_str() {
-                "ON" | "TURNON" => "ON",
-                "OFF" | "TURNOFF" => "OFF",
-                _ => &body.command,
-            };
-            set_device_state(conn, &integration_id, &external_id, new_state).ok();
+            match body.command.to_uppercase().as_str() {
+                "ON" | "TURNON"   => { set_device_state(conn, &integration_id, &external_id, "ON").ok(); }
+                "OFF" | "TURNOFF" => { set_device_state(conn, &integration_id, &external_id, "OFF").ok(); }
+                _ => {} // leave state unchanged; next poll will refresh it
+            }
             HttpResponse::Ok().finish()
         }
     }

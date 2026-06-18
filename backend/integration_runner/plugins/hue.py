@@ -69,7 +69,7 @@ class PhilipsHuePlugin(IntegrationPlugin):
             s = light.get("state", {})
             is_on = bool(s.get("on", False))
             light_type = light.get("type", "")
-            if "Color" in light_type:
+            if light_type in ("Color light", "Extended color light"):
                 bri = round(s.get("bri", 254) / 254 * 100)
                 hue = round(s.get("hue", 0) / 65535 * 360)
                 sat = round(s.get("sat", 254) / 254 * 100)

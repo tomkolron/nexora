@@ -25,3 +25,5 @@ env_logger = "0.11"
 rumqttc = { version = "0.24", features = ["use-native-tls"] }
 rand = "0.8.5"
 url = "2.5.0"
+aes-gcm = "0.10"
+actix-governor = "0.6"
