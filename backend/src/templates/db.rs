@@ -112,6 +112,21 @@ pub fn create_component(
     template_components::table.find(&new.id).first(conn)
 }
 
+/// Verify that a component belongs to a template owned by the given user.
+/// Returns the component if ownership is confirmed.
+pub fn get_component_for_user(
+    conn: &mut SqliteConnection,
+    component_id: &str,
+    user_id: &str,
+) -> QueryResult<Option<TemplateComponent>> {
+    template_components::table
+        .inner_join(templates::table.on(template_components::template_id.eq(templates::id)))
+        .filter(template_components::id.eq(component_id).and(templates::user_id.eq(user_id)))
+        .select(template_components::all_columns)
+        .first(conn)
+        .optional()
+}
+
 pub fn update_component(
     conn: &mut SqliteConnection,
     id: &str,

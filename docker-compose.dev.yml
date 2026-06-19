@@ -79,8 +79,6 @@ services:
       args:
         NEXT_PUBLIC_API_URL: http://localhost:8080
         NEXT_PUBLIC_MQTT_URL: ws://localhost:9001
-        NEXT_PUBLIC_MQTT_USER: ${MQTT_USER}
-        NEXT_PUBLIC_MQTT_PASSWORD: ${MQTT_PASSWORD}
         NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
         NEXT_PUBLIC_REDIRECT_SIGN_IN: http://localhost:3000
         NEXT_PUBLIC_REDIRECT_SIGN_OUT: http://localhost:3000

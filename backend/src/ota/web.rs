@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use crate::db::DbPool;
 use crate::templates::db::{get_managed_device, list_components};
 use crate::templates::models::{ManagedDevice, TemplateComponent};
+use crate::tokens::{create_download_token, verify_download_token};
 use crate::users::require_auth;
 use crate::users::models::User;
 use super::db;
@@ -395,7 +396,7 @@ pub async fn trigger_ota_api(
         return HttpResponse::Gone().json(json!({"error": "build artifact no longer on disk — rebuild first"}));
     }
 
-    let url = format!("{}/firmware/{}/binary", firmware_base_url().trim_end_matches('/'), build.id);
+    let url = format!("{}/firmware/{}/binary?token={}", firmware_base_url().trim_end_matches('/'), build.id, create_download_token(&build.id));
     let expires = chrono::Utc::now().timestamp() + 3600;
     let manifest = json!({
         "build_id": build.id, "version": build.version, "url": url,
@@ -436,10 +437,25 @@ pub async fn ota_status_api(
 
 // ── Firmware download ──────────────────────────────────────────────────────────
 
-pub async fn download_firmware_api(path: web::Path<String>) -> HttpResponse {
+#[derive(Deserialize)]
+pub struct DownloadQuery {
+    pub token: Option<String>,
+}
+
+pub async fn download_firmware_api(path: web::Path<String>, query: web::Query<DownloadQuery>) -> HttpResponse {
     let build_id = path.into_inner();
     if !build_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return HttpResponse::BadRequest().finish();
+    }
+    // Verify download token — prevents unauthenticated access to firmware binaries.
+    let token = match &query.token {
+        Some(t) => t,
+        None => return HttpResponse::Unauthorized().json(json!({"error": "missing download token"})),
+    };
+    match verify_download_token(token) {
+        Ok(token_build_id) if token_build_id == build_id => {}
+        Ok(_) => return HttpResponse::Forbidden().json(json!({"error": "token does not match build"})),
+        Err(e) => return HttpResponse::Unauthorized().json(json!({"error": e})),
     }
     let file = PathBuf::from(firmware_dir()).join(format!("{}.bin", build_id));
     match std::fs::read(&file) {

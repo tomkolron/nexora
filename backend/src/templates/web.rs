@@ -9,9 +9,9 @@ use crate::devices::db::get_device_states_for_device;
 use crate::users::require_auth;
 use super::db::{
     create_component, create_managed_device, create_template, delete_component,
-    decommission_managed_device, delete_managed_device, delete_template, get_managed_device,
-    get_template, list_components, list_managed_devices, list_templates, reorder_home,
-    update_component, update_managed_device, update_template,
+    decommission_managed_device, delete_managed_device, delete_template, get_component_for_user,
+    get_managed_device, get_template, list_components, list_managed_devices, list_templates,
+    reorder_home, update_component, update_managed_device, update_template,
 };
 
 // ── Request bodies ────────────────────────────────────────────────────────────
@@ -152,10 +152,16 @@ pub async fn create_component_api(pool: web::Data<DbPool>, req: HttpRequest, pat
 
 pub async fn update_component_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>, body: web::Json<UpdateComponentBody>) -> HttpResponse {
     let conn = &mut pool.get().expect("db");
-    // Auth check (any authenticated user can update their components)
-    match require_auth(&req, conn) { Ok(_) => {} Err(r) => return r };
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    let component_id = path.into_inner();
+    // Verify the component belongs to a template owned by this user.
+    match get_component_for_user(conn, &component_id, &user.id) {
+        Ok(None) => return HttpResponse::NotFound().finish(),
+        Err(e) => { log::error!("{e}"); return HttpResponse::InternalServerError().finish(); }
+        Ok(Some(_)) => {}
+    }
     let b = &body;
-    match update_component(conn, &path.into_inner(), &b.component_type, &b.label, &b.topic_suffix, b.cmd_suffix.as_deref(), &b.config, b.grid_x, b.grid_y, b.grid_w, b.grid_h) {
+    match update_component(conn, &component_id, &b.component_type, &b.label, &b.topic_suffix, b.cmd_suffix.as_deref(), &b.config, b.grid_x, b.grid_y, b.grid_w, b.grid_h) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => HttpResponse::NoContent().finish(),
         Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
@@ -164,8 +170,15 @@ pub async fn update_component_api(pool: web::Data<DbPool>, req: HttpRequest, pat
 
 pub async fn delete_component_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
     let conn = &mut pool.get().expect("db");
-    match require_auth(&req, conn) { Ok(_) => {} Err(r) => return r };
-    match delete_component(conn, &path.into_inner()) {
+    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    let component_id = path.into_inner();
+    // Verify the component belongs to a template owned by this user.
+    match get_component_for_user(conn, &component_id, &user.id) {
+        Ok(None) => return HttpResponse::NotFound().finish(),
+        Err(e) => { log::error!("{e}"); return HttpResponse::InternalServerError().finish(); }
+        Ok(Some(_)) => {}
+    }
+    match delete_component(conn, &component_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => HttpResponse::NoContent().finish(),
         Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }

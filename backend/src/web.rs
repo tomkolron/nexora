@@ -10,7 +10,7 @@ use crate::integrations::{
     list_integrations_api, list_plugins_api, list_room_integration_devices_api,
     reorder_room_integration_devices_api, send_device_command_api, sync_integration_api,
 };
-use crate::db::{build_pool, run_migrations};
+use crate::db::{build_pool, run_migrations, DbPool};
 use crate::devices::{control_led_api, get_readings_api, insert_sensor_reading, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api, upsert_device_state};
 use crate::ota::{build_firmware_api, download_firmware_api, ota_status_api, trigger_ota_api, upload_firmware_api};
 use crate::templates::{
@@ -23,8 +23,19 @@ use crate::templates::{
 use crate::auth_codes::PendingCodes;
 use crate::users::{exchange_code, get_user_api, google_auth_callback, google_auth_start, signout};
 
-async fn health() -> HttpResponse {
-    HttpResponse::Ok().finish()
+async fn health(pool: web::Data<DbPool>) -> HttpResponse {
+    // Verify DB connectivity: try to get a connection from the pool.
+    let db_ok = pool.get().is_ok();
+    let status = if db_ok { "ok" } else { "degraded" };
+    let body = serde_json::json!({
+        "status": status,
+        "db": if db_ok { "connected" } else { "error" },
+    });
+    if db_ok {
+        HttpResponse::Ok().json(body)
+    } else {
+        HttpResponse::ServiceUnavailable().json(body)
+    }
 }
 
 pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
@@ -105,7 +116,8 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                                         let current = fw.as_ref().and_then(|f| f.current_version.as_deref()).unwrap_or("");
                                         if current != build.version {
                                             let base_url = std::env::var("NEXORA_FIRMWARE_BASE_URL").unwrap_or_else(|_| "https://127.0.0.1:8443".to_string());
-                                            let url = format!("{}/firmware/{}/binary", base_url.trim_end_matches('/'), build.id);
+                                            let dl_token = crate::tokens::create_download_token(&build.id);
+                                            let url = format!("{}/firmware/{}/binary?token={}", base_url.trim_end_matches('/'), build.id, dl_token);
                                             let expires = chrono::Utc::now().timestamp() + 3600;
                                             let manifest = serde_json::json!({
                                                 "build_id": build.id, "version": build.version, "url": url,

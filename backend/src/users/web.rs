@@ -11,6 +11,15 @@ use crate::tokens::{create_token, verify_token};
 use super::db::{create_user, get_user_by_email_and_vendor, get_user_by_id};
 use super::models::{NewUser, User};
 
+// ── Shared HTTP client ───────────────────────────────────────────────────────
+
+/// Reuse a single reqwest::Client across all OAuth calls to avoid re-creating
+/// TLS state on every request.
+fn http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(reqwest::Client::new)
+}
+
 // ── Auth helper ───────────────────────────────────────────────────────────────
 
 pub fn require_auth(req: &HttpRequest, conn: &mut SqliteConnection) -> Result<User, HttpResponse> {
@@ -64,8 +73,7 @@ async fn exchange_code_for_tokens(code: &str) -> Result<GoogleTokenResponse, Str
     let client_secret = std::env::var("GOOGLE_CLIENT_SECRET").expect("GOOGLE_CLIENT_SECRET must be set");
     let redirect_uri = std::env::var("REDIRECT_URI").expect("REDIRECT_URI must be set");
 
-    let client = reqwest::Client::new();
-    let resp = client
+    let resp = http_client()
         .post("https://oauth2.googleapis.com/token")
         .form(&[
             ("code", code),
@@ -82,8 +90,7 @@ async fn exchange_code_for_tokens(code: &str) -> Result<GoogleTokenResponse, Str
 }
 
 async fn get_google_user_info(access_token: &str) -> Result<GoogleUserInfo, String> {
-    let client = reqwest::Client::new();
-    let resp = client
+    let resp = http_client()
         .get("https://www.googleapis.com/oauth2/v2/userinfo")
         .bearer_auth(access_token)
         .send()
