@@ -1,0 +1,1 @@
+ALTER TABLE integration_devices ADD COLUMN position INTEGER NOT NULL DEFAULT 0;

@@ -4,14 +4,14 @@ import { Reorder } from 'framer-motion';
 import { Text } from '@chakra-ui/react';
 import NextLink from 'next/link';
 import NavBar from '@/components/NavBar';
-import NexoraLogo from '@/components/NexoraLogo';
-import LogoutButton from '@/components/LogoutButton';
+import MobileHeader from '@/components/MobileHeader';
 import MobileTabBar from '@/components/MobileTabBar';
 import DraggableRoom from '@/components/DraggableRoom';
 import HomeCommands from '@/components/HomeCommands';
 import {
-  DeviceDashboard, getDeviceDashboard, getTemplate, listDevices, listTemplates, reorderHome,
-  Template, TemplateComponent, useGetUser,
+  DeviceDashboard, getDeviceDashboard, getTemplate, listAllIntegrationDevices,
+  listDevices, listTemplates, reorderHome,
+  IntegrationDevice, Template, TemplateComponent, useGetUser,
 } from '@/lib/api';
 import {
   ActionState, applyActions, applyCommand, buildCatalog, Command,
@@ -32,7 +32,8 @@ export default function DashboardPage() {
 
   const [rooms, setRooms] = useState<Template[]>([]);
   const [dashboards, setDashboards] = useState<Record<string, DeviceDashboard>>({});
-  const [fallbackComponents, setFallbackComponents] = useState<Record<string, TemplateComponent[]>>({});;
+  const [fallbackComponents, setFallbackComponents] = useState<Record<string, TemplateComponent[]>>({});
+  const [intDevices, setIntDevices] = useState<IntegrationDevice[]>([]);
   const [optimisticStates, setOptimisticStates] = useState<Record<string, string>>({});
   const [commands, setCommands] = useState<Command[]>([]);
   const [commandsPos, setCommandsPos] = useState(0);
@@ -57,8 +58,9 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (!user) return;
-    Promise.all([listTemplates(), listDevices()])
-      .then(async ([tmpls, devices]) => {
+    Promise.all([listTemplates(), listDevices(), listAllIntegrationDevices().catch(() => [] as IntegrationDevice[])])
+      .then(async ([tmpls, devices, intDevs]) => {
+        setIntDevices(intDevs);
         setRooms(tmpls);
         const results = await Promise.allSettled(
           devices.map(d => getDeviceDashboard(d.id))
@@ -139,6 +141,17 @@ export default function DashboardPage() {
     [rooms, dashboards]
   );
 
+  const intDevicesByRoom = useMemo(() => {
+    const byRoom: Record<string, IntegrationDevice[]> = {};
+    for (const dev of intDevices) {
+      if (dev.room_id) {
+        if (!byRoom[dev.room_id]) byRoom[dev.room_id] = [];
+        byRoom[dev.room_id].push(dev);
+      }
+    }
+    return byRoom;
+  }, [intDevices]);
+
   // ── Custom commands pinned to home ──────────────────────────────────────────
   const catalog = useMemo(() => flattenCatalog(buildCatalog(rooms, dashboards)), [rooms, dashboards]);
   const homeCommands = useMemo(() => commands.filter(c => c.show_on_home), [commands]);
@@ -206,6 +219,7 @@ export default function DashboardPage() {
             room={it.room}
             board={it.board}
             fallbackComponents={fallbackComponents[it.room.id]}
+            intDevices={intDevicesByRoom[it.room.id]}
             layout={layout}
             online={devOnline}
             connected={FORCE_CONNECTED || (connected && devOnline)}
@@ -255,10 +269,7 @@ export default function DashboardPage() {
           height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden',
         }}>
           {/* Brand row */}
-          <div style={{ padding: '16px 18px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0, borderBottom: '2px solid #21242c' }}>
-            <NexoraLogo />
-            <LogoutButton />
-          </div>
+          <MobileHeader />
 
           {/* Scrollable content */}
           <div style={{ flex: 1, overflowY: 'auto', padding: '16px 16px 18px' }}>

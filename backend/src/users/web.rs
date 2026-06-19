@@ -1,11 +1,11 @@
 use actix_web::{cookie::{time::Duration, Cookie, SameSite}, web, HttpRequest, HttpResponse};
-use diesel::r2d2::{self, ConnectionManager};
 use diesel::sqlite::SqliteConnection;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use log::{error, info};
 
+use crate::auth_codes::PendingCodes;
 use crate::db::DbPool;
 use crate::tokens::{create_token, verify_token};
 use super::db::{create_user, get_user_by_email_and_vendor, get_user_by_id};
@@ -123,6 +123,7 @@ pub async fn google_auth_start(query: web::Query<AuthStartQuery>) -> HttpRespons
 
 pub async fn google_auth_callback(
     pool: web::Data<DbPool>,
+    codes: web::Data<PendingCodes>,
     query: web::Query<HashMap<String, String>>,
 ) -> HttpResponse {
     let code = match query.get("code") {
@@ -182,24 +183,30 @@ pub async fn google_auth_callback(
     let is_mobile = query.get("state").map(|s| s == "mobile").unwrap_or(false);
 
     let token = create_token(&user.id);
-    let cookie = Cookie::build("session_token", token.clone())
-        .http_only(true)
-        .same_site(SameSite::None)
-        .secure(true)
-        .max_age(Duration::days(7))
-        .path("/")
-        .finish();
 
-    let redirect_to = if is_mobile {
-        format!("com.nexora.app://callback?token={}", token)
+    if is_mobile {
+        // Mobile: redirect to the app URL scheme with a short-lived one-time code.
+        // The OS intercepts custom-scheme redirects before any browser cookie store
+        // can process them, so no cookie is set here — the token is delivered via
+        // GET /auth/exchange, which sets the cookie on its own response.
+        let code = uuid::Uuid::new_v4().to_string();
+        codes.insert(code.clone(), token).await;
+        HttpResponse::Found()
+            .append_header(("Location", format!("com.nexora.app://callback?code={}", code)))
+            .finish()
     } else {
-        format!("{}/dashboard", frontend_url)
-    };
-
-    HttpResponse::Found()
-        .cookie(cookie)
-        .append_header(("Location", redirect_to))
-        .finish()
+        let cookie = Cookie::build("session_token", token)
+            .http_only(true)
+            .same_site(SameSite::None)
+            .secure(true)
+            .max_age(Duration::days(7))
+            .path("/")
+            .finish();
+        HttpResponse::Found()
+            .cookie(cookie)
+            .append_header(("Location", format!("{}/dashboard", frontend_url)))
+            .finish()
+    }
 }
 
 pub async fn signout() -> HttpResponse {
@@ -214,6 +221,34 @@ pub async fn signout() -> HttpResponse {
         .cookie(cookie)
         .append_header(("Location", format!("{}/login", frontend_url)))
         .finish()
+}
+
+// ── Mobile auth code exchange ─────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct ExchangeQuery {
+    pub code: String,
+}
+
+pub async fn exchange_code(
+    codes: web::Data<PendingCodes>,
+    query: web::Query<ExchangeQuery>,
+) -> HttpResponse {
+    match codes.consume(&query.code).await {
+        Some(token) => {
+            let cookie = Cookie::build("session_token", token.clone())
+                .http_only(true)
+                .same_site(SameSite::None)
+                .secure(true)
+                .max_age(Duration::days(7))
+                .path("/")
+                .finish();
+            HttpResponse::Ok()
+                .cookie(cookie)
+                .json(json!({"token": token}))
+        }
+        None => HttpResponse::Unauthorized().json(json!({"error": "invalid or expired code"})),
+    }
 }
 
 // ── Get current user ──────────────────────────────────────────────────────────

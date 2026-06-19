@@ -2,15 +2,31 @@
 # docker compose --env-file .env.development -f docker-compose.dev.yml up -d --build
 
 services:
+  integration_runner:
+    build: ./backend/integration_runner
+    ports:
+      - "8765:8765"
+    environment:
+      INTEGRATION_RUNNER_PORT: 8765
+      MQTT_HOST: mosquitto
+      MQTT_PORT: 1883
+      MQTT_USER: ${MQTT_USER}
+      MQTT_PASSWORD: ${MQTT_PASSWORD}
+      MQTT_TLS: "0"
+    restart: unless-stopped
+
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
     ports:
       - "8080:8080"
+    depends_on:
+      - integration_runner
     environment:
       HOST: 0.0.0.0
       PORT: 8080
+      INTEGRATION_RUNNER_URL: http://integration_runner:8765
       DATABASE_URL: /data/nexora.db
       MQTT_HOST: mosquitto
       MQTT_PORT: 1883

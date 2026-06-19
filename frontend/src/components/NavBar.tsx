@@ -9,6 +9,7 @@ const links = [
   { href: '/commands', label: 'Commands' },
   { href: '/rooms', label: 'Rooms' },
   { href: '/devices', label: 'Devices' },
+  { href: '/integrations', label: 'Integrations' },
 ];
 
 export default function NavBar() {
@@ -17,12 +18,12 @@ export default function NavBar() {
     <nav style={{
       display: 'flex', alignItems: 'center',
       padding: '16px 24px', borderBottom: '2px solid #21242c',
-      gap: 0, background: '#0e0f13',
+      background: '#0e0f13',
     }}>
-      <NextLink href="/dashboard" style={{ textDecoration: 'none', marginRight: 12 }}>
+      <NextLink href="/dashboard" style={{ textDecoration: 'none', marginRight: 20 }}>
         <NexoraLogo />
       </NextLink>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 0, marginLeft: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center' }}>
         {links.map(l => {
           const active = pathname.startsWith(l.href);
           return (

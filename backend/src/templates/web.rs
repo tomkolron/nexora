@@ -121,7 +121,10 @@ pub async fn update_template_api(pool: web::Data<DbPool>, req: HttpRequest, path
 pub async fn delete_template_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
     let conn = &mut pool.get().expect("db");
     let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
-    match delete_template(conn, &path.into_inner(), &user.id) {
+    let template_id = path.into_inner();
+    // Unassign integration devices so they survive room deletion.
+    crate::integrations::db::unassign_integration_devices_from_room(conn, &template_id).ok();
+    match delete_template(conn, &template_id, &user.id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => HttpResponse::NoContent().finish(),
         Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }

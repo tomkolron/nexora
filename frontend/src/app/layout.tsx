@@ -32,10 +32,25 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     const listenerPromise = CapApp.addListener('appUrlOpen', async (event) => {
       if (event.url.startsWith('com.nexora.app://callback')) {
         const url = new URL(event.url);
-        const token = url.searchParams.get('token');
-        if (token) await storeSessionToken(token);
+        const code = url.searchParams.get('code');
+        let authed = false;
+        if (code) {
+          try {
+            // Exchange the short-lived one-time code for a session token.
+            const apiBase = process.env.NEXT_PUBLIC_API_URL ?? '';
+            const res = await fetch(`${apiBase}/auth/exchange?code=${encodeURIComponent(code)}`, {
+              credentials: 'include',
+            });
+            if (res.ok) {
+              const { token } = await res.json();
+              if (token) { await storeSessionToken(token); authed = true; }
+            }
+          } catch {
+            // Network error — fall through to login redirect below.
+          }
+        }
         await Browser.close();
-        router.replace('/dashboard');
+        router.replace(authed ? '/dashboard' : '/login');
       }
     });
 

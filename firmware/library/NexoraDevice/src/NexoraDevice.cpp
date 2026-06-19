@@ -1,5 +1,6 @@
 #include "NexoraDevice.h"
 #include "NexoraOTA.h"
+#include "NexoraBridge.h"
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <time.h>
@@ -68,6 +69,12 @@ NexoraDevice::NexoraDevice(const DeviceOptions& opts)
   if (_opts.fwVersion == nullptr)   _opts.fwVersion = "0.0.0";
   if (_opts.sensorIntervalMs == 0)  _opts.sensorIntervalMs = 15000;
   if (_opts.reconnectDelayMs == 0)  _opts.reconnectDelayMs = 2000;
+}
+
+// ── Bridge ────────────────────────────────────────────────────────────────────
+
+void NexoraDevice::enableBridge() {
+  if (!_bridge) _bridge = new NexoraBridge(*this);
 }
 
 // ── Component registration ────────────────────────────────────────────────────
@@ -209,7 +216,7 @@ void NexoraDevice::begin() {
 
   _client.setServer(_broker.c_str(), _mqttPort);
   _client.setCallback(mqttTrampoline);
-  _client.setBufferSize(1024); // headroom for the OTA command payload
+  _client.setBufferSize(_bridge ? 8192 : 1024);
 
   _ota = new NexoraOTA(*this);
 
@@ -243,6 +250,7 @@ void NexoraDevice::loop() {
 
   if (!_client.connected()) reconnect();
   _client.loop();
+  if (_bridge) _bridge->loop();
 
   uint32_t now = millis();
   if (now - _lastSensorMs >= _opts.sensorIntervalMs) {
@@ -315,6 +323,7 @@ void NexoraDevice::subscribeAll() {
   _client.subscribe(topic("ping").c_str());
   _client.subscribe(topic("ota/cmd").c_str());
   _client.subscribe(topic("nvs_clear").c_str());
+  if (_bridge) _bridge->subscribe();
   for (size_t i = 0; i < _count; i++) {
     const Component& c = _components[i];
     switch (c.type) {
@@ -347,6 +356,7 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
 
   if (suffix == "ping") { _client.publish(topic("pong").c_str(), "1", false); return; }
   if (suffix == "ota/cmd") { if (_ota) _ota->handleCommand(msg); return; }
+  if (suffix == "bridge/req") { if (_bridge) _bridge->onRequest(msg); return; }
   if (suffix == "nvs_clear") {
     Serial.println("[nexora] nvs_clear received — erasing credentials and restarting");
     Preferences prefs;

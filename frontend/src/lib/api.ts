@@ -217,6 +217,105 @@ export const getDeviceReadings = async (deviceId: string, topic: string, since: 
   return res.data;
 };
 
+// ── Integrations ──────────────────────────────────────────────────────────────
+
+export type Integration = {
+  id: string;
+  user_id: string;
+  kind: string;
+  name: string;
+  config: string;
+  status: 'pending' | 'connected' | 'error';
+  error: string | null;
+  created_at: string;
+};
+
+export type IntegrationDevice = {
+  id: string;
+  integration_id: string;
+  external_id: string;
+  name: string;
+  device_type: string;
+  state: string | null;
+  updated_at: string | null;
+  room_id: string | null;
+};
+
+export type IntegrationPlugin = {
+  id: string;
+  name: string;
+  description: string;
+  credentials_fields: {
+    key: string;
+    label: string;
+    secret: boolean;
+    placeholder: string;
+    required: boolean;
+  }[];
+};
+
+export const listIntegrationPlugins = async (): Promise<IntegrationPlugin[]> => {
+  const res = await api.get('/integrations/plugins');
+  return res.data;
+};
+
+export const listIntegrations = async (): Promise<Integration[]> => {
+  const res = await api.get('/integrations');
+  return res.data;
+};
+
+export const createIntegration = async (body: {
+  kind: string; name: string; config: Record<string, string>;
+}): Promise<{ id: string }> => {
+  const res = await api.post('/integrations', body);
+  return res.data;
+};
+
+export const deleteIntegration = async (id: string): Promise<void> => {
+  await api.delete(`/integrations/${id}`);
+};
+
+export const listIntegrationDevices = async (id: string): Promise<IntegrationDevice[]> => {
+  const res = await api.get(`/integrations/${id}/devices`);
+  return res.data;
+};
+
+export const listAllIntegrationDevices = async (): Promise<IntegrationDevice[]> => {
+  const res = await api.get('/integrations/all-devices');
+  return res.data;
+};
+
+export const listRoomIntegrationDevices = async (roomId: string): Promise<IntegrationDevice[]> => {
+  const res = await api.get(`/rooms/${roomId}/integration-devices`);
+  return res.data;
+};
+
+export const assignIntegrationDeviceRoom = async (
+  integrationId: string,
+  externalId: string,
+  roomId: string | null,
+): Promise<void> => {
+  await api.put(`/integrations/${integrationId}/devices/${externalId}/room`, { room_id: roomId });
+};
+
+export const syncIntegration = async (id: string): Promise<IntegrationDevice[]> => {
+  const res = await api.post(`/integrations/${id}/sync`);
+  return res.data;
+};
+
+export const sendIntegrationDeviceCommand = async (
+  integrationId: string,
+  externalId: string,
+  command: string,
+  params?: Record<string, unknown>,
+): Promise<void> => {
+  await api.post(`/integrations/${integrationId}/devices/${externalId}/command`, { command, params });
+};
+
+export const reorderIntegrationDevices = async (roomId: string, ids: string[]): Promise<void> => {
+  await api.put(`/rooms/${roomId}/integration-devices/order`, { ids });
+};
+
 // ── OTA ───────────────────────────────────────────────────────────────────────
 
 export type FirmwareBuild = {

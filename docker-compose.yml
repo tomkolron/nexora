@@ -1,4 +1,17 @@
 services:
+  integration_runner:
+    build: ./backend/integration_runner
+    environment:
+      INTEGRATION_RUNNER_PORT: 8765
+      MQTT_HOST: mosquitto
+      MQTT_PORT: 1883
+      MQTT_USER: ${MQTT_USER}
+      MQTT_PASSWORD: ${MQTT_PASSWORD}
+      MQTT_TLS: "0"
+    restart: unless-stopped
+    networks:
+      - app-network
+
   nginx:
     image: nginx:alpine
     ports:
@@ -19,9 +32,12 @@ services:
 
   backend:
     build: ./backend
+    depends_on:
+      - integration_runner
     environment:
       HOST: 0.0.0.0
       PORT: 8080
+      INTEGRATION_RUNNER_URL: http://integration_runner:8765
       DATABASE_URL: /data/nexora.db
       MQTT_HOST: mosquitto
       MQTT_PORT: 1883

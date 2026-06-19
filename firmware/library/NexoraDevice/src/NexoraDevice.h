@@ -8,6 +8,7 @@
 
 #include "NexoraConfig.h"
 #include "NexoraBLEProv.h"
+#include "NexoraBridge.h"
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
 
@@ -54,6 +55,11 @@ public:
   // Internal MQTT message entry point (invoked by the C-style trampoline).
   void onMqttMessage(char* topic, uint8_t* payload, unsigned int length);
 
+  // Enable HTTP-over-MQTT bridge mode. Call before begin().
+  // The device will forward HTTP requests arriving on bridge/req to local LAN
+  // devices and publish the response back on bridge/res.
+  void enableBridge();
+
 private:
   void startWifi();          // non-blocking: kicks off the connection
   void onWifiConnected();    // one-shot when the link comes up (time + TLS)
@@ -89,6 +95,7 @@ private:
   bool             _bleFallbackActive = false;
   NexoraOTA*       _ota = nullptr;
   NexoraBLEProv*   _bleProv = nullptr;
+  NexoraBridge*    _bridge = nullptr;
   PhysicalButton   _buttons[NEXORA_MAX_COMPONENTS];
   size_t           _buttonCount = 0;
   String           _toggleStates[NEXORA_MAX_COMPONENTS]; // parallel to _components; "ON"/"OFF"

@@ -1,8 +1,15 @@
 use actix_cors::Cors;
+use actix_governor::{Governor, GovernorConfigBuilder};
 use actix_web::{http, web, App, HttpResponse, HttpServer};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, TlsConfiguration, Transport};
 
 use crate::commands::{create_command_api, delete_command_api, list_commands_api, update_command_api};
+use crate::integrations::{
+    assign_device_room_api, create_integration_api, delete_integration_api,
+    list_all_integration_devices_api, list_integration_devices_api,
+    list_integrations_api, list_plugins_api, list_room_integration_devices_api,
+    reorder_room_integration_devices_api, send_device_command_api, sync_integration_api,
+};
 use crate::db::{build_pool, run_migrations};
 use crate::devices::{control_led_api, get_readings_api, insert_sensor_reading, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api, upsert_device_state};
 use crate::ota::{build_firmware_api, download_firmware_api, ota_status_api, trigger_ota_api, upload_firmware_api};
@@ -13,7 +20,8 @@ use crate::templates::{
     list_devices_api, list_templates_api, reorder_templates_api,
     update_component_api, update_device_api, update_template_api,
 };
-use crate::users::{get_user_api, google_auth_callback, google_auth_start, signout};
+use crate::auth_codes::PendingCodes;
+use crate::users::{exchange_code, get_user_api, google_auth_callback, google_auth_start, signout};
 
 async fn health() -> HttpResponse {
     HttpResponse::Ok().finish()
@@ -22,6 +30,19 @@ async fn health() -> HttpResponse {
 pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     let pool = build_pool();
     run_migrations(&pool);
+
+    if std::env::var("NEXORA_ENCRYPTION_KEY").is_err() {
+        log::warn!("[crypto] NEXORA_ENCRYPTION_KEY not set — integration credentials will be stored in plaintext");
+    }
+
+    let pending_codes = web::Data::new(PendingCodes::new());
+
+    // Rate limit: max ~10 requests/minute per IP on auth endpoints.
+    let auth_governor = GovernorConfigBuilder::default()
+        .seconds_per_request(6) // 1 req/6 s = 10/min sustained
+        .burst_size(5)
+        .finish()
+        .unwrap();
 
     // ── MQTT client ───────────────────────────────────────────────────────────
     let mqtt_host = std::env::var("MQTT_HOST").unwrap_or_else(|_| "localhost".to_string());
@@ -62,7 +83,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                                 _ => {
                                     if suffix == "log" {
                                         log::debug!("[device] {device_id}: {payload}");
-                                    } else if suffix != "status" && suffix != "pong" && !payload.is_empty() {
+                                    } else if suffix != "status" && suffix != "pong" && !suffix.starts_with("bridge/") && !payload.is_empty() {
                                         let key = format!("{}/{}", device_id, suffix);
                                         upsert_device_state(&mut conn, user_id, &key, payload).ok();
                                         if let Ok(val) = payload.parse::<f64>() {
@@ -110,11 +131,15 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
         }
     });
 
+    // Start background integration polling (every 30 s)
+    crate::integrations::start_polling(pool.clone());
+
     let mqtt_data = web::Data::new(mqtt_client);
 
     log::info!("Starting Nexora API at http://{}:{}", host, port);
 
     HttpServer::new(move || {
+        let auth_governor = auth_governor.clone();
         let frontend_url = std::env::var("FRONTEND_URL")
             .ok()
             .filter(|s| !s.is_empty())
@@ -135,14 +160,23 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .wrap(cors)
             .app_data(web::Data::new(pool.clone()))
             .app_data(mqtt_data.clone())
+            .app_data(pending_codes.clone())
             .app_data(web::PayloadConfig::new(16 * 1024 * 1024)) // firmware uploads (~1MB)
             .route("/health", web::get().to(health))
-            // Auth
-            .route("/auth/google", web::get().to(google_auth_start))
-            .route("/auth/google/login", web::get().to(google_auth_start))
-            .route("/auth/google/signup", web::get().to(google_auth_start))
-            .route("/auth/google/callback", web::get().to(google_auth_callback))
-            .route("/auth/signout", web::get().to(signout))
+            // Auth — rate-limited (OAuth initiation and callback only)
+            .service(
+                web::scope("/auth")
+                    .wrap(Governor::new(&auth_governor))
+                    .route("/google", web::get().to(google_auth_start))
+                    .route("/google/login", web::get().to(google_auth_start))
+                    .route("/google/signup", web::get().to(google_auth_start))
+                    .route("/google/callback", web::get().to(google_auth_callback))
+                    .route("/signout", web::get().to(signout))
+            )
+            // Exchange is outside the rate-limited scope: it's protected by the
+            // unguessable UUID code, and the mobile app calls it immediately after
+            // the callback redirect — a shared rate limit would cause spurious 429s.
+            .route("/auth/exchange", web::get().to(exchange_code))
             // Users
             .route("/users/me", web::get().to(get_user_api))
             .route("/devices/led", web::post().to(control_led_api))
@@ -176,6 +210,18 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .route("/commands", web::post().to(create_command_api))
             .route("/commands/{id}", web::put().to(update_command_api))
             .route("/commands/{id}", web::delete().to(delete_command_api))
+            // Integrations
+            .route("/integrations/plugins", web::get().to(list_plugins_api))
+            .route("/integrations/all-devices", web::get().to(list_all_integration_devices_api))
+            .route("/integrations", web::get().to(list_integrations_api))
+            .route("/integrations", web::post().to(create_integration_api))
+            .route("/integrations/{id}", web::delete().to(delete_integration_api))
+            .route("/integrations/{id}/devices", web::get().to(list_integration_devices_api))
+            .route("/integrations/{id}/sync", web::post().to(sync_integration_api))
+            .route("/integrations/{id}/devices/{device_id}/room", web::put().to(assign_device_room_api))
+            .route("/integrations/{id}/devices/{device_id}/command", web::post().to(send_device_command_api))
+            .route("/rooms/{room_id}/integration-devices", web::get().to(list_room_integration_devices_api))
+            .route("/rooms/{room_id}/integration-devices/order", web::put().to(reorder_room_integration_devices_api))
             // MQTT auth (internal — called by mosquitto-go-auth)
             .route("/mqtt/auth", web::post().to(mqtt_auth_api))
             .route("/mqtt/superuser", web::post().to(mqtt_superuser_api))
