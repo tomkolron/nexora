@@ -47,7 +47,13 @@ class GoveePlugin(IntegrationPlugin):
 
     async def send_command(self, config, device_id, command, params={}):
         sku = params.get("sku", "")
-        value = 1 if command.upper() == "ON" else 0
+        cmd = command.upper()
+        if cmd in ("ON", "TURNON"):
+            value = 1
+        elif cmd in ("OFF", "TURNOFF"):
+            value = 0
+        else:
+            raise ValueError(f"Govee only supports on/off commands, got: {command!r}")
         payload = {
             "requestId": "nexora",
             "payload": {

@@ -9,7 +9,7 @@ use super::db::{
     list_integration_devices_for_room, list_integrations, reorder_integration_devices_for_user,
     set_device_state, upsert_integration_device,
 };
-use super::models::{AssignRoomBody, CreateIntegrationBody, ReorderDevicesBody, SendCommandBody};
+use super::models::{AssignRoomBody, CreateIntegrationBody, IntegrationSummary, ReorderDevicesBody, SendCommandBody};
 use super::sidecar;
 
 // ── List available plugins (from sidecar) ────────────────────────────────────
@@ -39,7 +39,7 @@ pub async fn list_integrations_api(
     let conn = &mut pool.get().expect("db");
     let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
     match list_integrations(conn, &user.id) {
-        Ok(rows) => HttpResponse::Ok().json(rows),
+        Ok(rows) => HttpResponse::Ok().json(rows.into_iter().map(IntegrationSummary::from).collect::<Vec<_>>()),
         Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
     }
 }
@@ -179,6 +179,19 @@ pub async fn assign_device_room_api(
         Ok(None) => return HttpResponse::NotFound().finish(),
         Err(e) => { log::error!("{e}"); return HttpResponse::InternalServerError().finish(); }
         Ok(Some(_)) => {}
+    }
+
+    // Verify the target room belongs to the authenticated user before assigning.
+    if let Some(ref rid) = body.room_id {
+        use crate::schema::templates;
+        use diesel::prelude::*;
+        let owned: bool = templates::table
+            .filter(templates::id.eq(rid).and(templates::user_id.eq(&user.id)))
+            .count()
+            .get_result::<i64>(conn)
+            .map(|c| c > 0)
+            .unwrap_or(false);
+        if !owned { return HttpResponse::NotFound().finish(); }
     }
 
     match assign_device_room(conn, &integration_id, &external_id, body.room_id.as_deref()) {

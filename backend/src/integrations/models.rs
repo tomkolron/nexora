@@ -2,7 +2,7 @@ use chrono::NaiveDateTime;
 use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 
-#[derive(Queryable, Selectable, Serialize, Debug, Clone)]
+#[derive(Queryable, Selectable, Debug, Clone)]
 #[diesel(table_name = crate::schema::integrations)]
 pub struct Integration {
     pub id: String,
@@ -13,6 +13,30 @@ pub struct Integration {
     pub status: String,
     pub error: Option<String>,
     pub created_at: NaiveDateTime,
+}
+
+/// API response shape for listing integrations — config (credentials) intentionally excluded.
+#[derive(Serialize, Debug)]
+pub struct IntegrationSummary {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub created_at: NaiveDateTime,
+}
+
+impl From<Integration> for IntegrationSummary {
+    fn from(i: Integration) -> Self {
+        IntegrationSummary {
+            id: i.id,
+            kind: i.kind,
+            name: i.name,
+            status: i.status,
+            error: i.error,
+            created_at: i.created_at,
+        }
+    }
 }
 
 #[derive(Insertable)]

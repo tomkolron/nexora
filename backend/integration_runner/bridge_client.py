@@ -13,10 +13,10 @@ Usage in plugins (drop-in for httpx.AsyncClient):
 If config["bridge_device_id"] is absent or empty, returns a plain httpx.AsyncClient.
 
 Required env vars when bridge is in use:
-  MQTT_BROKER      — broker hostname (e.g. iot.yourapp.com)
+  MQTT_HOST        — broker hostname (e.g. iot.yourapp.com)
   MQTT_PORT        — default 8883
   MQTT_USER        — MQTT username
-  MQTT_PASS        — MQTT password
+  MQTT_PASSWORD    — MQTT password
   NEXORA_USER_ID   — the user's Nexora account ID (used to build the MQTT topic)
   MQTT_TLS         — 1 (default) or 0 for plain-text broker
   MQTT_CA_CERT     — (optional) path to CA cert file; omit to use system CAs
@@ -33,10 +33,10 @@ from uuid import uuid4
 
 import httpx
 
-MQTT_BROKER    = os.environ.get("MQTT_BROKER", "")
+MQTT_BROKER    = os.environ.get("MQTT_HOST", "")
 MQTT_PORT      = int(os.environ.get("MQTT_PORT", "8883"))
 MQTT_USER      = os.environ.get("MQTT_USER", "")
-MQTT_PASS      = os.environ.get("MQTT_PASS", "")
+MQTT_PASS      = os.environ.get("MQTT_PASSWORD", "")
 MQTT_TLS       = os.environ.get("MQTT_TLS", "1") == "1"
 MQTT_CA_CERT   = os.environ.get("MQTT_CA_CERT", "")
 NEXORA_USER_ID = os.environ.get("NEXORA_USER_ID", "")
@@ -132,11 +132,16 @@ class BridgeHttpClient:
             tls_context=tls_ctx,
         ) as client:
             await client.subscribe(self._res_topic)
+            # Start listener as a task BEFORE publishing so no response can arrive
+            # before we're watching — on a fast LAN the ESP32 can reply before the
+            # broker would register a subscribe issued after publish.
+            listen_task = asyncio.ensure_future(_listen(client))
             await client.publish(self._req_topic, payload)
             try:
                 # +3s gives the ESP32 headroom beyond its own HTTP timeout.
-                await asyncio.wait_for(_listen(client), timeout=timeout + 3)
+                await asyncio.wait_for(listen_task, timeout=timeout + 3)
             except asyncio.TimeoutError:
+                listen_task.cancel()
                 raise TimeoutError(
                     f"Bridge device '{self._device_id}' did not respond within {timeout:.0f}s. "
                     "Verify the device is online and bridge mode is enabled (dev.enableBridge())."

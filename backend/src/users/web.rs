@@ -1,5 +1,4 @@
 use actix_web::{cookie::{time::Duration, Cookie, SameSite}, web, HttpRequest, HttpResponse};
-use diesel::r2d2::{self, ConnectionManager};
 use diesel::sqlite::SqliteConnection;
 use serde::Deserialize;
 use serde_json::json;

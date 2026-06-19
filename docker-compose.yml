@@ -3,6 +3,11 @@ services:
     build: ./backend/integration_runner
     environment:
       INTEGRATION_RUNNER_PORT: 8765
+      MQTT_HOST: mosquitto
+      MQTT_PORT: 1883
+      MQTT_USER: ${MQTT_USER}
+      MQTT_PASSWORD: ${MQTT_PASSWORD}
+      MQTT_TLS: "0"
     restart: unless-stopped
     networks:
       - app-network
