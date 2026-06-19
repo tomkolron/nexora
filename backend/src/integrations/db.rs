@@ -9,7 +9,12 @@ use super::models::{Integration, IntegrationDevice, NewIntegration, UpsertIntegr
 fn decrypt_integration(mut i: Integration) -> Integration {
     match decrypt_config(&i.config) {
         Ok(plain) => i.config = plain,
-        Err(e) => log::error!("[crypto] failed to decrypt config for integration {}: {e}", i.id),
+        Err(e) => {
+            // Replace the ciphertext blob with an empty config so callers get
+            // parseable-but-empty JSON rather than forwarding enc:… to the sidecar.
+            log::error!("[crypto] failed to decrypt config for integration {} — check NEXORA_ENCRYPTION_KEY: {e}", i.id);
+            i.config = "{}".to_string();
+        }
     }
     i
 }
@@ -177,12 +182,14 @@ pub fn list_integration_devices_for_room(
 pub fn reorder_integration_devices_for_user(
     conn: &mut SqliteConnection,
     user_id: &str,
+    room_id: &str,
     ids: &[String],
 ) -> Result<(), diesel::result::Error> {
-    // Verify every supplied ID belongs to this user before touching any rows.
+    // Verify every supplied ID belongs to this user AND this room before touching any rows.
     let owned: Vec<String> = integration_devices::table
         .inner_join(integrations::table)
         .filter(integrations::user_id.eq(user_id))
+        .filter(integration_devices::room_id.eq(room_id))
         .filter(integration_devices::id.eq_any(ids))
         .select(integration_devices::id)
         .load(conn)?;

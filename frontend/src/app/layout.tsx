@@ -33,20 +33,24 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       if (event.url.startsWith('com.nexora.app://callback')) {
         const url = new URL(event.url);
         const code = url.searchParams.get('code');
+        let authed = false;
         if (code) {
-          // Exchange the short-lived code for a session token.
-          // The code is single-use and expires in 60 s.
-          const apiBase = process.env.NEXT_PUBLIC_API_URL ?? '';
-          const res = await fetch(`${apiBase}/auth/exchange?code=${encodeURIComponent(code)}`, {
-            credentials: 'include',
-          });
-          if (res.ok) {
-            const { token } = await res.json();
-            if (token) await storeSessionToken(token);
+          try {
+            // Exchange the short-lived one-time code for a session token.
+            const apiBase = process.env.NEXT_PUBLIC_API_URL ?? '';
+            const res = await fetch(`${apiBase}/auth/exchange?code=${encodeURIComponent(code)}`, {
+              credentials: 'include',
+            });
+            if (res.ok) {
+              const { token } = await res.json();
+              if (token) { await storeSessionToken(token); authed = true; }
+            }
+          } catch {
+            // Network error — fall through to login redirect below.
           }
         }
         await Browser.close();
-        router.replace('/dashboard');
+        router.replace(authed ? '/dashboard' : '/login');
       }
     });
 

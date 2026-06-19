@@ -54,10 +54,12 @@ pub async fn create_integration_api(
     let conn = &mut pool.get().expect("db");
     let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
 
-    // If the integration uses an ESP32 LAN bridge, record the owning user's ID
-    // in the config so the sidecar can build the correct MQTT topic without
-    // relying on the single-user NEXORA_USER_ID env var.
     let mut config = body.config.clone();
+    // Always strip any caller-supplied bridge_user_id to prevent impersonation,
+    // then inject the authenticated user's own ID when a bridge device is configured.
+    if let Some(obj) = config.as_object_mut() {
+        obj.remove("bridge_user_id");
+    }
     if config.get("bridge_device_id").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false) {
         config["bridge_user_id"] = serde_json::Value::String(user.id.clone());
     }
@@ -204,12 +206,13 @@ pub async fn list_all_integration_devices_api(
 pub async fn reorder_room_integration_devices_api(
     pool: web::Data<DbPool>,
     req: HttpRequest,
-    _path: web::Path<String>,
+    path: web::Path<String>,
     body: web::Json<ReorderDevicesBody>,
 ) -> HttpResponse {
     let conn = &mut pool.get().expect("db");
     let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
-    match reorder_integration_devices_for_user(conn, &user.id, &body.ids) {
+    let room_id = path.into_inner();
+    match reorder_integration_devices_for_user(conn, &user.id, &room_id, &body.ids) {
         Ok(_) => HttpResponse::NoContent().finish(),
         Err(diesel::result::Error::NotFound) => HttpResponse::Forbidden().finish(),
         Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }

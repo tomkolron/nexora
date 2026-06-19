@@ -163,7 +163,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .app_data(pending_codes.clone())
             .app_data(web::PayloadConfig::new(16 * 1024 * 1024)) // firmware uploads (~1MB)
             .route("/health", web::get().to(health))
-            // Auth — rate-limited
+            // Auth — rate-limited (OAuth initiation and callback only)
             .service(
                 web::scope("/auth")
                     .wrap(Governor::new(&auth_governor))
@@ -171,9 +171,12 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                     .route("/google/login", web::get().to(google_auth_start))
                     .route("/google/signup", web::get().to(google_auth_start))
                     .route("/google/callback", web::get().to(google_auth_callback))
-                    .route("/exchange", web::get().to(exchange_code))
                     .route("/signout", web::get().to(signout))
             )
+            // Exchange is outside the rate-limited scope: it's protected by the
+            // unguessable UUID code, and the mobile app calls it immediately after
+            // the callback redirect — a shared rate limit would cause spurious 429s.
+            .route("/auth/exchange", web::get().to(exchange_code))
             // Users
             .route("/users/me", web::get().to(get_user_api))
             .route("/devices/led", web::post().to(control_led_api))

@@ -184,28 +184,30 @@ pub async fn google_auth_callback(
     let is_mobile = query.get("state").map(|s| s == "mobile").unwrap_or(false);
 
     let token = create_token(&user.id);
-    let cookie = Cookie::build("session_token", token.clone())
-        .http_only(true)
-        .same_site(SameSite::None)
-        .secure(true)
-        .max_age(Duration::days(7))
-        .path("/")
-        .finish();
 
-    let redirect_to = if is_mobile {
-        // Pass a short-lived one-time code instead of the full JWT in the URL.
-        // The mobile app calls GET /auth/exchange?code=<code> to swap it for a token.
+    if is_mobile {
+        // Mobile: redirect to the app URL scheme with a short-lived one-time code.
+        // The OS intercepts custom-scheme redirects before any browser cookie store
+        // can process them, so no cookie is set here — the token is delivered via
+        // GET /auth/exchange, which sets the cookie on its own response.
         let code = uuid::Uuid::new_v4().to_string();
         codes.insert(code.clone(), token).await;
-        format!("com.nexora.app://callback?code={}", code)
+        HttpResponse::Found()
+            .append_header(("Location", format!("com.nexora.app://callback?code={}", code)))
+            .finish()
     } else {
-        format!("{}/dashboard", frontend_url)
-    };
-
-    HttpResponse::Found()
-        .cookie(cookie)
-        .append_header(("Location", redirect_to))
-        .finish()
+        let cookie = Cookie::build("session_token", token)
+            .http_only(true)
+            .same_site(SameSite::None)
+            .secure(true)
+            .max_age(Duration::days(7))
+            .path("/")
+            .finish();
+        HttpResponse::Found()
+            .cookie(cookie)
+            .append_header(("Location", format!("{}/dashboard", frontend_url)))
+            .finish()
+    }
 }
 
 pub async fn signout() -> HttpResponse {
