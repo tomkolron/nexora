@@ -4,8 +4,7 @@ pip install aiohue
 """
 import json
 
-import httpx
-
+from bridge_client import make_http_client
 from plugin_base import CredentialField, IntegrationPlugin, PluginDevice
 
 _TYPE_MAP = {
@@ -31,7 +30,7 @@ class PhilipsHuePlugin(IntegrationPlugin):
         return f"http://{config['bridge_ip']}/api/{config['username']}"
 
     async def validate(self, config):
-        async with httpx.AsyncClient() as c:
+        async with make_http_client(config) as c:
             r = await c.get(f"{self._base(config)}/config", timeout=5.0)
             if r.status_code != 200:
                 raise ValueError("Cannot reach Hue bridge — check IP and username")
@@ -40,7 +39,7 @@ class PhilipsHuePlugin(IntegrationPlugin):
                 raise ValueError(f"Hue auth error: {data[0]['error']['description']}")
 
     async def list_devices(self, config):
-        async with httpx.AsyncClient() as c:
+        async with make_http_client(config) as c:
             r = await c.get(f"{self._base(config)}/lights", timeout=5.0)
             r.raise_for_status()
         lights = r.json()
@@ -56,7 +55,7 @@ class PhilipsHuePlugin(IntegrationPlugin):
         return out
 
     async def get_states(self, config, device_ids):
-        async with httpx.AsyncClient() as c:
+        async with make_http_client(config) as c:
             r = await c.get(f"{self._base(config)}/lights", timeout=5.0)
             if r.status_code != 200:
                 return {}
@@ -105,7 +104,7 @@ class PhilipsHuePlugin(IntegrationPlugin):
                 payload["sat"] = int(float(params["sat"]) / 100 * 254)
         else:
             raise ValueError(f"Unknown command: {command}")
-        async with httpx.AsyncClient() as c:
+        async with make_http_client(config) as c:
             r = await c.put(
                 f"{self._base(config)}/lights/{device_id}/state",
                 json=payload,

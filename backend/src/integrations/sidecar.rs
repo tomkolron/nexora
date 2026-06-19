@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
@@ -7,11 +8,15 @@ fn url() -> String {
         .unwrap_or_else(|_| "http://localhost:8765".to_string())
 }
 
-fn client() -> Client {
-    Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .expect("reqwest client")
+static SIDECAR_CLIENT: OnceLock<Client> = OnceLock::new();
+
+fn client() -> &'static Client {
+    SIDECAR_CLIENT.get_or_init(|| {
+        Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .expect("reqwest client")
+    })
 }
 
 #[derive(Deserialize, Serialize, Clone)]

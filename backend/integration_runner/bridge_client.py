@@ -136,6 +136,10 @@ class BridgeHttpClient:
             # before we're watching — on a fast LAN the ESP32 can reply before the
             # broker would register a subscribe issued after publish.
             listen_task = asyncio.ensure_future(_listen(client))
+            # Yield to the event loop so _listen's `async for` begins iterating
+            # before the publish fires; without this sleep(0) the task is scheduled
+            # but not yet running when the PUBLISH packet leaves the socket.
+            await asyncio.sleep(0)
             await client.publish(self._req_topic, payload)
             try:
                 # +3s gives the ESP32 headroom beyond its own HTTP timeout.
@@ -221,6 +225,6 @@ def make_http_client(config: dict) -> "httpx.AsyncClient | BridgeHttpClient":
         )
     if not MQTT_BROKER:
         raise ValueError(
-            "bridge_device_id is set but MQTT_BROKER env var is missing."
+            "bridge_device_id is set but MQTT_HOST env var is missing."
         )
     return BridgeHttpClient(user_id, device_id)
