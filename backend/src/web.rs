@@ -161,6 +161,8 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .allowed_origin(&frontend_url)
             .allowed_origin("http://localhost:3000")
             .allowed_origin("capacitor://localhost")
+            .allowed_origin("capacitor-electron://localhost")
+            .allowed_origin("capacitor-electron://-")
             .allowed_origin("https://localhost")
             .allowed_origin("http://localhost")
             .allowed_methods(vec!["GET", "POST", "PUT", "DELETE", "OPTIONS"])
@@ -175,6 +177,10 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .app_data(pending_codes.clone())
             .app_data(web::PayloadConfig::new(16 * 1024 * 1024)) // firmware uploads (~1MB)
             .route("/health", web::get().to(health))
+            // /exchange sits outside /auth so actix-web's scope router doesn't
+            // swallow it. The UUID code is single-use and unguessable, so no
+            // rate-limiter is needed.
+            .route("/exchange", web::get().to(exchange_code))
             // Auth — rate-limited (OAuth initiation and callback only)
             .service(
                 web::scope("/auth")
@@ -185,10 +191,6 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                     .route("/google/callback", web::get().to(google_auth_callback))
                     .route("/signout", web::get().to(signout))
             )
-            // Exchange is outside the rate-limited scope: it's protected by the
-            // unguessable UUID code, and the mobile app calls it immediately after
-            // the callback redirect — a shared rate limit would cause spurious 429s.
-            .route("/auth/exchange", web::get().to(exchange_code))
             // Users
             .route("/users/me", web::get().to(get_user_api))
             .route("/devices/led", web::post().to(control_led_api))
