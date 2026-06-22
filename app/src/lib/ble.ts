@@ -39,7 +39,7 @@ export async function bleScan(): Promise<BleDevice[]> {
 
 /**
  * Scan for nearby devices and connect to the first one found.
- * Compatible with the original 0-arg Capacitor API used by provision/page.tsx.
+ * Compatible with the 0-arg API used by provision/page.tsx.
  * For a device-picker UI, call bleScan() + bleConnectById() directly.
  */
 export async function bleConnect(): Promise<BleSession> {

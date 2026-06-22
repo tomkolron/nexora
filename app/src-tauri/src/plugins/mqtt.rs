@@ -15,7 +15,7 @@ impl Default for MqttState {
     }
 }
 
-/// Convert a WebSocket MQTT URL to a TCP one (mirrors Electron index.ts logic).
+/// Convert a WebSocket MQTT URL to a TCP one.
 fn ws_to_tcp(url: &str) -> (String, u16, bool) {
     if let Ok(u) = Url::parse(url) {
         match u.scheme() {

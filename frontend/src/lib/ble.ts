@@ -29,18 +29,13 @@ export interface BleSession {
 
 // ── Public entry point ────────────────────────────────────────────────────────
 
-// Electron sets window.electronBridge in the preload script.
-// @capacitor-community/bluetooth-le has no Electron implementation, so we use
-// the Web Bluetooth API that Electron's Chromium provides instead.
-const isElectron = () => typeof window !== 'undefined' && !!(window as any).electronBridge;
-
 export async function bleConnect(): Promise<BleSession> {
-  if (isNative() && !isElectron()) return connectNative();
+  if (isNative()) return connectNative();
   return connectWeb();
 }
 
 export function isBleAvailable(): boolean {
-  if (isNative() && !isElectron()) return true;
+  if (isNative()) return true;
   return typeof navigator !== 'undefined' && 'bluetooth' in navigator;
 }
 

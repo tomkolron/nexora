@@ -5,9 +5,6 @@ export type Messages = Record<string, string>;
 export type Timestamps = Record<string, number>;
 export type MqttPublish = (topic: string, message: string) => void;
 
-const electronMqtt = () =>
-  typeof window !== 'undefined' ? (window as any).electronBridge?.mqtt : undefined;
-
 export function useMqtt(userId: string | undefined, mqttSecret: string | undefined) {
   const clientRef = useRef<MqttClient | null>(null);
   const [connected, setConnected] = useState(false);
@@ -17,31 +14,6 @@ export function useMqtt(userId: string | undefined, mqttSecret: string | undefin
   useEffect(() => {
     if (!userId || !mqttSecret) return;
 
-    const bridge = electronMqtt();
-    if (bridge) {
-      // Electron: run MQTT in the main process via IPC (avoids renderer WebSocket issues).
-      bridge.connect(
-        process.env.NEXT_PUBLIC_MQTT_URL!,
-        userId,
-        mqttSecret,
-        `nexora-web-${userId.slice(0, 8)}-${Date.now()}`,
-      );
-
-      const offConnected = bridge.onConnected((conn: boolean) => setConnected(conn));
-      const offMessage = bridge.onMessage((topic: string, payload: string) => {
-        setMessages(prev => ({ ...prev, [topic]: payload }));
-        setTimestamps(prev => ({ ...prev, [topic]: Date.now() }));
-      });
-
-      return () => {
-        offConnected();
-        offMessage();
-        bridge.end();
-        setConnected(false);
-      };
-    }
-
-    // Browser / mobile: direct WebSocket MQTT
     const brokerUrl = process.env.NEXT_PUBLIC_MQTT_URL!;
     const client = mqtt.connect(brokerUrl, {
       username: userId,
@@ -75,11 +47,6 @@ export function useMqtt(userId: string | undefined, mqttSecret: string | undefin
   }, [userId]);
 
   const publish = useCallback<MqttPublish>((topic: string, message: string) => {
-    const bridge = electronMqtt();
-    if (bridge) {
-      bridge.publish(topic, message);
-      return;
-    }
     clientRef.current?.publish(topic, message, (err) => {
       if (err) console.error('[MQTT] publish error:', err);
     });

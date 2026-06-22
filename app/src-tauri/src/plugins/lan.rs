@@ -25,7 +25,7 @@ const RETRY_COUNT: usize = 3;
 const RETRY_DELAY: Duration = Duration::from_millis(150);
 const REPLY_TIMEOUT: Duration = Duration::from_millis(500);
 
-// ── HKDF-SHA256 (matches NexoraLan.cpp / HmacAuth in Electron) ───────────────
+// ── HKDF-SHA256 (matches NexoraLan.cpp / HmacAuth) ───────────────
 
 fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8], len: usize) -> Vec<u8> {
     // Extract

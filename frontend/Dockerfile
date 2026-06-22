@@ -19,18 +19,29 @@ ENV NEXT_PUBLIC_FORCE_CONNECTED=$NEXT_PUBLIC_FORCE_CONNECTED
 ENV NEXT_PUBLIC_DEVICE_MQTT_PORT=$NEXT_PUBLIC_DEVICE_MQTT_PORT
 ENV NEXT_PUBLIC_DEVICE_MQTT_BROKER=$NEXT_PUBLIC_DEVICE_MQTT_BROKER
 
-COPY package*.json ./
-RUN npm ci
+# Copy shared/ui (dependency of frontend)
+COPY shared/ui ./shared/ui
 
-COPY . .
-RUN npm run build
+# Copy frontend package files and install deps
+# npm ci also installs the file:../shared/ui dependency which creates
+# a node_modules inside shared/ui for its peer deps to resolve.
+COPY frontend/package*.json ./frontend/
+RUN cd frontend && npm ci
+
+# Symlink shared/ui node_modules to frontend's so TypeScript can resolve
+# peer deps (@chakra-ui/react, etc.) from shared/ui source files.
+RUN ln -s /app/frontend/node_modules /app/shared/ui/node_modules
+
+# Copy frontend source and build
+COPY frontend/ ./frontend/
+RUN cd frontend && npm run build
 
 FROM node:24-alpine
 WORKDIR /app
 
-COPY --from=builder /app/.next/standalone ./
-COPY --from=builder /app/.next/static ./.next/static
-COPY --from=builder /app/public ./public
+COPY --from=builder /app/frontend/.next/standalone ./
+COPY --from=builder /app/frontend/.next/static ./.next/static
+COPY --from=builder /app/frontend/public ./public
 
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0

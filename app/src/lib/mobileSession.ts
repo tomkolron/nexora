@@ -1,8 +1,13 @@
-export const isNative = () => true;
+// Tauri desktop app session — uses localStorage (backed by webview data dir).
+// Configures the shared @nexora/ui session adapter on first import.
+
+import { configureSession } from '@nexora/ui';
 
 const TOKEN_KEY = 'nexora_session_token';
 const WIFI_SSID_KEY = 'nexora_prov_ssid';
 const WIFI_PASS_KEY = 'nexora_prov_pass';
+
+export const isNative = () => true;
 
 export async function storeSessionToken(token: string): Promise<void> {
   localStorage.setItem(TOKEN_KEY, token);
@@ -27,3 +32,6 @@ export async function loadProvWifi(): Promise<{ ssid: string; pass: string }> {
     pass: localStorage.getItem(WIFI_PASS_KEY) ?? '',
   };
 }
+
+// Wire up the shared adapter so @nexora/ui/lib/api and @nexora/ui/components/LogoutButton work.
+configureSession({ isNative, storeSessionToken, getSessionToken, clearSessionToken });

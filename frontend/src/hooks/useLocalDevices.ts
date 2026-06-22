@@ -7,7 +7,7 @@ const IS_NATIVE = Capacitor.isNativePlatform();
 /**
  * Hook that discovers and tracks locally-available Nexora devices.
  *
- * - On native (Android/iOS/Electron): uses the NexoraLan Capacitor plugin.
+ * - On native (Android/iOS): uses the NexoraLan Capacitor plugin.
  * - On web: returns empty maps (local-first requires native UDP).
  *
  * Devices are marked "stale" and removed after ~10s without ANNOUNCE/PONG.
@@ -64,8 +64,7 @@ export function useLocalDevices(userId: string | undefined, mqttSecret: string |
       mounted = false;
       NexoraLan.stopDiscovery().catch(() => {});
       // On mobile, addListener returns Promise<PluginListenerHandle>.
-      // On Electron the @capacitor-community/electron rt returns a string ID
-      // synchronously, so we normalise with Promise.resolve and guard remove.
+      // We normalise with Promise.resolve and guard remove.
       const cleanup = (p: unknown) => {
         Promise.resolve(p).then((h: any) => {
           if (h && typeof h.remove === 'function') h.remove();

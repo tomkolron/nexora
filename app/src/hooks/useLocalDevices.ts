@@ -51,7 +51,7 @@ export function useLocalDevices(userId: string | undefined, mqttSecret: string |
           });
         }),
         await listen<StateUpdate>('lan://state-update', (e) => {
-          if (!mounted) setStateUpdates(e.payload);
+          if (mounted) setStateUpdates(e.payload);
         }),
       );
 

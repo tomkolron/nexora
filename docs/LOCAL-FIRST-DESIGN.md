@@ -726,40 +726,32 @@ export async function sendDeviceCommand(
 - [ ] Test: disconnect WiFi on Mac (simulate cloud down) -> app still controls device
 - [ ] Test: reconnect WiFi -> state converges via MQTT echo
 
-### Phase 3: Desktop App -- Electron/Capacitor (not Tauri)
+### Phase 3: Desktop App -- Tauri v2
 
-Since the frontend is already a Capacitor app, the most pragmatic desktop path is
-**Capacitor + Electron** (via `@niccolocase/capacitor-electron` or the community
-`@niccolocase/capacitor-electron-api`), not Tauri. This avoids maintaining two
-native plugin systems.
+The desktop app uses **Tauri v2** to ship the Next.js frontend as a native desktop
+application. The Rust backend handles UDP discovery, MQTT, and BLE natively.
 
-**Why Capacitor+Electron over Tauri:**
-- Reuses the same `nexora-lan` Capacitor plugin interface (TypeScript definitions, hooks, transport router)
-- Electron supports Node.js `dgram` module for UDP -- no new native code needed
-- The `nexora-lan` plugin just needs a third platform implementation (Electron) alongside Android and iOS
-- Build pipeline: `npx cap add @niccolocase/capacitor-electron` + existing Next.js output
+**Architecture:**
+- Frontend: Same Next.js static export served by the Tauri webview
+- Native transport: Rust-side UDP (`lan.rs`), MQTT (`mqtt.rs`), BLE (`ble.rs`)
+- Local DB: SQLite via `sqlx` for offline-first data caching
+- IPC: Tauri `invoke()` / `listen()` for all native functionality
+- OAuth: Loopback HTTP server + deep-link redirect (`oauth.rs`)
 
-**Electron plugin implementation:**
-```typescript
-// frontend/plugins/nexora-lan/electron/
-// Uses Node.js dgram for UDP, mdns-js or bonjour for mDNS
-import dgram from 'dgram';
-import { createHmac } from 'crypto';
-
-class NexoraLanElectron {
-  private socket: dgram.Socket;
-  startDiscovery(opts) { /* dgram broadcast DISCOVER */ }
-  sendCommand(opts)    { /* dgram send CMD, wait for ACK */ }
-  ping(opts)           { /* dgram send PING, wait for PONG */ }
-}
-```
+**Implementation:** see `app/src-tauri/src/` for the Rust backend and `app/src/`
+for the Tauri-adapted frontend hooks.
 
 **Tasks:**
-- [ ] Add `@niccolocase/capacitor-electron` (or equivalent) to the frontend
-- [ ] Implement `nexora-lan` Electron backend using Node.js `dgram` + `crypto`
-- [ ] mDNS via `bonjour` npm package (or `mdns-js`)
-- [ ] Electron build scripts for macOS, Windows, Linux
-- [ ] Test: desktop app discovers + controls devices over LAN
+- [x] Create Tauri v2 project in `app/`
+- [x] Implement native MQTT client via `rumqttc`
+- [x] Implement native BLE via `btleplug` (desktop only)
+- [x] Implement LAN discovery + commands via UDP
+- [x] Implement local SQLite store and sync engine
+- [x] Implement OAuth deep-link flow
+- [ ] Set restrictive CSP in `tauri.conf.json`
+- [ ] Verify HMAC on inbound LAN packets
+- [ ] Wire up `useLocalStore` and `useSync` hooks in the UI
+- [ ] Add sync deletion logic (remove stale records)
 
 ### Phase 4: Free Tier (1 week, after Phase 2)
 

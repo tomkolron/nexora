@@ -161,8 +161,6 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .allowed_origin(&frontend_url)
             .allowed_origin("http://localhost:3000")
             .allowed_origin("capacitor://localhost")
-            .allowed_origin("capacitor-electron://localhost")
-            .allowed_origin("capacitor-electron://-")
             .allowed_origin("https://localhost")
             .allowed_origin("http://localhost")
             .allowed_methods(vec!["GET", "POST", "PUT", "DELETE", "OPTIONS"])
