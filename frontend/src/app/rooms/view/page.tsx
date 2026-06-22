@@ -21,6 +21,8 @@ import {
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
 import SideDrawer, { HamburgerIcon } from '@/components/SideDrawer';
 import { useMqtt } from '@/hooks/useMqtt';
+import { useLocalDevices } from '@/hooks/useLocalDevices';
+import { sendDeviceCommand } from '@/lib/transport';
 import { AC_CMD_SUFFIX, acCommandPayload, acStateEntries, readAcState } from '@/lib/ac';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 
@@ -447,6 +449,8 @@ function RoomPageContent() {
   const router = useRouter();
   const { user } = useGetUser();
   const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret);
+  const { localDevices, stateUpdates } = useLocalDevices(user?.id, user?.mqtt_secret);
+  const [lanMessages, setLanMessages] = useState<Record<string, string>>({});
   const [, setTick] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => setTick(t => t + 1), STATUS_TICK_MS);
@@ -685,15 +689,33 @@ function RoomPageContent() {
 
   const reload = () => getTemplate(id).then(setData);
 
+  // Merge LAN state updates into local message cache
+  useEffect(() => {
+    if (!stateUpdates || !user) return;
+    const { deviceId, entries } = stateUpdates;
+    const topicPrefix = `home/${user.id}/devices/${deviceId}`;
+    setLanMessages(prev => ({
+      ...prev,
+      ...Object.fromEntries(
+        Object.entries(entries).map(([k, v]) => [`${topicPrefix}/${k}`, v])
+      ),
+    }));
+  }, [stateUpdates, user?.id]);
+
   const getState = (topicSuffix: string) => {
     if (!device) return undefined;
-    return messages[`home/${user?.id}/devices/${device.id}/${topicSuffix}`]
+    return lanMessages[`home/${user?.id}/devices/${device.id}/${topicSuffix}`]
+      ?? messages[`home/${user?.id}/devices/${device.id}/${topicSuffix}`]
       ?? optimisticStates[topicSuffix];
   };
 
   const handleCommand = (cmdSuffix: string, value: string) => {
     if (!user || !device) return;
-    publish(`home/${user.id}/devices/${device.id}/${cmdSuffix}`, value);
+    sendDeviceCommand(device.id, cmdSuffix, value, {
+      localDevices,
+      publish,
+      userId: user.id,
+    });
     // AC sends its whole state as one JSON ac_cmd — expand it into the individual
     // state topics so the UI reflects every field immediately.
     if (cmdSuffix.endsWith(`/${AC_CMD_SUFFIX}`)) {
