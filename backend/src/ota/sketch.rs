@@ -424,6 +424,7 @@ NexoraDevice dev(OPTS);
 void setup() {{
 {setup_block}
 {reg_block}
+  dev.enableLan();
   dev.begin();
 }}
 

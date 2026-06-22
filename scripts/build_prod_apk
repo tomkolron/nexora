@@ -1,0 +1,31 @@
+#!/bin/sh
+# Build a debug APK against the PRODUCTION backend (mqtt.trackbudget.app).
+# Uses your real account and cloud infrastructure. The APK is unsigned (debug)
+# but talks to prod APIs.
+#
+# Prod URLs come from frontend/.env.production (loaded automatically by
+# `next build` when NODE_ENV=production).
+#
+# Usage:  scripts/build_prod_apk
+set -e
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT/frontend"
+
+echo "=== Building PRODUCTION APK ==="
+echo "    API:  https://mqtt.trackbudget.app/api"
+echo "    MQTT: wss://mqtt.trackbudget.app/mqtt"
+echo ""
+
+# Mobile static export; production env is picked up from .env.production.
+BUILD_MODE=mobile npx next build
+
+npx cap sync android
+
+cd android
+./gradlew assembleDebug
+
+APK="$ROOT/frontend/android/app/build/outputs/apk/debug/app-debug.apk"
+echo ""
+echo "APK built: $APK"
+echo "Install:   adb install -r \"$APK\""
