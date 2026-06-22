@@ -1,0 +1,89 @@
+{
+  "name": "@nexora/nexora-lan",
+  "version": "0.1.0",
+  "description": "Capacitor plugin for local-first UDP device discovery and control (nexora-lan/1 protocol)",
+  "main": "dist/plugin.js",
+  "module": "dist/esm/index.js",
+  "types": "dist/esm/index.d.ts",
+  "unpkg": "dist/plugin.js",
+  "files": [
+    "android/src/main/",
+    "android/build.gradle",
+    "android/src/main/AndroidManifest.xml",
+    "dist/",
+    "ios/Plugin/",
+    "NexoraLan.podspec",
+    "electron/src/"
+  ],
+  "author": "Nexora",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nexora/nexora-lan.git"
+  },
+  "bugs": {
+    "url": "https://github.com/nexora/nexora-lan/issues"
+  },
+  "keywords": [
+    "capacitor",
+    "plugin",
+    "native",
+    "udp",
+    "mdns",
+    "iot",
+    "local-first",
+    "nexora"
+  ],
+  "scripts": {
+    "verify": "npm run verify:android && npm run verify:ios && npm run verify:web",
+    "verify:android": "cd android && ./gradlew clean build test",
+    "verify:ios": "cd ios && pod install && xcodebuild clean test",
+    "verify:web": "npm run build",
+    "lint": "npm run eslint && npm run prettier -- --check && npm run swiftlint -- lint",
+    "fmt": "npm run eslint -- --fix && npm run prettier -- --write && npm run swiftlint -- --fix --format",
+    "eslint": "eslint . --ext ts",
+    "prettier": "prettier \"**/*.{css,html,ts,js,java}\"",
+    "swiftlint": "node-swiftlint",
+    "docgen": "docgen --api LanDevicePlugin --output-readme README.md --output-json dist/docs.json",
+    "build:electron": "cd electron && npx tsc",
+    "build": "npm run clean && npm run docgen && tsc && rollup -c rollup.config.js && npm run build:electron",
+    "clean": "rimraf ./dist",
+    "watch": "tsc --watch",
+    "prepublishOnly": "npm run build"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^8.0.0",
+    "@capacitor/core": "^8.0.0",
+    "@capacitor/docgen": "^0.3.0",
+    "@capacitor/ios": "^8.0.0",
+    "@ionic/eslint-config": "^0.4.0",
+    "@ionic/prettier-config": "^4.0.0",
+    "@ionic/swiftlint-config": "^2.0.0",
+    "eslint": "^8.57.0",
+    "prettier": "~3.4.2",
+    "prettier-plugin-java": "^2.6.7",
+    "rimraf": "^5.0.5",
+    "rollup": "^4.30.1",
+    "swiftlint": "^2.0.0",
+    "typescript": "~5.6.3"
+  },
+  "peerDependencies": {
+    "@capacitor/core": "^8.0.0"
+  },
+  "prettier": "@ionic/prettier-config",
+  "swiftlint": "@ionic/swiftlint-config",
+  "eslintConfig": {
+    "extends": "@ionic/eslint-config/recommended"
+  },
+  "capacitor": {
+    "ios": {
+      "src": "ios"
+    },
+    "android": {
+      "src": "android"
+    },
+    "electron": {
+      "src": "electron"
+    }
+  }
+}
