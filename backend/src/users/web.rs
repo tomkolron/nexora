@@ -103,12 +103,20 @@ async fn get_google_user_info(access_token: &str) -> Result<GoogleUserInfo, Stri
 #[derive(Deserialize)]
 pub struct AuthStartQuery {
     mobile: Option<String>,
+    /// Desktop app passes its local callback port; backend embeds it in the OAuth state.
+    callback_port: Option<u16>,
 }
 
 pub async fn google_auth_start(query: web::Query<AuthStartQuery>) -> HttpResponse {
     let client_id = std::env::var("GOOGLE_CLIENT_ID").expect("GOOGLE_CLIENT_ID must be set");
     let redirect_uri = std::env::var("REDIRECT_URI").expect("REDIRECT_URI must be set");
-    let state = if query.mobile.as_deref() == Some("true") { "mobile" } else { "web" };
+    let state = if let Some(port) = query.callback_port {
+        format!("desktop:{}", port)
+    } else if query.mobile.as_deref() == Some("true") {
+        "mobile".to_string()
+    } else {
+        "web".to_string()
+    };
 
     let auth_url = format!(
         "https://accounts.google.com/o/oauth2/v2/auth?{}",
@@ -187,19 +195,28 @@ pub async fn google_auth_callback(
         }
     };
 
-    let is_mobile = query.get("state").map(|s| s == "mobile").unwrap_or(false);
+    let state = query.get("state").map(String::as_str).unwrap_or("web");
+    let is_mobile = state == "mobile";
+    let desktop_port: Option<u16> = state
+        .strip_prefix("desktop:")
+        .and_then(|p| p.parse().ok());
 
     let token = create_token(&user.id);
 
-    if is_mobile {
-        // Mobile: redirect to the app URL scheme with a short-lived one-time code.
-        // The OS intercepts custom-scheme redirects before any browser cookie store
-        // can process them, so no cookie is set here — the token is delivered via
-        // GET /auth/exchange, which sets the cookie on its own response.
+    if let Some(port) = desktop_port {
+        // Desktop dev: redirect to the app's local HTTP callback server.
         let code = uuid::Uuid::new_v4().to_string();
         codes.insert(code.clone(), token).await;
         HttpResponse::Found()
-            .append_header(("Location", format!("com.nexora.app://callback?code={}", code)))
+            .append_header(("Location", format!("http://127.0.0.1:{}/callback?code={}", port, code)))
+            .finish()
+    } else if is_mobile {
+        // In-app webview login: redirect back to the frontend's /auth/callback page.
+        // The frontend URL is localhost:1420 in dev or the production app URL.
+        let code = uuid::Uuid::new_v4().to_string();
+        codes.insert(code.clone(), token).await;
+        HttpResponse::Found()
+            .append_header(("Location", format!("{}/auth/callback?code={}", frontend_url, code)))
             .finish()
     } else {
         let cookie = Cookie::build("session_token", token)

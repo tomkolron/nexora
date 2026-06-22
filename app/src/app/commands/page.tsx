@@ -1,0 +1,258 @@
+'use client';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import NavBar from '@/components/NavBar';
+import MobileHeader from '@/components/MobileHeader';
+import MobileTabBar from '@/components/MobileTabBar';
+import CommandModal from '@/components/CommandModal';
+import { CommandGlyph } from '@/components/CommandIcons';
+import {
+  DeviceDashboard, getDeviceDashboard, listDevices, listTemplates, Template, useGetUser,
+} from '@/lib/api';
+import { useMqtt } from '@/hooks/useMqtt';
+import {
+  applyCommand, buildCatalog, Command, CommandInput, commandSummary,
+  createCommand, deleteCommand, flattenCatalog, listCommands, updateCommand,
+} from '@/lib/commands';
+
+export default function CommandsPage() {
+  const { user, isLoading } = useGetUser();
+  const { messages, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls);
+
+  const [rooms, setRooms] = useState<Template[]>([]);
+  const [dashboards, setDashboards] = useState<Record<string, DeviceDashboard>>({});
+  const [loading, setLoading] = useState(true);
+
+  const [commands, setCommands] = useState<Command[]>([]);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<Command | null>(null);
+  const [appliedId, setAppliedId] = useState<string | null>(null);
+  const appliedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Responsive split (matches the rest of the app).
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [isWide, setIsWide] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 560 : true
+  );
+  useEffect(() => {
+    const update = () => setIsWide(window.innerWidth >= 560);
+    const obs = new ResizeObserver(update);
+    const el = containerRef.current;
+    if (el) obs.observe(el);
+    update();
+    return () => obs.disconnect();
+  }, []);
+
+  // Load rooms + device dashboards (so we know what's controllable, like the home page).
+  useEffect(() => {
+    if (!user) return;
+    Promise.all([listTemplates(), listDevices()])
+      .then(async ([tmpls, devices]) => {
+        setRooms(tmpls);
+        const results = await Promise.allSettled(devices.map(d => getDeviceDashboard(d.id)));
+        const boardMap: Record<string, DeviceDashboard> = {};
+        results.forEach(r => {
+          if (r.status === 'fulfilled') {
+            const board = r.value;
+            const tid = board.device.template_id;
+            if (tid && !boardMap[tid]) boardMap[tid] = board;
+          }
+        });
+        setDashboards(boardMap);
+      })
+      .finally(() => setLoading(false));
+  }, [user]);
+
+  // Load persisted commands from the backend once we know the user.
+  useEffect(() => {
+    if (!user) return;
+    listCommands().then(setCommands).catch(e => console.error('[commands] load failed', e));
+  }, [user]);
+
+  useEffect(() => () => { if (appliedTimer.current) clearTimeout(appliedTimer.current); }, []);
+
+  const catalog = useMemo(() => buildCatalog(rooms, dashboards), [rooms, dashboards]);
+  const flatCatalog = useMemo(() => flattenCatalog(catalog), [catalog]);
+
+  const getState = (deviceId: string, topicSuffix: string): string | undefined =>
+    messages[`home/${user?.id}/devices/${deviceId}/${topicSuffix}`]
+    ?? dashboards[Object.keys(dashboards).find(k => dashboards[k].device.id === deviceId) ?? '']?.states[topicSuffix];
+
+  const sendCommand = (deviceId: string, cmdSuffix: string, value: string) => {
+    if (!user) return;
+    publish(`home/${user.id}/devices/${deviceId}/${cmdSuffix}`, value);
+  };
+
+  const handleRun = (cmd: Command) => {
+    if (!user) return;
+    applyCommand(cmd, flatCatalog, sendCommand, getState);
+    setAppliedId(cmd.id);
+    if (appliedTimer.current) clearTimeout(appliedTimer.current);
+    appliedTimer.current = setTimeout(() => setAppliedId(null), 900);
+  };
+
+  const handleNew = () => { setEditing(null); setModalOpen(true); };
+  const handleEdit = (cmd: Command) => { setEditing(cmd); setModalOpen(true); };
+
+  const handleRemove = (id: string) => {
+    const prev = commands;
+    setCommands(prev.filter(c => c.id !== id)); // optimistic
+    deleteCommand(id).catch(e => {
+      console.error('[commands] delete failed', e);
+      setCommands(prev); // roll back
+    });
+  };
+
+  const handleSave = async (data: CommandInput) => {
+    const editingCmd = editing;
+    setModalOpen(false);
+    setEditing(null);
+    try {
+      if (editingCmd) {
+        await updateCommand(editingCmd.id, data);
+        setCommands(prev => prev.map(c => (c.id === editingCmd.id ? { ...c, ...data } : c)));
+      } else {
+        const created = await createCommand(data);
+        setCommands(prev => [...prev, created]);
+      }
+    } catch (e) {
+      console.error('[commands] save failed', e);
+    }
+  };
+
+  // ── Pieces ──────────────────────────────────────────────────────────────────
+  const newCommandBtn = (
+    <button onClick={handleNew} style={{
+      background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 12,
+      padding: '12px 18px', fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
+      whiteSpace: 'nowrap',
+    }}>+ New command</button>
+  );
+
+  const emptyState = (
+    <div style={{
+      border: '2px dashed #2c313c', borderRadius: 16,
+      padding: isWide ? '52px 24px' : '40px 20px', textAlign: 'center',
+    }}>
+      <p style={{ color: '#c6cad4', margin: '0 0 8px', fontSize: 15, fontWeight: 800 }}>No commands yet</p>
+      <p style={{ color: '#6f7787', fontSize: 13, margin: 0 }}>
+        {isWide ? 'Create one to control multiple rooms at once.' : 'Tap New command to create one.'}
+      </p>
+    </div>
+  );
+
+  const secondaryBtn = (text: string, onClick: () => void, textColor: string): React.ReactNode => (
+    <button onClick={onClick} style={{
+      padding: '11px 16px', borderRadius: 11, border: '2px solid #2c313c',
+      background: '#1b1e26', color: textColor, fontSize: 14, fontWeight: 700,
+      cursor: 'pointer', fontFamily: 'inherit',
+    }}>{text}</button>
+  );
+
+  const card = (cmd: Command) => {
+    const applied = appliedId === cmd.id;
+    return (
+      <div key={cmd.id} style={{
+        background: '#15171d', border: '2px solid #2c313c', borderRadius: 16,
+        padding: isWide ? 18 : 15, display: 'flex', flexDirection: 'column',
+        gap: isWide ? 16 : 13,
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 13, minWidth: 0 }}>
+          <span style={{
+            width: 48, height: 48, borderRadius: 14, background: cmd.color, flexShrink: 0,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+          }}>
+            <CommandGlyph icon={cmd.icon} size={23} color="#16181f" />
+          </span>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+            <span style={{
+              fontSize: 16, fontWeight: 800, color: '#fff',
+              whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+            }}>{cmd.name}</span>
+            <span style={{ fontSize: 13, fontWeight: 600, color: '#8a919d' }}>{commandSummary(cmd)}</span>
+          </div>
+        </div>
+        <div style={{ display: 'flex', gap: 9 }}>
+          <button onClick={() => handleRun(cmd)} style={{
+            flex: 1, padding: '11px 0', borderRadius: 11, border: 'none',
+            fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
+            background: applied ? 'rgba(52,210,123,0.16)' : '#a78bfa',
+            color: applied ? '#34d27b' : '#16181f',
+            transition: 'background 0.15s ease, color 0.15s ease',
+          }}>{applied ? 'Applied ✓' : 'Run'}</button>
+          {secondaryBtn('Edit', () => handleEdit(cmd), '#c6cad4')}
+          {secondaryBtn('Remove', () => handleRemove(cmd.id), '#ef7a6e')}
+        </div>
+      </div>
+    );
+  };
+
+  const cardGrid = (
+    <div style={{
+      display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: 14,
+    }}>
+      {commands.map(card)}
+    </div>
+  );
+
+  const header = (
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap', marginBottom: 20 }}>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: '0.16em', color: '#7b8290', marginBottom: 6 }}>CROSS-ROOM</div>
+        <h2 style={{ fontSize: 24, fontWeight: 800, letterSpacing: '-0.01em', color: '#fff', margin: '0 0 8px' }}>Custom commands</h2>
+        <p style={{ fontSize: 14, color: '#8a919d', lineHeight: 1.5, maxWidth: 520, margin: 0 }}>
+          One tap sets devices across every room. Run, edit, or remove your commands here.
+        </p>
+      </div>
+      {newCommandBtn}
+    </div>
+  );
+
+  return (
+    <div ref={containerRef} style={{ background: '#0e0f13', width: '100%' }}>
+      {(isLoading || loading) ? (
+        <>
+          <NavBar />
+          <div style={{ padding: 24, color: '#6f7787' }}>Loading…</div>
+        </>
+      ) : !user ? null : isWide ? (
+        // ── Wide layout ───────────────────────────────────────────────────────
+        <div style={{ minHeight: '100dvh' }}>
+          <NavBar />
+          <div style={{ padding: 24 }}>
+            {header}
+            {commands.length === 0 ? emptyState : cardGrid}
+          </div>
+        </div>
+      ) : (
+        // ── Narrow layout ─────────────────────────────────────────────────────
+        <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          <MobileHeader />
+          <div style={{ flex: 1, overflowY: 'auto', padding: '16px 14px 18px' }}>
+            <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: '0.16em', color: '#7b8290', marginBottom: 5 }}>CROSS-ROOM</div>
+            <h2 style={{ fontSize: 21, fontWeight: 800, letterSpacing: '-0.01em', color: '#fff', margin: '0 0 16px' }}>Custom commands</h2>
+            {commands.length === 0 ? emptyState : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
+                {commands.map(card)}
+              </div>
+            )}
+            <button onClick={handleNew} style={{
+              width: '100%', marginTop: 13, padding: '13px 0', borderRadius: 13,
+              background: 'transparent', border: '2px dashed #3a4150', color: '#a78bfa',
+              fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
+            }}>+ New command</button>
+          </div>
+          <MobileTabBar />
+        </div>
+      )}
+
+      <CommandModal
+        open={modalOpen}
+        editing={editing}
+        catalog={catalog}
+        layout={isWide ? 'wide' : 'narrow'}
+        onSave={handleSave}
+        onClose={() => { setModalOpen(false); setEditing(null); }}
+      />
+    </div>
+  );
+}

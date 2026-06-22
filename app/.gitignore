@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Next.js build output
+.next/
+out/
+
+# Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/
+
+# Env files (credentials)
+.env*.local
+.env.development
+.env.production
+
+# macOS
+.DS_Store
