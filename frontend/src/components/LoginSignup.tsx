@@ -1,10 +1,24 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 import NexoraLogo from '@/components/NexoraLogo';
+import { storeSessionToken } from '@/lib/mobileSession';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
+
+// Set by preload.ts on Electron only.
+declare global {
+  interface Window {
+    electronBridge?: {
+      openExternal: (url: string) => Promise<void>;
+      onDeepLink: (cb: (url: string) => void) => void;
+    };
+  }
+}
+
+const isElectron = () => typeof window !== 'undefined' && !!window.electronBridge;
 
 const GoogleIcon = () => (
   <svg width="18" height="18" viewBox="0 0 18 18" style={{ flexShrink: 0 }}>
@@ -16,9 +30,39 @@ const GoogleIcon = () => (
 );
 
 export default function LoginSignup() {
+  const [waiting, setWaiting] = useState(false);
+
+  // On Electron: listen for the deep-link callback from the main process.
+  // After Google auth the backend redirects to com.nexora.app://callback?code=...
+  // Electron forwards that URL here, we exchange the code for a token, store it,
+  // and navigate to the dashboard.
+  useEffect(() => {
+    if (!isElectron()) return;
+    window.electronBridge!.onDeepLink(async (url: string) => {
+      try {
+        const params = new URL(url).searchParams;
+        const code = params.get('code');
+        if (!code) return;
+        const res = await fetch(`${API_BASE_URL}/exchange?code=${encodeURIComponent(code)}`);
+        if (!res.ok) { console.error('[auth] exchange failed', res.status); return; }
+        const { token } = await res.json();
+        await storeSessionToken(token);
+        window.location.replace('/dashboard');
+      } catch (e) {
+        console.error('[auth] deep-link handling failed:', e);
+      }
+    });
+  }, []);
+
   const handleGoogleLogin = async () => {
-    if (Capacitor.isNativePlatform()) {
-      await Browser.open({ url: `${API_BASE_URL}/auth/google/login?mobile=true` });
+    const mobileUrl = `${API_BASE_URL}/auth/google/login?mobile=true`;
+    if (isElectron()) {
+      // Open the system browser — Browser.open() has no Electron implementation.
+      // The main process handles open-external-url via shell.openExternal().
+      setWaiting(true);
+      await window.electronBridge!.openExternal(mobileUrl);
+    } else if (Capacitor.isNativePlatform()) {
+      await Browser.open({ url: mobileUrl });
     } else {
       window.location.href = `${API_BASE_URL}/auth/google/login`;
     }
@@ -43,13 +87,13 @@ export default function LoginSignup() {
           Sign in to control your home
         </p>
 
-        <GoogleButton onClick={handleGoogleLogin} />
+        <GoogleButton onClick={handleGoogleLogin} waiting={waiting} />
       </div>
     </div>
   );
 }
 
-function GoogleButton({ onClick }: { onClick: () => void }) {
+function GoogleButton({ onClick, waiting }: { onClick: () => void; waiting?: boolean }) {
   return (
     <button
       onClick={onClick}
@@ -71,7 +115,7 @@ function GoogleButton({ onClick }: { onClick: () => void }) {
       }}
     >
       <GoogleIcon />
-      Continue with Google
+      {waiting ? 'Waiting for browser…' : 'Continue with Google'}
     </button>
   );
 }

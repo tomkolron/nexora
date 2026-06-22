@@ -8,6 +8,7 @@ backend/.env
 frontend/.env.development
 frontend/.env.production
 frontend/.env.local
+frontend/.env.production.local
 
 # Rust
 backend/target/
@@ -21,6 +22,10 @@ backend/*.db-wal
 frontend/node_modules/
 frontend/.next/
 frontend/out/
+frontend/plugins/*/node_modules/
+frontend/electron/node_modules/
+frontend/electron/app/
+frontend/electron/build/
 
 # macOS
 .DS_Store

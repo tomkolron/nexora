@@ -19,9 +19,10 @@
       }
     ],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@nexora/nexora-lan": ["./plugins/nexora-lan/src/index.ts"]
     }
   },
   "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
-  "exclude": ["node_modules"]
+  "exclude": ["node_modules", "electron", "plugins/nexora-lan/electron", "plugins/nexora-lan/android", "plugins/nexora-lan/ios"]
 }
