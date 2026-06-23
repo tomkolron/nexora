@@ -41,7 +41,12 @@
     "deep-link": {
       "desktop": {
         "schemes": ["com.nexora.app"]
-      }
+      },
+      "mobile": [
+        {
+          "scheme": ["com.nexora.app"]
+        }
+      ]
     }
   }
 }

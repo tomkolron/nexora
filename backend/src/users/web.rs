@@ -103,6 +103,9 @@ async fn get_google_user_info(access_token: &str) -> Result<GoogleUserInfo, Stri
 #[derive(Deserialize)]
 pub struct AuthStartQuery {
     mobile: Option<String>,
+    /// Tauri desktop/mobile app: redirects back via the com.nexora.app:// deep link scheme
+    /// so the OS browser can hand the code back to the app without webview restrictions.
+    tauri: Option<String>,
     /// Desktop app passes its local callback port; backend embeds it in the OAuth state.
     callback_port: Option<u16>,
 }
@@ -112,6 +115,8 @@ pub async fn google_auth_start(query: web::Query<AuthStartQuery>) -> HttpRespons
     let redirect_uri = std::env::var("REDIRECT_URI").expect("REDIRECT_URI must be set");
     let state = if let Some(port) = query.callback_port {
         format!("desktop:{}", port)
+    } else if query.tauri.as_deref() == Some("true") {
+        "tauri".to_string()
     } else if query.mobile.as_deref() == Some("true") {
         "mobile".to_string()
     } else {
@@ -197,6 +202,7 @@ pub async fn google_auth_callback(
 
     let state = query.get("state").map(String::as_str).unwrap_or("web");
     let is_mobile = state == "mobile";
+    let is_tauri = state == "tauri";
     let desktop_port: Option<u16> = state
         .strip_prefix("desktop:")
         .and_then(|p| p.parse().ok());
@@ -210,9 +216,17 @@ pub async fn google_auth_callback(
         HttpResponse::Found()
             .append_header(("Location", format!("http://127.0.0.1:{}/callback?code={}", port, code)))
             .finish()
+    } else if is_tauri {
+        // Tauri desktop/mobile: redirect via the custom URL scheme so the OS hands
+        // the code back to the app through the deep-link handler, bypassing the
+        // "Use secure browsers" restriction that blocks in-webview OAuth flows.
+        let code = uuid::Uuid::new_v4().to_string();
+        codes.insert(code.clone(), token).await;
+        HttpResponse::Found()
+            .append_header(("Location", format!("com.nexora.app://callback?code={}", code)))
+            .finish()
     } else if is_mobile {
-        // In-app webview login: redirect back to the frontend's /auth/callback page.
-        // The frontend URL is localhost:1420 in dev or the production app URL.
+        // Legacy Capacitor in-app webview login: redirect back to the frontend's /auth/callback page.
         let code = uuid::Uuid::new_v4().to_string();
         codes.insert(code.clone(), token).await;
         HttpResponse::Found()

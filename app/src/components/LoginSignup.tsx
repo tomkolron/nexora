@@ -1,6 +1,7 @@
 'use client';
 
 import NexoraLogo from '@/components/NexoraLogo';
+import { openUrl } from '@tauri-apps/plugin-opener';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
 
@@ -14,8 +15,14 @@ const GoogleIcon = () => (
 );
 
 export default function LoginSignup() {
-  const handleGoogleLogin = () => {
-    window.location.href = `${API_BASE_URL}/auth/google/login?mobile=true`;
+  const handleGoogleLogin = async () => {
+    // Always open in the system browser (Chrome Custom Tab on Android, Safari on iOS,
+    // default browser on desktop). This satisfies Google's "Use secure browsers" policy
+    // which blocks OAuth flows inside embedded webviews.
+    // The backend redirects to com.nexora.app://callback?code=... and the OS delivers
+    // it back to the app via the deep-link handler in layout.tsx.
+    const url = `${API_BASE_URL}/auth/google/login?tauri=true`;
+    await openUrl(url);
   };
 
   return (
