@@ -5,9 +5,9 @@ pub mod web;
 
 pub use web::{
     assign_device_room_api, create_integration_api, delete_integration_api,
-    list_all_integration_devices_api, list_integration_devices_api,
-    list_integrations_api, list_plugins_api, list_room_integration_devices_api,
-    reorder_room_integration_devices_api, send_device_command_api, sync_integration_api,
+    list_all_integration_devices_api, list_integration_devices_api, list_integrations_api,
+    list_plugins_api, list_room_integration_devices_api, reorder_room_integration_devices_api,
+    send_device_command_api, sync_integration_api,
 };
 
 use crate::db::DbPool;

@@ -1,0 +1,70 @@
+/* Styles extracted from the inline login markup so they work on first paint */
+.root {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0e0f13;
+  padding: calc(24px + env(safe-area-inset-top, 0px)) 16px calc(24px + env(safe-area-inset-bottom, 0px));
+}
+
+.card {
+  width: 100%;
+  max-width: 400px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 32px;
+  padding: 48px 40px;
+  border-radius: 20px;
+  border: 2px solid #2c313c;
+  background: #15171d;
+  box-shadow: 0 24px 80px rgba(8, 9, 13, 0.45);
+}
+
+.logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+
+.description {
+  margin: 0;
+  font-size: 15px;
+  color: #9aa1ad;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  text-align: center;
+}
+
+.button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 14px 20px;
+  border-radius: 12px;
+  border: 2px solid #2c313c;
+  background: #15171d;
+  color: #e8eaf0;
+  font-size: 15px;
+  font-weight: 700;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease, opacity 0.18s ease;
+}
+
+.button:hover {
+  border-color: #a78bfa;
+  background: rgba(167, 139, 250, 0.06);
+}
+
+.button:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.googleIcon {
+  flex-shrink: 0;
+}

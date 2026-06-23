@@ -2,9 +2,9 @@ use chrono::{NaiveDateTime, Utc};
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 
-use crate::schema::{integration_devices, integrations};
-use crate::crypto::{decrypt_config, encrypt_config};
 use super::models::{Integration, IntegrationDevice, NewIntegration, UpsertIntegrationDevice};
+use crate::crypto::{decrypt_config, encrypt_config};
+use crate::schema::{integration_devices, integrations};
 
 fn decrypt_integration(mut i: Integration) -> Integration {
     match decrypt_config(&i.config) {
@@ -12,7 +12,10 @@ fn decrypt_integration(mut i: Integration) -> Integration {
         Err(e) => {
             // Replace the ciphertext blob with an empty config so callers get
             // parseable-but-empty JSON rather than forwarding enc:… to the sidecar.
-            log::error!("[crypto] failed to decrypt config for integration {} — check NEXORA_ENCRYPTION_KEY: {e}", i.id);
+            log::error!(
+                "[crypto] failed to decrypt config for integration {} — check NEXORA_ENCRYPTION_KEY: {e}",
+                i.id
+            );
             i.config = "{}".to_string();
         }
     }
@@ -58,7 +61,11 @@ pub fn get_integration(
     user_id: &str,
 ) -> Result<Option<Integration>, diesel::result::Error> {
     Ok(integrations::table
-        .filter(integrations::id.eq(id).and(integrations::user_id.eq(user_id)))
+        .filter(
+            integrations::id
+                .eq(id)
+                .and(integrations::user_id.eq(user_id)),
+        )
         .first::<Integration>(conn)
         .optional()?
         .map(decrypt_integration))
@@ -80,8 +87,13 @@ pub fn delete_integration(
     user_id: &str,
 ) -> Result<usize, diesel::result::Error> {
     diesel::delete(
-        integrations::table.filter(integrations::id.eq(id).and(integrations::user_id.eq(user_id)))
-    ).execute(conn)
+        integrations::table.filter(
+            integrations::id
+                .eq(id)
+                .and(integrations::user_id.eq(user_id)),
+        ),
+    )
+    .execute(conn)
 }
 
 pub fn set_integration_status(
@@ -108,8 +120,9 @@ pub fn upsert_integration_device(
 ) -> Result<String, diesel::result::Error> {
     let existing_id = integration_devices::table
         .filter(
-            integration_devices::integration_id.eq(integration_id)
-                .and(integration_devices::external_id.eq(external_id))
+            integration_devices::integration_id
+                .eq(integration_id)
+                .and(integration_devices::external_id.eq(external_id)),
         )
         .select(integration_devices::id)
         .first::<String>(conn)
@@ -118,14 +131,12 @@ pub fn upsert_integration_device(
     if let Some(id) = existing_id {
         // Update mutable fields only — room_id and state are intentionally left untouched
         // so that room assignments and cached state survive polling cycles.
-        diesel::update(
-            integration_devices::table.filter(integration_devices::id.eq(&id))
-        )
-        .set((
-            integration_devices::name.eq(name),
-            integration_devices::device_type.eq(device_type),
-        ))
-        .execute(conn)?;
+        diesel::update(integration_devices::table.filter(integration_devices::id.eq(&id)))
+            .set((
+                integration_devices::name.eq(name),
+                integration_devices::device_type.eq(device_type),
+            ))
+            .execute(conn)?;
         Ok(id)
     } else {
         let id = uuid::Uuid::new_v4().to_string();
@@ -160,9 +171,10 @@ pub fn assign_device_room(
 ) -> Result<(), diesel::result::Error> {
     diesel::update(
         integration_devices::table.filter(
-            integration_devices::integration_id.eq(integration_id)
-                .and(integration_devices::external_id.eq(external_id))
-        )
+            integration_devices::integration_id
+                .eq(integration_id)
+                .and(integration_devices::external_id.eq(external_id)),
+        ),
     )
     .set(integration_devices::room_id.eq(room_id))
     .execute(conn)?;
@@ -175,7 +187,10 @@ pub fn list_integration_devices_for_room(
 ) -> Result<Vec<IntegrationDevice>, diesel::result::Error> {
     integration_devices::table
         .filter(integration_devices::room_id.eq(room_id))
-        .order((integration_devices::position.asc(), integration_devices::name.asc()))
+        .order((
+            integration_devices::position.asc(),
+            integration_devices::name.asc(),
+        ))
         .load::<IntegrationDevice>(conn)
 }
 
@@ -213,11 +228,9 @@ pub fn unassign_integration_devices_from_room(
     room_id: &str,
 ) -> Result<(), diesel::result::Error> {
     let none: Option<&str> = None;
-    diesel::update(
-        integration_devices::table.filter(integration_devices::room_id.eq(room_id))
-    )
-    .set(integration_devices::room_id.eq(none))
-    .execute(conn)?;
+    diesel::update(integration_devices::table.filter(integration_devices::room_id.eq(room_id)))
+        .set(integration_devices::room_id.eq(none))
+        .execute(conn)?;
     Ok(())
 }
 
@@ -242,9 +255,10 @@ pub fn set_device_state(
     let now: NaiveDateTime = Utc::now().naive_utc();
     diesel::update(
         integration_devices::table.filter(
-            integration_devices::integration_id.eq(integration_id)
-                .and(integration_devices::external_id.eq(external_id))
-        )
+            integration_devices::integration_id
+                .eq(integration_id)
+                .and(integration_devices::external_id.eq(external_id)),
+        ),
     )
     .set((
         integration_devices::state.eq(state),

@@ -1,6 +1,7 @@
 #include "NexoraDevice.h"
 #include "NexoraOTA.h"
 #include "NexoraBridge.h"
+#include "NexoraLan.h"
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <time.h>
@@ -75,6 +76,10 @@ NexoraDevice::NexoraDevice(const DeviceOptions& opts)
 
 void NexoraDevice::enableBridge() {
   if (!_bridge) _bridge = new NexoraBridge(*this);
+}
+
+void NexoraDevice::enableLan() {
+  if (!_lan) _lan = new NexoraLan(*this);
 }
 
 // ── Component registration ────────────────────────────────────────────────────
@@ -251,6 +256,7 @@ void NexoraDevice::loop() {
   if (!_client.connected()) reconnect();
   _client.loop();
   if (_bridge) _bridge->loop();
+  if (_lan) _lan->loop();
 
   uint32_t now = millis();
   if (now - _lastSensorMs >= _opts.sensorIntervalMs) {
@@ -280,6 +286,29 @@ void NexoraDevice::onWifiConnected() {
   _wifiUp = true;
   Serial.printf("[nexora] WiFi up: %s\n", WiFi.localIP().toString().c_str());
   syncTime();
+
+  // Start local LAN control if enabled
+  if (_lan) {
+    // Build caps string from registered components
+    String caps;
+    bool hasToggle = false, hasSensor = false, hasAc = false, hasTv = false;
+    for (size_t i = 0; i < _count; i++) {
+      switch (_components[i].type) {
+        case ComponentType::Toggle: hasToggle = true; break;
+        case ComponentType::Sensor:
+        case ComponentType::Gauge:  hasSensor = true; break;
+        case ComponentType::AC:     hasAc = true; break;
+        case ComponentType::TV:     hasTv = true; break;
+      }
+    }
+    if (hasToggle) caps += "toggle,";
+    if (hasSensor) caps += "sensor,";
+    if (hasAc)     caps += "ac,";
+    if (hasTv)     caps += "tv,";
+    if (caps.endsWith(",")) caps.remove(caps.length() - 1);
+
+    _lan->begin(_deviceId, _userId, _mqttSecret, _opts.fwVersion, caps.c_str());
+  }
 }
 
 // Correct wall-clock time is required for TLS certificate validity checks and
@@ -423,6 +452,8 @@ void NexoraDevice::echoAc(const Component& c, const AcState& s) {
 
 void NexoraDevice::publishState(const String& key, const String& value, bool retain) {
   _client.publish(topic(key).c_str(), value.c_str(), retain);
+  // Also notify local LAN clients
+  if (_lan) _lan->broadcastState(key, value);
 }
 
 // ── Sensors ─────────────────────────────────────────────────────────────────

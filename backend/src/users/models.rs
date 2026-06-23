@@ -1,5 +1,5 @@
-use diesel::prelude::*;
 use chrono::NaiveDateTime;
+use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -29,7 +29,12 @@ pub struct NewUser {
 }
 
 impl NewUser {
-    pub fn new(name: String, email: String, profile_picture: Option<String>, vendor: Option<String>) -> Self {
+    pub fn new(
+        name: String,
+        email: String,
+        profile_picture: Option<String>,
+        vendor: Option<String>,
+    ) -> Self {
         Self {
             id: Uuid::new_v4().to_string(),
             name,

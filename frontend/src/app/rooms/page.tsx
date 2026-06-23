@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Button, FormControl, FormLabel, Input,
   Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter,
@@ -8,8 +8,8 @@ import {
 import { useRouter } from 'next/navigation';
 import NextLink from 'next/link';
 import NavBar from '@/components/NavBar';
-import MobileHeader from '@/components/MobileHeader';
 import MobileTabBar from '@/components/MobileTabBar';
+import { useIsWide } from '@/hooks/useIsWide';
 import {
   createTemplate, deleteTemplate, listDevices, listTemplates, Template, updateDevice,
 } from '@/lib/api';
@@ -23,18 +23,7 @@ export default function RoomsPage() {
   const { isOpen, onOpen, onClose } = useDisclosure();
   const { isOpen: isDeleteOpen, onOpen: onDeleteOpen, onClose: onDeleteClose } = useDisclosure();
 
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [isWide, setIsWide] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 560 : true
-  );
-  useEffect(() => {
-    const update = () => setIsWide(window.innerWidth >= 560);
-    const obs = new ResizeObserver(update);
-    const el = containerRef.current;
-    if (el) obs.observe(el);
-    update();
-    return () => obs.disconnect();
-  }, []);
+  const isWide = useIsWide();
 
   useEffect(() => {
     listTemplates().then(setRooms).finally(() => setLoading(false));
@@ -120,7 +109,7 @@ export default function RoomsPage() {
   );
 
   return (
-    <div ref={containerRef} style={{ background: '#0e0f13', width: '100%' }}>
+    <div style={{ background: '#0e0f13', width: '100%' }}>
       {isWide ? (
         <div style={{ minHeight: '100dvh' }}>
           <NavBar />
@@ -139,11 +128,11 @@ export default function RoomsPage() {
         </div>
       ) : (
         <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          {/* Brand row */}
-          <MobileHeader />
-
-          {/* Scrollable content */}
-          <div style={{ flex: 1, overflowY: 'auto', padding: '16px' }}>
+          <div style={{
+            flex: 1,
+            overflowY: 'auto',
+            padding: 'calc(24px + env(safe-area-inset-top, 0px)) 16px calc(18px + env(safe-area-inset-bottom, 0px))',
+          }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
               <span style={{ fontSize: 15, fontWeight: 800, color: '#ffffff' }}>Rooms</span>
               <button onClick={onOpen} style={{

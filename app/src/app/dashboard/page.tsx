@@ -1,0 +1,295 @@
+'use client';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Reorder } from 'framer-motion';
+import { Text } from '@chakra-ui/react';
+import NextLink from 'next/link';
+import NavBar from '@/components/NavBar';
+import MobileTabBar from '@/components/MobileTabBar';
+import DraggableRoom from '@/components/DraggableRoom';
+import HomeCommands from '@/components/HomeCommands';
+import {
+  DeviceDashboard, getDeviceDashboard, getTemplate, listAllIntegrationDevices,
+  listDevices, listTemplates, reorderHome,
+  IntegrationDevice, Template, TemplateComponent, useGetUser,
+} from '@/lib/api';
+import {
+  ActionState, applyActions, applyCommand, buildCatalog, Command,
+  flattenCatalog, listCommands, roomActions,
+} from '@/lib/commands';
+import { AC_CMD_SUFFIX, acStateEntries } from '@/lib/ac';
+import { useMqtt } from '@/hooks/useMqtt';
+import { useLocalDevices } from '@/hooks/useLocalDevices';
+import { useIsWide } from '@/hooks/useIsWide';
+import { sendDeviceCommand, TransportContext } from '@/lib/transport';
+import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
+
+export default function DashboardPage() {
+  const { user, isLoading } = useGetUser();
+  const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls);
+  const { localDevices, stateUpdates } = useLocalDevices(user?.id, user?.mqtt_secret);
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setTick(t => t + 1), STATUS_TICK_MS);
+    return () => clearInterval(id);
+  }, []);
+
+  const [rooms, setRooms] = useState<Template[]>([]);
+  const [dashboards, setDashboards] = useState<Record<string, DeviceDashboard>>({});
+  const [fallbackComponents, setFallbackComponents] = useState<Record<string, TemplateComponent[]>>({});
+  const [intDevices, setIntDevices] = useState<IntegrationDevice[]>([]);
+  const [optimisticStates, setOptimisticStates] = useState<Record<string, string>>({});
+  const [lanMessages, setLanMessages] = useState<Record<string, string>>({});
+  const [commands, setCommands] = useState<Command[]>([]);
+  const [commandsPos, setCommandsPos] = useState(0);
+  const [appliedCmdId, setAppliedCmdId] = useState<string | null>(null);
+  const appliedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  // Merge LAN state updates into local message cache
+  useEffect(() => {
+    if (!stateUpdates || !user) return;
+    const { deviceId, entries } = stateUpdates;
+    const topicPrefix = `home/${user.id}/devices/${deviceId}`;
+    setLanMessages(prev => ({
+      ...prev,
+      ...Object.fromEntries(
+        Object.entries(entries).map(([k, v]) => [`${topicPrefix}/${k}`, v])
+      ),
+    }));
+  }, [stateUpdates, user?.id]);
+
+  // containerRef is on a permanent outer wrapper so ResizeObserver always
+  // observes the same element, regardless of which layout branch renders.
+  const isWide = useIsWide(560);
+
+  useEffect(() => {
+    if (!user) return;
+    Promise.all([listTemplates(), listDevices(), listAllIntegrationDevices().catch(() => [] as IntegrationDevice[])])
+      .then(async ([tmpls, devices, intDevs]) => {
+        setIntDevices(intDevs);
+        setRooms(tmpls);
+        const results = await Promise.allSettled(
+          devices.map(d => getDeviceDashboard(d.id))
+        );
+        const boardMap: Record<string, DeviceDashboard> = {};
+        results.forEach((r) => {
+          if (r.status === 'fulfilled') {
+            const board = r.value;
+            const tid = board.device.template_id;
+            if (tid && !boardMap[tid]) {
+              boardMap[tid] = board;
+            }
+          }
+        });
+        setDashboards(boardMap);
+        // For rooms with no device, fetch components so we can render them grayed out.
+        const unassigned = tmpls.filter(t => !boardMap[t.id]);
+        const tmplResults = await Promise.allSettled(unassigned.map(t => getTemplate(t.id)));
+        const compMap: Record<string, TemplateComponent[]> = {};
+        tmplResults.forEach(r => {
+          if (r.status === 'fulfilled') compMap[r.value.template.id] = r.value.components;
+        });
+        setFallbackComponents(compMap);
+      })
+      .finally(() => setLoading(false));
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    setCommandsPos(user.home_commands_position ?? 0);
+    listCommands().then(setCommands).catch(e => console.error('[commands] load failed', e));
+  }, [user]);
+
+  useEffect(() => () => { if (appliedTimer.current) clearTimeout(appliedTimer.current); }, []);
+
+  const getState = (deviceId: string, topicSuffix: string) =>
+    lanMessages[`home/${user?.id}/devices/${deviceId}/${topicSuffix}`]
+    ?? messages[`home/${user?.id}/devices/${deviceId}/${topicSuffix}`]
+    ?? optimisticStates[`${deviceId}/${topicSuffix}`]
+    ?? dashboards[Object.keys(dashboards).find(k => dashboards[k].device.id === deviceId) ?? '']?.states[topicSuffix];
+
+  const getDeviceStatus = (deviceId: string): 'online' | 'offline' => {
+    if (FORCE_CONNECTED) return 'online';
+    const pongTs = timestamps[`home/${user?.id}/devices/${deviceId}/pong`];
+    if (!pongTs) return 'offline';
+    return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
+  };
+
+  const deviceIds = useMemo(() => Object.values(dashboards).map(b => b.device.id), [dashboards]);
+  useEffect(() => {
+    if (!user || !connected || deviceIds.length === 0) return;
+    deviceIds.forEach(id => publish(`home/${user.id}/devices/${id}/ping`, '1'));
+  }, [connected, deviceIds.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!user || deviceIds.length === 0) return;
+    const interval = setInterval(() => {
+      if (connected) deviceIds.forEach(id => publish(`home/${user.id}/devices/${id}/ping`, '1'));
+    }, PING_INTERVAL_MS);
+    return () => clearInterval(interval);
+  }, [deviceIds.join(','), connected]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleCommand = (deviceId: string, cmdSuffix: string, value: string) => {
+    if (!user) return;
+    sendDeviceCommand(deviceId, cmdSuffix, value, {
+      localDevices,
+      publish,
+      userId: user.id,
+    });
+    // AC sends its whole state as one JSON ac_cmd — expand it into the individual
+    // state topics so the UI reflects every field immediately.
+    if (cmdSuffix.endsWith(`/${AC_CMD_SUFFIX}`)) {
+      const topicPrefix = cmdSuffix.slice(0, -(AC_CMD_SUFFIX.length + 1));
+      setOptimisticStates(prev => ({ ...prev, ...acStateEntries(`${deviceId}/${topicPrefix}`, value) }));
+      return;
+    }
+    const stateSuffix = cmdSuffix.endsWith('_cmd') ? cmdSuffix.slice(0, -4) : 'state';
+    setOptimisticStates(prev => ({ ...prev, [`${deviceId}/${stateSuffix}`]: value }));
+  };
+
+  const roomBoards = useMemo(() =>
+    rooms.map(r => ({ room: r, board: dashboards[r.id] ?? null })),
+    [rooms, dashboards]
+  );
+
+  const intDevicesByRoom = useMemo(() => {
+    const byRoom: Record<string, IntegrationDevice[]> = {};
+    for (const dev of intDevices) {
+      if (dev.room_id) {
+        if (!byRoom[dev.room_id]) byRoom[dev.room_id] = [];
+        byRoom[dev.room_id].push(dev);
+      }
+    }
+    return byRoom;
+  }, [intDevices]);
+
+  // ── Custom commands pinned to home ──────────────────────────────────────────
+  const catalog = useMemo(() => flattenCatalog(buildCatalog(rooms, dashboards)), [rooms, dashboards]);
+  const homeCommands = useMemo(() => commands.filter(c => c.show_on_home), [commands]);
+
+  const runCommand = (cmd: Command) => {
+    if (!user) return;
+    // Route through handleCommand so each action publishes AND updates the
+    // optimistic state — the same as tapping the widgets, so the UI reflects
+    // the change immediately (and emulates the device echo locally).
+    applyCommand(cmd, catalog, handleCommand, getState);
+    setAppliedCmdId(cmd.id);
+    if (appliedTimer.current) clearTimeout(appliedTimer.current);
+    appliedTimer.current = setTimeout(() => setAppliedCmdId(null), 900);
+  };
+
+  // Per-room "All on" / "All off" — applies to every controllable device in the room.
+  const runRoomAction = (roomId: string, target: ActionState) => {
+    if (!user) return;
+    applyActions(roomActions(catalog, roomId, target), catalog, handleCommand, getState);
+  };
+
+  // ── Home layout: rooms + the (optional) commands block, all draggable ───────
+  // The commands block is interleaved among the rooms at `commandsPos`.
+  type HomeItem =
+    | { key: 'commands'; kind: 'commands' }
+    | { key: string; kind: 'room'; room: Template; board: DeviceDashboard | null };
+
+  const homeItems: HomeItem[] = useMemo(() => {
+    const roomItems: HomeItem[] = roomBoards.map(({ room, board }) => ({ key: room.id, kind: 'room', room, board }));
+    if (homeCommands.length === 0) return roomItems;
+    const idx = Math.min(Math.max(commandsPos, 0), roomItems.length);
+    const items = [...roomItems];
+    items.splice(idx, 0, { key: 'commands', kind: 'commands' });
+    return items;
+  }, [roomBoards, homeCommands.length, commandsPos]);
+
+  const handleReorder = (newKeys: string[]) => {
+    const commandsIdx = newKeys.indexOf('commands');
+    const roomIds = newKeys.filter(k => k !== 'commands');
+    const byId = new Map(rooms.map(r => [r.id, r] as const));
+    const reordered = roomIds.map(id => byId.get(id)).filter((r): r is Template => Boolean(r));
+    const rest = rooms.filter(r => !roomIds.includes(r.id));
+    setRooms([...reordered, ...rest]);
+    if (commandsIdx >= 0) setCommandsPos(commandsIdx);
+    // Persist the full home order; append any rooms not currently displayed.
+    const persistKeys = [...newKeys, ...rest.map(r => r.id)];
+    reorderHome(persistKeys).catch(e => console.error('[home] reorder failed', e));
+  };
+
+  const homeLayout = (layout: 'wide' | 'narrow') => (
+    <Reorder.Group
+      axis="y"
+      as="div"
+      values={homeItems.map(it => it.key)}
+      onReorder={handleReorder}
+      style={{ listStyle: 'none', margin: 0, padding: 0 }}
+    >
+      {homeItems.map(it => it.kind === 'commands' ? (
+        <HomeCommands key="commands" commands={homeCommands} layout={layout} appliedId={appliedCmdId} onRun={runCommand} />
+      ) : (() => {
+        const devOnline = it.board ? (FORCE_CONNECTED || getDeviceStatus(it.board.device.id) === 'online') : false;
+        return (
+          <DraggableRoom
+            key={it.room.id}
+            room={it.room}
+            board={it.board}
+            fallbackComponents={fallbackComponents[it.room.id]}
+            intDevices={intDevicesByRoom[it.room.id]}
+            layout={layout}
+            online={devOnline}
+            connected={FORCE_CONNECTED || (connected && devOnline)}
+            getState={getState}
+            onCommand={handleCommand}
+            onRoomAction={runRoomAction}
+          />
+        );
+      })())}
+    </Reorder.Group>
+  );
+
+  const emptyState = (
+    <div style={{
+      padding: '64px 24px', border: '2px dashed #2c313c',
+      borderRadius: 12, textAlign: 'center',
+    }}>
+      <p style={{ color: '#9aa1ad', margin: '0 0 8px', fontSize: 15 }}>No rooms yet.</p>
+      <p style={{ color: '#6f7787', fontSize: 14, margin: 0 }}>
+        Go to <NextLink href="/rooms" style={{ color: '#a78bfa' }}>Rooms</NextLink> and create your first room.
+      </p>
+    </div>
+  );
+
+  // Single permanent outer wrapper — ResizeObserver always observes this element.
+  return (
+    <div style={{ background: '#0e0f13', width: '100%' }}>
+      {(isLoading || loading) ? (
+        <>
+          <NavBar />
+          <div style={{ padding: 24 }}>
+            <Text color="#6f7787">Loading…</Text>
+          </div>
+        </>
+      ) : !user ? null : isWide ? (
+        // ── Wide layout (≥560px) ──────────────────────────────────────────────
+        <div style={{ minHeight: '100dvh' }}>
+          <NavBar />
+          <div style={{ padding: 24 }}>
+            {homeLayout('wide')}
+            {rooms.length === 0 && emptyState}
+          </div>
+        </div>
+      ) : (
+        // ── Narrow layout (<560px) ───────────────────────────────────────────
+        <div style={{
+          height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden',
+        }}>
+          <div style={{
+            flex: 1,
+            overflowY: 'auto',
+            padding: 'calc(20px + env(safe-area-inset-top, 0px)) 16px calc(18px + env(safe-area-inset-bottom, 0px))',
+          }}>
+            {homeLayout('narrow')}
+            {rooms.length === 0 && <div style={{ paddingTop: homeCommands.length ? 0 : 16 }}>{emptyState}</div>}
+          </div>
+          <MobileTabBar />
+        </div>
+      )}
+    </div>
+  );
+}

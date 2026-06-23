@@ -30,6 +30,8 @@
     "@fortawesome/free-brands-svg-icons": "^6.7.2",
     "@fortawesome/free-solid-svg-icons": "^6.7.2",
     "@fortawesome/react-fontawesome": "^0.2.6",
+    "@nexora/nexora-lan": "file:plugins/nexora-lan",
+    "@nexora/ui": "file:../shared/ui",
     "axios": "^1.6.7",
     "chakra-dayzed-datepicker": "^0.3.0",
     "date-fns": "^3.3.1",

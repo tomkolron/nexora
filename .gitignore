@@ -8,9 +8,19 @@ backend/.env
 frontend/.env.development
 frontend/.env.production
 frontend/.env.local
+frontend/.env.production.local
 
 # Rust
 backend/target/
+target/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Firmware build artifacts
+firmware/.build.lock
 
 # SQLite databases
 backend/*.db
@@ -21,6 +31,14 @@ backend/*.db-wal
 frontend/node_modules/
 frontend/.next/
 frontend/out/
+frontend/plugins/*/node_modules/
+app/node_modules/
+app/.next/
+app/out/
+shared/ui/node_modules/
+
+# Scratch notes
+temp/
 
 # macOS
 .DS_Store

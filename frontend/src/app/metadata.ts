@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 
 export const metadata: Metadata = {
-  title: 'Richer - Track Your Finances',
-  description: 'A simple and elegant way to track your finances',
+  title: 'Nexora - Smart Home Control',
+  description: 'Control your smart home devices locally and remotely',
 }; 

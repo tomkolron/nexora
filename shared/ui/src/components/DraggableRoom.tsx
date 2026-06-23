@@ -1,0 +1,228 @@
+'use client';
+import { useState } from 'react';
+import { Reorder, useDragControls } from 'framer-motion';
+import DeviceWidget from '@/components/DeviceWidget';
+import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
+import { DeviceDashboard, IntegrationDevice, Template, TemplateComponent, sendIntegrationDeviceCommand } from '@/lib/api';
+import { ActionState } from '@/lib/commands';
+
+const CONTROLLABLE = ['toggle', 'ac', 'tv'];
+
+type Props = {
+  room: Template;
+  board: DeviceDashboard | null;
+  /** Components to show grayed out when no device is attached. */
+  fallbackComponents?: TemplateComponent[];
+  /** Integration devices assigned to this room. */
+  intDevices?: IntegrationDevice[];
+  layout: 'wide' | 'narrow';
+  online: boolean;
+  connected: boolean;
+  getState: (deviceId: string, topicSuffix: string) => string | undefined;
+  onCommand: (deviceId: string, cmdSuffix: string, value: string) => void;
+  onRoomAction: (roomId: string, target: ActionState) => void;
+};
+
+function GripIcon() {
+  return (
+    <svg width={16} height={16} viewBox="0 0 16 16" aria-hidden style={{ display: 'block' }}>
+      <g fill="#6f7787">
+        {[4, 8, 12].map(y => (
+          <g key={y}>
+            <circle cx={6} cy={y} r={1.4} />
+            <circle cx={10} cy={y} r={1.4} />
+          </g>
+        ))}
+      </g>
+    </svg>
+  );
+}
+
+function DotsIcon() {
+  return (
+    <svg width={16} height={16} viewBox="0 0 16 16" aria-hidden style={{ display: 'block' }}>
+      <g fill="#9aa1ad">
+        <circle cx={8} cy={3} r={1.5} />
+        <circle cx={8} cy={8} r={1.5} />
+        <circle cx={8} cy={13} r={1.5} />
+      </g>
+    </svg>
+  );
+}
+
+export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], layout, online, connected, getState, onCommand, onRoomAction }: Props) {
+  const controls = useDragControls();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
+  const isWide = layout === 'wide';
+
+  const sortedComponents = board ? [...board.components].sort((a, b) =>
+    a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x
+  ) : [];
+  const hasControllable = board ? board.components.some(c => CONTROLLABLE.includes(c.component_type)) : false;
+
+  const runRoom = (target: ActionState) => {
+    setMenuOpen(false);
+    onRoomAction(room.id, target);
+  };
+
+  const handleIntCommand = (dev: IntegrationDevice) => async (command: string, params?: Record<string, unknown>) => {
+    const stateKey = `${dev.integration_id}:${dev.external_id}`;
+    const current = stateKey in intOptimistic ? intOptimistic[stateKey] : dev.state;
+    const next = applyIntegrationCommand(current, command, params);
+    setIntOptimistic(p => ({ ...p, [stateKey]: next }));
+    try {
+      await sendIntegrationDeviceCommand(dev.integration_id, dev.external_id, command, params);
+    } catch {
+      setIntOptimistic(p => ({ ...p, [stateKey]: current }));
+    }
+  };
+
+  const menuItem = (label: string, dotColor: string, onClick: () => void) => (
+    <button
+      onClick={onClick}
+      style={{
+        display: 'flex', alignItems: 'center', gap: 9, width: '100%', textAlign: 'left',
+        padding: '9px 12px', borderRadius: 8, border: 'none', background: 'transparent',
+        color: '#e8eaf0', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
+      }}
+    >
+      <span style={{ width: 8, height: 8, borderRadius: '50%', background: dotColor, flexShrink: 0 }} />
+      {label}
+    </button>
+  );
+
+  return (
+    <Reorder.Item
+      value={room.id}
+      dragListener={false}
+      dragControls={controls}
+      as="div"
+      style={{ marginBottom: isWide ? 22 : 18, listStyle: 'none' }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: isWide ? 9 : 8, marginBottom: isWide ? 12 : 10 }}>
+        {/* Drag handle — only this starts a reorder, so widgets stay tappable. */}
+        <span
+          onPointerDown={(e) => controls.start(e)}
+          style={{
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            cursor: 'grab', touchAction: 'none', padding: 2, marginLeft: -2, flexShrink: 0,
+          }}
+          aria-label="Drag to reorder room"
+        >
+          <GripIcon />
+        </span>
+        <span style={{ fontSize: isWide ? 16 : 15, fontWeight: 800, color: '#ffffff' }}>{room.name}</span>
+        <div style={{
+          width: isWide ? 9 : 8, height: isWide ? 9 : 8, borderRadius: '50%', flexShrink: 0,
+          background: online ? '#34d27b' : '#6f7787',
+        }} />
+
+        {hasControllable && (
+          <div style={{ marginLeft: 'auto', position: 'relative', flexShrink: 0 }}>
+            <button
+              onClick={() => connected && setMenuOpen(v => !v)}
+              aria-label="Room actions"
+              style={{
+                width: 30, height: 30, borderRadius: 9, border: '2px solid #2c313c',
+                background: '#1b1e26', cursor: connected ? 'pointer' : 'default',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                opacity: connected ? 1 : 0.45, fontFamily: 'inherit',
+              }}
+            >
+              <DotsIcon />
+            </button>
+            {menuOpen && (
+              <>
+                <div onClick={() => setMenuOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 40 }} />
+                <div style={{
+                  position: 'absolute', right: 0, top: 'calc(100% + 6px)', zIndex: 41,
+                  minWidth: 150, padding: 4, background: '#1b1e26', border: '2px solid #2c313c',
+                  borderRadius: 12, boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
+                }}>
+                  {menuItem('All on', '#34d27b', () => runRoom('on'))}
+                  {menuItem('All off', '#ef7a6e', () => runRoom('off'))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
+      {!board ? (
+        <>
+          <p style={{ fontSize: isWide ? 13 : 12, color: '#6f7787', margin: '0 0 10px' }}>
+            No device attached.{' '}
+            <a href="/devices" style={{ color: '#a78bfa', textDecoration: 'none' }}>Add one →</a>
+          </p>
+          {(fallbackComponents ?? []).length > 0 && (
+             <div style={{
+               display: 'grid', gap: isWide ? 12 : 10, opacity: 0.35, pointerEvents: 'none',
+               gridTemplateColumns: isWide
+                 ? 'repeat(auto-fit, minmax(320px, 1fr))'
+                 : 'repeat(2, minmax(0, 1fr))',
+             }}>
+              {[...(fallbackComponents ?? [])].sort((a, b) => a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x).map(c => (
+                <DeviceWidget key={c.id} component={c} state={undefined} connected={false} onCommand={() => {}} layout={layout} />
+              ))}
+            </div>
+          )}
+        </>
+      ) : board.components.length === 0 ? (
+        <p style={{ fontSize: isWide ? 14 : 13, color: '#6f7787', margin: 0 }}>
+          {isWide ? 'No components in this room yet.' : 'No components yet.'}
+        </p>
+      ) : (
+         <div style={{
+           display: 'grid', gap: isWide ? 12 : 10,
+           gridTemplateColumns: isWide
+             ? 'repeat(auto-fit, minmax(320px, 1fr))'
+             : 'repeat(2, minmax(0, 1fr))',
+         }}>
+          {sortedComponents.map(c => (
+            <DeviceWidget
+              key={c.id}
+              component={c}
+              state={getState(board.device.id, c.topic_suffix)}
+              getState={(suffix) => getState(board.device.id, suffix)}
+              connected={connected}
+              onCommand={(cmd, val) => onCommand(board.device.id, cmd, val)}
+              layout={layout}
+              deviceId={board.device.id}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* Integration devices assigned to this room */}
+      {intDevices.length > 0 && (
+        <div style={{ marginTop: board && board.components.length > 0 ? 10 : 0 }}>
+          {(board && board.components.length > 0) && (
+            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.12em', color: '#565e6c', textTransform: 'uppercase', marginBottom: 8 }}>
+              Integrations
+            </div>
+          )}
+           <div style={{
+             display: 'grid', gap: isWide ? 12 : 10,
+             gridTemplateColumns: isWide
+               ? 'repeat(auto-fit, minmax(220px, 1fr))'
+               : 'repeat(2, minmax(0, 1fr))',
+           }}>
+            {intDevices.map(dev => {
+              const stateKey = `${dev.integration_id}:${dev.external_id}`;
+              const effectiveState = stateKey in intOptimistic ? intOptimistic[stateKey] : dev.state;
+              return (
+                <IntegrationDeviceTile
+                  key={stateKey}
+                  dev={dev}
+                  effectiveState={effectiveState}
+                  onCommand={handleIntCommand(dev)}
+                />
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </Reorder.Item>
+  );
+}

@@ -1,0 +1,3 @@
+[workspace]
+members = ["backend", "shared/nexora-types", "app/src-tauri"]
+resolver = "2"

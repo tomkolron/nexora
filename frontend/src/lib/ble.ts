@@ -30,7 +30,8 @@ export interface BleSession {
 // ── Public entry point ────────────────────────────────────────────────────────
 
 export async function bleConnect(): Promise<BleSession> {
-  return isNative() ? connectNative() : connectWeb();
+  if (isNative()) return connectNative();
+  return connectWeb();
 }
 
 export function isBleAvailable(): boolean {

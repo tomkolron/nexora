@@ -1,0 +1,605 @@
+# Nexora Architecture Overview
+
+> **Last updated:** 2026-06-20
+
+Nexora is an IoT smart-home platform that lets users configure, deploy firmware to, and control ESP32 microcontrollers through a web/mobile dashboard. It also integrates third-party smart home ecosystems (Govee, Hue, SwitchBot, Kasa, etc.) into a unified interface. MQTT is the real-time communication backbone connecting devices, backend, and frontend.
+
+---
+
+## Table of Contents
+
+1. [Tech Stack](#tech-stack)
+2. [High-Level Architecture](#high-level-architecture)
+3. [Directory Structure](#directory-structure)
+4. [Backend (Rust / Actix-web)](#backend-rust--actix-web)
+5. [Frontend (Next.js / Capacitor)](#frontend-nextjs--capacitor)
+6. [Firmware (ESP32 / PlatformIO)](#firmware-esp32--platformio)
+7. [Integration Runner (Python / FastAPI)](#integration-runner-python--fastapi)
+8. [Database Schema](#database-schema)
+9. [API Endpoints](#api-endpoints)
+10. [MQTT Topic Scheme](#mqtt-topic-scheme)
+11. [Core Flows](#core-flows)
+12. [Security Model](#security-model)
+13. [Deployment](#deployment)
+
+---
+
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| Backend API | Rust (edition 2024), Actix-web 4.4, Tokio |
+| ORM / DB | Diesel 2.1, SQLite, r2d2 connection pool |
+| MQTT Broker | Mosquitto with `mosquitto-go-auth` HTTP plugin |
+| MQTT Client (backend) | rumqttc 0.24 |
+| Integration Sidecar | Python 3.12, FastAPI |
+| Frontend | Next.js 14 (App Router), React 18, TypeScript |
+| UI Framework | Chakra UI v2, Framer Motion, React Grid Layout, Recharts |
+| Mobile | Capacitor 8 (Android + iOS) |
+| Firmware | Arduino / C++17, PlatformIO, custom NexoraDevice library |
+| BLE Provisioning | Web Bluetooth / Capacitor BLE |
+| Auth | Google OAuth 2.0, HMAC-SHA256 session tokens |
+| Encryption | AES-256-GCM (integration credentials at rest) |
+| Deployment | Docker Compose, Nginx reverse proxy, GitLab CI/CD |
+
+---
+
+## High-Level Architecture
+
+```
+                         +------------------+
+                         |   Cloudflare     |
+                         |   (DNS + TLS)    |
+                         +--------+---------+
+                                  |
+                         +--------+---------+
+                         |      Nginx       |
+                         | (reverse proxy)  |
+                         | HTTPS + MQTTS    |
+                         +---+---------+----+
+                             |         |
+              +--------------+    +----+-------------------+
+              |                   |                        |
+    +---------v--------+  +------v-------+  +--------------v---------+
+    |    Frontend       |  | Mosquitto   |  |  Backend (Rust)        |
+    |  (Next.js 14)     |  | MQTT Broker |  |  Actix-web API         |
+    |  port 3000        |  | port 1883   |  |  port 8080             |
+    +---------+---------+  +------+-------+  +---+--------+----------+
+              |                   |              |        |
+              |    WebSocket      |    TCP/MQTTS |        | HTTP
+              +--------->---------+<-------------+        |
+                                  |                       |
+                                  |              +--------v-----------+
+                          +-------v--------+     | Integration Runner |
+                          |   ESP32        |     | (Python/FastAPI)   |
+                          |   Devices      |     | port 8000          |
+                          +----------------+     +--------------------+
+                                                          |
+                                                 +--------v----------+
+                                                 | Third-Party APIs  |
+                                                 | Govee, Hue, Kasa  |
+                                                 | SwitchBot, etc.   |
+                                                 +-------------------+
+```
+
+**Communication paths:**
+- **Browser/App <-> Backend**: REST over HTTPS (API calls, auth)
+- **Browser/App <-> Mosquitto**: MQTT over WebSocket (real-time state)
+- **ESP32 <-> Mosquitto**: MQTT over TLS (port 8883, device telemetry + commands)
+- **Backend <-> Mosquitto**: MQTT over TCP (subscribes to `home/#`, publishes OTA/commands)
+- **Backend <-> Integration Runner**: HTTP (plugin validation, device discovery, commands)
+- **Mosquitto <-> Backend**: HTTP callbacks (MQTT auth/ACL delegation)
+
+---
+
+## Directory Structure
+
+```
+nexora/
+├── backend/                    # Rust API server
+│   ├── Cargo.toml
+│   ├── diesel.toml
+│   ├── Dockerfile
+│   ├── migrations/             # 15 Diesel SQL migrations
+│   ├── src/
+│   │   ├── main.rs             # Entry point
+│   │   ├── lib.rs              # Module declarations
+│   │   ├── web.rs              # HTTP server + MQTT client setup + routes
+│   │   ├── db.rs               # Connection pool + migration runner
+│   │   ├── schema.rs           # Diesel-generated table definitions
+│   │   ├── tokens.rs           # HMAC-SHA256 session tokens
+│   │   ├── crypto.rs           # AES-256-GCM encryption
+│   │   ├── auth_codes.rs       # One-time mobile auth codes
+│   │   ├── users/              # User model, OAuth, profile
+│   │   ├── devices/            # Device states, MQTT auth, sensor readings
+│   │   ├── templates/          # Rooms, components, managed devices
+│   │   ├── commands/           # Scene/command management
+│   │   ├── ota/                # Firmware builds, OTA push, sketch generation
+│   │   └── integrations/       # Third-party integration management
+│   └── integration_runner/     # Python sidecar
+│       ├── main.py             # FastAPI app + plugin loader
+│       ├── plugin_base.py      # Abstract plugin interface
+│       ├── bridge_client.py    # HTTP-over-MQTT bridge client
+│       └── plugins/            # 10 integration plugins
+│
+├── frontend/                   # Next.js 14 web + Capacitor mobile
+│   ├── src/
+│   │   ├── app/                # App Router pages
+│   │   ├── components/         # ~31 React components
+│   │   ├── lib/                # API client, BLE, commands, MQTT config
+│   │   ├── hooks/              # useMqtt, useIsWide, useKeyboardShortcuts
+│   │   ├── contexts/           # Modal + Theme contexts
+│   │   └── theme.ts            # Chakra dark theme
+│   ├── android/, ios/          # Capacitor native shells
+│   └── capacitor.config.ts
+│
+├── firmware/                   # ESP32 device firmware
+│   ├── platformio.ini          # Build config
+│   ├── library/NexoraDevice/   # Core device library (WiFi, MQTT, sensors, OTA, BLE)
+│   ├── protocols/              # Protocol implementations (AUX AC cloud)
+│   ├── sketch/                 # Generated sketches (build output)
+│   └── boards/, keys/          # Partition tables, OTA signing keys
+│
+├── mosquitto/config/           # Mosquitto broker config
+├── docs/                       # Planning docs + this file
+├── scripts/                    # Dev/prod startup, APK build, key generation
+├── docker-compose.yml          # Production (5 services)
+├── docker-compose.dev.yml      # Development
+├── nginx.conf                  # Reverse proxy + MQTTS termination
+└── .gitlab-ci.yml              # CI/CD pipeline
+```
+
+---
+
+## Backend (Rust / Actix-web)
+
+### Module Structure
+
+Each domain module follows a consistent pattern:
+
+```
+module/
+├── mod.rs       # Re-exports
+├── models.rs    # Diesel Queryable/Insertable structs, API request/response types
+├── db.rs        # Database query functions
+└── web.rs       # HTTP handler functions (route handlers)
+```
+
+### Modules
+
+| Module | Responsibility |
+|---|---|
+| `users` | Google OAuth flow, user creation/lookup, profile serving |
+| `devices` | MQTT broker auth (Mosquitto go-auth callbacks), device state persistence, sensor reading storage with auto-pruning (5000 rows per topic) |
+| `templates` | Room and component CRUD, managed device assignment, grid layout persistence |
+| `commands` | Scene commands -- named sets of component-to-state mappings |
+| `ota` | Firmware build pipeline: sketch generation from component config, PlatformIO compilation, artifact storage, OTA push over MQTT, progress tracking |
+| `integrations` | Third-party integration CRUD, credential encryption, delegates to Python sidecar for device discovery and command execution |
+| `tokens` | HMAC-SHA256 token creation and verification (7-day TTL) |
+| `crypto` | AES-256-GCM encrypt/decrypt for integration credentials |
+| `auth_codes` | In-memory one-time code store for mobile OAuth (60-second TTL) |
+
+### Entry Point (`web.rs`)
+
+`web.rs` is the central orchestrator. It:
+1. Initializes the database pool and runs migrations
+2. Creates a shared MQTT client (rumqttc `AsyncClient`)
+3. Spawns a background Tokio task for the MQTT event loop (subscribes to `home/#`)
+4. Spawns a background Tokio task for integration polling (30-second cycle)
+5. Registers all HTTP routes with Actix-web
+6. Configures CORS, rate limiting, and cookie sessions
+
+### MQTT Event Loop
+
+The backend subscribes to `home/#` and processes every incoming message:
+
+| Topic Pattern | Action |
+|---|---|
+| `home/{uid}/devices/{did}/fw` | Record firmware version in `device_firmware` |
+| `home/{uid}/devices/{did}/ota/status` | Record OTA progress/result in `device_firmware` + `ota_events` |
+| `home/{uid}/devices/{did}/log` | Debug log (not persisted) |
+| `home/{uid}/devices/{did}/status` = "online" | Auto-trigger pending OTA if any |
+| `home/{uid}/devices/{did}/pong` | Ignored (frontend liveness) |
+| `home/{uid}/devices/{did}/bridge/*` | Ignored (bridge traffic) |
+| Everything else | Upsert to `device_states`; if numeric, also insert to `sensor_readings` |
+
+---
+
+## Frontend (Next.js / Capacitor)
+
+### Rendering Strategy
+
+All pages use `'use client'` -- the app is fully client-side rendered. There is no SSR or server component usage.
+
+### State Management
+
+- **SWR** for API data fetching with automatic revalidation
+- **React useState** for local component state
+- **Custom `useMqtt` hook** for real-time MQTT state (wraps `mqtt` npm over WebSocket)
+- **Context providers** for modals and theme
+
+### Key Pages
+
+| Route | Purpose |
+|---|---|
+| `/dashboard` | Main view: draggable room cards with live device state, scene command buttons |
+| `/rooms` | Room list (create, rename, delete) |
+| `/rooms/view?id=X` | Room detail: component grid editor, firmware builder, device debug panel |
+| `/devices` | ESP32 device management, BLE provisioning, decommission |
+| `/commands` | Scene command CRUD |
+| `/integrations` | Third-party integration setup and device management |
+| `/provision` | Standalone BLE provisioning flow |
+
+### Mobile Architecture
+
+Capacitor wraps the Next.js static export into native Android/iOS shells. Platform-specific behavior:
+- **Auth**: Deep-link callback (`com.nexora.app://callback`) + Capacitor Preferences for token storage
+- **BLE**: `@capacitor-community/bluetooth-le` plugin for device provisioning
+- **Navigation**: `MobileHeader` + `MobileTabBar` replace desktop `NavBar`
+
+---
+
+## Firmware (ESP32 / PlatformIO)
+
+### NexoraDevice Library
+
+The `library/NexoraDevice/` package provides the full device runtime:
+
+| File | Responsibility |
+|---|---|
+| `NexoraConfig.h` | Component and device configuration structs |
+| `NexoraDevice.h/.cpp` | Main runtime: WiFi connect, MQTT connect, sensor loops, command handling |
+| `NexoraBLEProv.h/.cpp` | BLE provisioning: receives WiFi + MQTT credentials over BLE |
+| `NexoraBridge.h/.cpp` | HTTP-over-MQTT bridge mode for LAN device access |
+| `NexoraOTA.h/.cpp` | Over-the-air update client (download + flash) |
+| `NexoraAuxCloud.h` | AUX AC cloud protocol header |
+
+### Sketch Generation
+
+The backend dynamically generates Arduino sketches (`sketch.rs`) based on a room's component configuration. Each component type (toggle, gauge, sensor, AC, TV) maps to specific Arduino code (GPIO setup, MQTT topic subscriptions, sensor reading loops, IR protocol handling).
+
+### Supported Hardware
+
+- **Boards**: ESP32-DevKit, ESP32-C3 SuperMini
+- **Sensors**: SHTC3, DHT11, DHT22, DS18B20
+- **Actuators**: Relay/LED (GPIO toggle), IR transmitter (AC/TV protocols)
+- **Protocols**: AUX Cloud AC, LG WebOS TV (local WebSocket)
+
+---
+
+## Integration Runner (Python / FastAPI)
+
+### Plugin Architecture
+
+Every integration plugin extends `PluginBase` (ABC) and implements:
+
+```python
+class PluginBase(ABC):
+    async def validate(config: dict) -> dict          # Verify credentials
+    async def list_devices(config: dict) -> list      # Discover devices
+    async def get_states(config: dict, devices) -> dict  # Poll current states
+    async def send_command(config: dict, device, command, params) -> dict  # Control device
+```
+
+### Available Plugins
+
+| Plugin | Protocol | Auth Method |
+|---|---|---|
+| `govee` | Cloud REST API | API key |
+| `hue` | Local HTTP (Bridge) | IP + username token |
+| `switchbot` | Cloud REST API | Token + secret (HMAC) |
+| `kasa` | Local LAN (python-kasa) | None (discovery) |
+| `lifx` | Cloud REST API | OAuth token |
+| `meross` | Cloud (meross_iot) | Email + password |
+| `yeelight` | Local LAN | None (discovery) |
+| `shelly` | Local HTTP | IP address |
+| `tuya` | Cloud REST API | Access ID + key + device ID |
+| `demo` | None | None (fake devices) |
+
+### Bridge Client
+
+`bridge_client.py` routes HTTP requests through ESP32 devices over MQTT. This enables the cloud-hosted sidecar to reach LAN-only devices (e.g., a Hue Bridge on the user's local network) by relaying requests through an ESP32 running bridge firmware.
+
+---
+
+## Database Schema
+
+### Entity-Relationship Summary
+
+```
+users
+  |-- 1:N --> templates (rooms)
+  |             |-- 1:N --> template_components (CASCADE)
+  |             |-- 1:N --> managed_devices (nullable FK)
+  |             |-- 1:N --> integration_devices (room assignment, nullable FK)
+  |
+  |-- 1:N --> commands (scenes)
+  |-- 1:N --> integrations
+  |             |-- 1:N --> integration_devices (CASCADE)
+  |
+  |-- 1:N --> managed_devices
+  |             |-- 1:1 --> device_firmware
+  |             |-- 1:N --> firmware_builds
+  |
+  |-- 1:N --> device_states (composite PK: user_id + device_id)
+  |-- 1:N --> sensor_readings (time-series, auto-pruned)
+```
+
+### Tables
+
+| Table | Purpose | Key Fields |
+|---|---|---|
+| `users` | User accounts | id, email, vendor, mqtt_secret, home_commands_position |
+| `templates` | Rooms | id, user_id, name, position |
+| `template_components` | Room components | id, template_id, component_type, topic_suffix, config (JSON), grid layout |
+| `managed_devices` | ESP32 devices | id, user_id, template_id (nullable), name |
+| `device_states` | Last-known device state | (user_id, device_id) PK, state |
+| `sensor_readings` | Time-series sensor data | device_id, topic, value, recorded_at |
+| `commands` | Scene definitions | id, user_id, actions (JSON), show_on_home |
+| `firmware_builds` | Build artifacts + status | id, device_id, version, status, artifact_path |
+| `device_firmware` | Per-device OTA state | device_id PK, current/target version, ota_status, progress |
+| `ota_events` | OTA audit log | device_id, version, phase, detail |
+| `integrations` | Third-party configs | id, user_id, kind, config (encrypted), status |
+| `integration_devices` | Discovered third-party devices | id, integration_id, external_id, state, room_id, position |
+
+---
+
+## API Endpoints
+
+### Authentication
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/auth/google` | Initiate Google OAuth (state=web or mobile) |
+| `GET` | `/auth/google/callback` | OAuth callback (set cookie or mobile redirect) |
+| `GET` | `/auth/signout` | Clear session, redirect to /login |
+| `GET` | `/auth/exchange` | Exchange one-time code for session token (mobile) |
+
+### Users
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/users/me` | Get authenticated user profile + MQTT credentials |
+
+### Rooms (Templates)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/templates` | List all rooms |
+| `POST` | `/templates` | Create room |
+| `PUT` | `/templates/reorder` | Reorder dashboard layout |
+| `GET` | `/templates/{id}` | Get room with components |
+| `PUT` | `/templates/{id}` | Update room |
+| `DELETE` | `/templates/{id}` | Delete room |
+| `POST` | `/templates/{id}/components` | Add component |
+
+### Components
+
+| Method | Path | Purpose |
+|---|---|---|
+| `PUT` | `/components/{id}` | Update component |
+| `DELETE` | `/components/{id}` | Delete component |
+
+### Devices (ESP32)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/devices` | List all devices |
+| `POST` | `/devices` | Create device |
+| `GET` | `/devices/{id}` | Get device with states |
+| `PUT` | `/devices/{id}` | Update device |
+| `DELETE` | `/devices/{id}` | Delete device |
+| `POST` | `/devices/{id}/decommission` | Wipe and unassign device |
+| `GET` | `/devices/{id}/readings` | Sensor time-series data |
+
+### OTA
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/devices/{id}/ota/build` | Trigger firmware build |
+| `POST` | `/devices/{id}/ota/upload` | Upload pre-built .bin |
+| `POST` | `/devices/{id}/ota` | Push OTA to device |
+| `GET` | `/devices/{id}/ota` | Get OTA status + events |
+| `GET` | `/firmware/{build_id}/binary` | Download firmware artifact |
+
+### Commands (Scenes)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/commands` | List commands |
+| `POST` | `/commands` | Create command |
+| `PUT` | `/commands/{id}` | Update command |
+| `DELETE` | `/commands/{id}` | Delete command |
+
+### Integrations
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/integrations/plugins` | List available plugin types |
+| `GET` | `/integrations` | List user's integrations |
+| `POST` | `/integrations` | Create integration |
+| `DELETE` | `/integrations/{id}` | Delete integration |
+| `GET` | `/integrations/{id}/devices` | List integration devices |
+| `POST` | `/integrations/{id}/sync` | Force-sync devices |
+| `PUT` | `/integrations/{id}/devices/{did}/room` | Assign device to room |
+| `POST` | `/integrations/{id}/devices/{did}/command` | Control device |
+| `GET` | `/integrations/all-devices` | All integration devices for user |
+| `GET` | `/rooms/{rid}/integration-devices` | Integration devices in room |
+| `PUT` | `/rooms/{rid}/integration-devices/order` | Reorder integration devices |
+
+### Internal (Mosquitto Auth)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/mqtt/auth` | MQTT user authentication |
+| `POST` | `/mqtt/superuser` | MQTT superuser check |
+| `POST` | `/mqtt/acl` | MQTT topic ACL check |
+
+---
+
+## MQTT Topic Scheme
+
+```
+home/{userId}/
+  devices/{deviceId}/
+    {componentKey}           # State (device publishes)
+    {componentKey}_cmd       # Command (app publishes, device subscribes)
+    {componentKey}/ac_cmd    # Consolidated AC command (JSON)
+    {componentKey}/{field}   # AC sub-fields: power, temp, mode, fan, swing
+    status                   # "online" on connect (LWT)
+    ping / pong              # Liveness heartbeat
+    fw                       # Firmware version report
+    ota/cmd                  # OTA manifest (backend -> device)
+    ota/status               # OTA progress (device -> backend)
+    nvs_clear                # Decommission signal
+    log                      # Debug logs
+    bridge/req               # HTTP bridge request
+    bridge/res               # HTTP bridge response
+  builds/{buildId}           # Build status notification
+```
+
+**ACL rule**: Users can only access topics under `home/{their_user_id}/#`.
+
+---
+
+## Core Flows
+
+### Device Control
+
+```
+User taps toggle in dashboard
+  -> Frontend publishes MQTT: home/{userId}/devices/{deviceId}/{cmdSuffix}
+  -> ESP32 receives command, actuates relay
+  -> ESP32 echoes new state: home/{userId}/devices/{deviceId}/{topicSuffix}
+  -> Backend persists state to device_states table
+  -> Frontend receives state via WebSocket MQTT, updates UI
+```
+
+### OTA Firmware Update
+
+```
+User clicks "Build & Update"
+  -> POST /devices/{id}/ota/build
+  -> Backend generates Arduino sketch from component config (sketch.rs)
+  -> PlatformIO compiles in background Tokio task
+  -> Build result published to MQTT: home/{userId}/builds/{buildId}
+  -> User triggers push: POST /devices/{id}/ota
+  -> Backend publishes OTA manifest to MQTT: home/{userId}/devices/{deviceId}/ota/cmd
+  -> ESP32 downloads .bin from GET /firmware/{buildId}/binary
+  -> ESP32 reports progress via MQTT ota/status topic
+  -> ESP32 reboots, reports version on fw topic
+  -> Backend confirms update, marks OTA complete
+```
+
+### BLE Provisioning
+
+```
+User creates device via API, clicks "Sync" in UI
+  -> Web Bluetooth / Capacitor BLE scans for NexoraDevice service UUID
+  -> Writes characteristics: WiFi SSID, password, MQTT broker, port,
+     userId, mqttSecret, deviceId
+  -> Writes commit="1" to trigger NVS save + reboot
+  -> ESP32 boots, connects WiFi, connects MQTT, publishes "online"
+```
+
+### Third-Party Integration Polling
+
+```
+Every 30 seconds (background Tokio task):
+  -> Load all integrations from DB
+  -> For each: decrypt config, call sidecar list_devices()
+  -> Upsert discovered devices to integration_devices table
+  -> For each: call sidecar get_states()
+  -> Update device states in DB
+  -> Frontend fetches via API (SWR revalidation)
+```
+
+### Authentication (Web)
+
+```
+1. User clicks "Sign in with Google"
+2. GET /auth/google (state=web) -> redirect to Google
+3. Google redirects to GET /auth/google/callback?code=...&state=web
+4. Backend exchanges code for tokens, fetches Google user info
+5. Creates or finds user by email + vendor
+6. Generates HMAC-SHA256 session token (7-day TTL)
+7. Sets HttpOnly session_token cookie
+8. Redirects to /dashboard
+```
+
+### Authentication (Mobile)
+
+```
+1. App opens in-app browser to GET /auth/google?mobile=true
+2. Same OAuth dance as web
+3. Callback generates session token + one-time UUID code
+4. Redirects to com.nexora.app://callback?code={uuid}
+5. Capacitor deep-link listener catches URL
+6. App calls GET /auth/exchange?code={uuid} -> receives token
+7. Token stored in Capacitor Preferences, injected via Axios interceptor
+```
+
+---
+
+## Security Model
+
+### Authentication
+
+- **Web**: HttpOnly, Secure, SameSite=None cookie with HMAC-SHA256 signed token
+- **Mobile**: Bearer token in Authorization header
+- **Token payload**: `{user_id, exp}` with 7-day expiration
+- No session revocation mechanism (stateless tokens)
+
+### Authorization
+
+- No role-based access control; all authenticated users are equal
+- Resource ownership enforced by `user_id` filtering in every DB query
+- MQTT ACL restricts each user to `home/{their_user_id}/#`
+
+### MQTT Auth
+
+- Mosquitto delegates auth to backend via `mosquitto-go-auth` HTTP plugin
+- Users authenticate with `user_id` (username) and `mqtt_secret` (password)
+- Only the backend's internal MQTT user has superuser privileges
+
+### Credential Protection
+
+- Integration configs encrypted at rest with AES-256-GCM
+- Stored as `enc:<base64(nonce + ciphertext)>`
+- Encryption key from `NEXORA_ENCRYPTION_KEY` environment variable
+
+### Rate Limiting
+
+- Auth endpoints: 10 requests/minute per IP, burst of 5 (actix-governor)
+- `/auth/exchange` exempt (protected by unguessable UUID)
+
+### Network Security
+
+- Nginx drops connections to unrecognized hostnames (returns 444)
+- MQTTS on port 8883 for ESP32 device connections (TLS termination at Nginx)
+- WebSocket MQTT proxied through Nginx at `/mqtt`
+
+---
+
+## Deployment
+
+### Docker Services (Production)
+
+| Service | Image | Port | Purpose |
+|---|---|---|---|
+| `backend` | Custom (Rust + PlatformIO) | 8080 | API server |
+| `frontend` | Custom (Next.js standalone) | 3000 | Web UI |
+| `mosquitto` | iegomez/mosquitto-go-auth | 1883 | MQTT broker |
+| `integration_runner` | Custom (Python FastAPI) | 8000 | Plugin sidecar |
+| `nginx` | nginx:alpine | 80, 443, 8883 | Reverse proxy + TLS |
+
+### Volumes
+
+- `./data:/data` -- SQLite database + firmware build artifacts
+- `./firmware:/firmware` -- Firmware source for on-the-fly builds
+- `pio_cache` -- PlatformIO toolchain cache (named volume)
+
+### CI/CD (GitLab)
+
+- **Test stage**: TypeScript type-check (`npx tsc --noEmit`) on frontend changes
+- **Deploy stage**: SSH to production, `git pull`, `docker compose up --build -d` (main branch only)

@@ -2,8 +2,8 @@ use chrono::{NaiveDateTime, Utc};
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 
-use crate::schema::{device_states, sensor_readings};
 use super::models::{DeviceState, NewSensorReading, SensorReading, UpsertDeviceState};
+use crate::schema::{device_states, sensor_readings};
 
 pub fn upsert_device_state(
     conn: &mut SqliteConnection,
@@ -31,7 +31,8 @@ pub fn get_device_states_for_device(
     let prefix = format!("{}/", device_id);
     device_states::table
         .filter(
-            device_states::user_id.eq(user_id)
+            device_states::user_id
+                .eq(user_id)
                 .and(device_states::device_id.like(format!("{}%", prefix))),
         )
         .load::<DeviceState>(conn)
@@ -80,7 +81,8 @@ pub fn get_sensor_readings(
 ) -> Result<Vec<SensorReading>, diesel::result::Error> {
     let mut q = sensor_readings::table
         .filter(
-            sensor_readings::user_id.eq(user_id)
+            sensor_readings::user_id
+                .eq(user_id)
                 .and(sensor_readings::device_id.eq(device_id))
                 .and(sensor_readings::topic.eq(topic)),
         )

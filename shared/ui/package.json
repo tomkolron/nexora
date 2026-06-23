@@ -1,0 +1,37 @@
+{
+  "name": "@nexora/ui",
+  "version": "0.1.0",
+  "private": true,
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "peerDependencies": {
+    "@chakra-ui/react": "^2.8.2",
+    "@emotion/react": "^11.11.3",
+    "@emotion/styled": "^11.11.0",
+    "axios": "^1.6.7",
+    "framer-motion": "^10.18.0",
+    "next": "^14.2.35",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "swr": "^2.3.3"
+  },
+  "dependencies": {
+    "@chakra-ui/form-control": "^2.2.0",
+    "@chakra-ui/icons": "^2.2.4",
+    "@chakra-ui/layout": "^2.3.1",
+    "@chakra-ui/select": "^2.1.2",
+    "@fortawesome/fontawesome-svg-core": "^6.7.2",
+    "@fortawesome/free-brands-svg-icons": "^6.7.2",
+    "@fortawesome/free-solid-svg-icons": "^6.7.2",
+    "@fortawesome/react-fontawesome": "^0.2.6",
+    "chakra-dayzed-datepicker": "^0.3.0",
+    "date-fns": "^3.3.1",
+    "dayzed": "^3.2.3",
+    "lru-cache": "^10.2.0",
+    "lucide-react": "^0.515.0",
+    "react-grid-layout": "^2.2.3",
+    "react-hook-form": "^7.50.1",
+    "react-icons": "^5.0.1",
+    "recharts": "^2.15.3"
+  }
+}

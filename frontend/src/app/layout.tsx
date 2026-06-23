@@ -38,7 +38,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           try {
             // Exchange the short-lived one-time code for a session token.
             const apiBase = process.env.NEXT_PUBLIC_API_URL ?? '';
-            const res = await fetch(`${apiBase}/auth/exchange?code=${encodeURIComponent(code)}`, {
+            const res = await fetch(`${apiBase}/exchange?code=${encodeURIComponent(code)}`, {
               credentials: 'include',
             });
             if (res.ok) {

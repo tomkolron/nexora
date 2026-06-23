@@ -3,6 +3,7 @@ import mqtt, { MqttClient } from 'mqtt';
 
 export type Messages = Record<string, string>;
 export type Timestamps = Record<string, number>;
+export type MqttPublish = (topic: string, message: string) => void;
 
 export function useMqtt(userId: string | undefined, mqttSecret: string | undefined) {
   const clientRef = useRef<MqttClient | null>(null);
@@ -14,7 +15,6 @@ export function useMqtt(userId: string | undefined, mqttSecret: string | undefin
     if (!userId || !mqttSecret) return;
 
     const brokerUrl = process.env.NEXT_PUBLIC_MQTT_URL!;
-
     const client = mqtt.connect(brokerUrl, {
       username: userId,
       password: mqttSecret,
@@ -46,7 +46,7 @@ export function useMqtt(userId: string | undefined, mqttSecret: string | undefin
     };
   }, [userId]);
 
-  const publish = useCallback((topic: string, message: string) => {
+  const publish = useCallback<MqttPublish>((topic: string, message: string) => {
     clientRef.current?.publish(topic, message, (err) => {
       if (err) console.error('[MQTT] publish error:', err);
     });

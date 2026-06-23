@@ -7,6 +7,11 @@ const config: CapacitorConfig = {
   server: {
     androidScheme: 'https',
   },
+  plugins: {
+    NexoraLan: {
+      enabled: true,
+    },
+  },
 };
 
 export default config;

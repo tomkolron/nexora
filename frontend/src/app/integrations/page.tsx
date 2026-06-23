@@ -1,8 +1,8 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import NavBar from '@/components/NavBar';
-import MobileHeader from '@/components/MobileHeader';
 import MobileTabBar from '@/components/MobileTabBar';
+import { useIsWide } from '@/hooks/useIsWide';
 import {
   Integration, IntegrationDevice, IntegrationPlugin,
   createIntegration, deleteIntegration, listIntegrations, listIntegrationPlugins,
@@ -204,18 +204,7 @@ function DeviceList({ integration }: { integration: Integration }) {
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 export default function IntegrationsPage() {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [isWide, setIsWide] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 560 : true
-  );
-  useEffect(() => {
-    const update = () => setIsWide(window.innerWidth >= 560);
-    const obs = new ResizeObserver(update);
-    const el = containerRef.current;
-    if (el) obs.observe(el);
-    update();
-    return () => obs.disconnect();
-  }, []);
+  const isWide = useIsWide();
 
   const [plugins, setPlugins] = useState<IntegrationPlugin[]>([]);
   const [pluginsError, setPluginsError] = useState(false);
@@ -245,7 +234,6 @@ export default function IntegrationsPage() {
 
   return (
     <div
-      ref={containerRef}
       style={{
         background: '#0e0f13', width: '100%',
         ...(isWide
@@ -253,10 +241,16 @@ export default function IntegrationsPage() {
           : { height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }),
       }}
     >
-      {isWide ? <NavBar /> : <MobileHeader />}
+      {isWide && <NavBar />}
 
       <div style={{ flex: 1, overflowY: isWide ? undefined : 'auto' }}>
-        <div style={{ maxWidth: 700, margin: '0 auto', padding: isWide ? '28px 24px 48px' : '20px 16px 24px' }}>
+        <div style={{
+          maxWidth: 700,
+          margin: '0 auto',
+          padding: isWide
+            ? '28px 24px 48px'
+            : 'calc(26px + env(safe-area-inset-top, 0px)) 16px calc(28px + env(safe-area-inset-bottom, 0px))',
+        }}>
 
           <div style={{ marginBottom: 24 }}>
             <h1 style={{ fontSize: isWide ? 22 : 19, fontWeight: 800, color: '#fff', margin: '0 0 4px' }}>Integrations</h1>

@@ -1,15 +1,60 @@
-use actix_web::{cookie::{time::Duration, Cookie, SameSite}, web, HttpRequest, HttpResponse};
+use actix_web::{
+    HttpRequest, HttpResponse,
+    cookie::{Cookie, SameSite, time::Duration},
+    web,
+};
 use diesel::sqlite::SqliteConnection;
+use log::{error, info};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
-use log::{error, info};
 
+use super::db::{create_user, get_user_by_email_and_vendor, get_user_by_id};
+use super::models::{NewUser, User};
 use crate::auth_codes::PendingCodes;
 use crate::db::DbPool;
 use crate::tokens::{create_token, verify_token};
-use super::db::{create_user, get_user_by_email_and_vendor, get_user_by_id};
-use super::models::{NewUser, User};
+
+// ── HTML / JS string escaping helpers ─────────────────────────────────────────
+
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn js_string_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+// ── Shared HTTP client ───────────────────────────────────────────────────────
+
+/// Reuse a single reqwest::Client across all OAuth calls to avoid re-creating
+/// TLS state on every request.
+fn http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(reqwest::Client::new)
+}
 
 // ── Auth helper ───────────────────────────────────────────────────────────────
 
@@ -38,7 +83,8 @@ pub fn require_auth(req: &HttpRequest, conn: &mut SqliteConnection) -> Result<Us
             }
         }
     }
-    let frontend_url = std::env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".to_string());
+    let frontend_url =
+        std::env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".to_string());
     Err(HttpResponse::Unauthorized().json(json!({
         "error": "unauthorized",
         "redirect_url": format!("{}/login", frontend_url)
@@ -61,11 +107,11 @@ pub struct GoogleUserInfo {
 
 async fn exchange_code_for_tokens(code: &str) -> Result<GoogleTokenResponse, String> {
     let client_id = std::env::var("GOOGLE_CLIENT_ID").expect("GOOGLE_CLIENT_ID must be set");
-    let client_secret = std::env::var("GOOGLE_CLIENT_SECRET").expect("GOOGLE_CLIENT_SECRET must be set");
+    let client_secret =
+        std::env::var("GOOGLE_CLIENT_SECRET").expect("GOOGLE_CLIENT_SECRET must be set");
     let redirect_uri = std::env::var("REDIRECT_URI").expect("REDIRECT_URI must be set");
 
-    let client = reqwest::Client::new();
-    let resp = client
+    let resp = http_client()
         .post("https://oauth2.googleapis.com/token")
         .form(&[
             ("code", code),
@@ -78,30 +124,46 @@ async fn exchange_code_for_tokens(code: &str) -> Result<GoogleTokenResponse, Str
         .await
         .map_err(|e| e.to_string())?;
 
-    resp.json::<GoogleTokenResponse>().await.map_err(|e| e.to_string())
+    resp.json::<GoogleTokenResponse>()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 async fn get_google_user_info(access_token: &str) -> Result<GoogleUserInfo, String> {
-    let client = reqwest::Client::new();
-    let resp = client
+    let resp = http_client()
         .get("https://www.googleapis.com/oauth2/v2/userinfo")
         .bearer_auth(access_token)
         .send()
         .await
         .map_err(|e| e.to_string())?;
 
-    resp.json::<GoogleUserInfo>().await.map_err(|e| e.to_string())
+    resp.json::<GoogleUserInfo>()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Deserialize)]
 pub struct AuthStartQuery {
     mobile: Option<String>,
+    /// Tauri desktop/mobile app: redirects back via the com.nexora.app:// deep link scheme
+    /// so the OS browser can hand the code back to the app without webview restrictions.
+    tauri: Option<String>,
+    /// Desktop app passes its local callback port; backend embeds it in the OAuth state.
+    callback_port: Option<u16>,
 }
 
 pub async fn google_auth_start(query: web::Query<AuthStartQuery>) -> HttpResponse {
     let client_id = std::env::var("GOOGLE_CLIENT_ID").expect("GOOGLE_CLIENT_ID must be set");
     let redirect_uri = std::env::var("REDIRECT_URI").expect("REDIRECT_URI must be set");
-    let state = if query.mobile.as_deref() == Some("true") { "mobile" } else { "web" };
+    let state = if let Some(port) = query.callback_port {
+        format!("desktop:{}", port)
+    } else if query.tauri.as_deref() == Some("true") {
+        "tauri".to_string()
+    } else if query.mobile.as_deref() == Some("true") {
+        "mobile".to_string()
+    } else {
+        "web".to_string()
+    };
 
     let auth_url = format!(
         "https://accounts.google.com/o/oauth2/v2/auth?{}",
@@ -113,7 +175,8 @@ pub async fn google_auth_start(query: web::Query<AuthStartQuery>) -> HttpRespons
             ("access_type", &"online".to_string()),
             ("prompt", &"select_account".to_string()),
             ("state", &state.to_string()),
-        ]).unwrap()
+        ])
+        .unwrap()
     );
 
     HttpResponse::Found()
@@ -148,7 +211,8 @@ pub async fn google_auth_callback(
     };
 
     let conn = &mut pool.get().expect("Failed to get DB connection");
-    let frontend_url = std::env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".to_string());
+    let frontend_url =
+        std::env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".to_string());
 
     let user = match get_user_by_email_and_vendor(conn, &user_info.email, "Google") {
         Ok(Some(u)) => {
@@ -180,19 +244,61 @@ pub async fn google_auth_callback(
         }
     };
 
-    let is_mobile = query.get("state").map(|s| s == "mobile").unwrap_or(false);
+    let state = query.get("state").map(String::as_str).unwrap_or("web");
+    let is_mobile = state == "mobile";
+    let is_tauri = state == "tauri";
+    let desktop_port: Option<u16> = state.strip_prefix("desktop:").and_then(|p| p.parse().ok());
 
     let token = create_token(&user.id);
 
-    if is_mobile {
-        // Mobile: redirect to the app URL scheme with a short-lived one-time code.
-        // The OS intercepts custom-scheme redirects before any browser cookie store
-        // can process them, so no cookie is set here — the token is delivered via
-        // GET /auth/exchange, which sets the cookie on its own response.
+    if let Some(port) = desktop_port {
+        // Desktop dev: redirect to the app's local HTTP callback server.
         let code = uuid::Uuid::new_v4().to_string();
         codes.insert(code.clone(), token).await;
         HttpResponse::Found()
-            .append_header(("Location", format!("com.nexora.app://callback?code={}", code)))
+            .append_header((
+                "Location",
+                format!("http://127.0.0.1:{}/callback?code={}", port, code),
+            ))
+            .finish()
+    } else if is_tauri {
+        // Tauri Android: Chrome won't follow a 302 redirect to a custom scheme
+        // (com.nexora.app://) — it silently fails. Instead serve an HTML page
+        // that uses window.location to trigger the intent, which Chrome does fire.
+        // The intent-filter in AndroidManifest.xml intercepts com.nexora.app://
+        // and hands the URL to the app's deep-link handler in layout.tsx.
+        let code = uuid::Uuid::new_v4().to_string();
+        codes.insert(code.clone(), token).await;
+        let deep_link = format!("com.nexora.app://callback?code={code}");
+        let body = format!(
+            r#"<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Signing in…</title>
+  <meta http-equiv="refresh" content="0;url={deep_link}">
+</head>
+<body>
+  <script>window.location.replace("{deep_link_js}");</script>
+  <p>Redirecting back to Nexora…
+     <a href="{deep_link}">Tap here if not redirected</a></p>
+</body>
+</html>"#,
+            deep_link = html_escape(&deep_link),
+            deep_link_js = js_string_escape(&deep_link)
+        );
+        HttpResponse::Ok()
+            .content_type("text/html; charset=utf-8")
+            .body(body)
+    } else if is_mobile {
+        // Legacy Capacitor in-app webview login: redirect back to the frontend's /auth/callback page.
+        let code = uuid::Uuid::new_v4().to_string();
+        codes.insert(code.clone(), token).await;
+        HttpResponse::Found()
+            .append_header((
+                "Location",
+                format!("{}/auth/callback?code={}", frontend_url, code),
+            ))
             .finish()
     } else {
         let cookie = Cookie::build("session_token", token)
@@ -210,7 +316,8 @@ pub async fn google_auth_callback(
 }
 
 pub async fn signout() -> HttpResponse {
-    let frontend_url = std::env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".to_string());
+    let frontend_url =
+        std::env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".to_string());
     let cookie = Cookie::build("session_token", "")
         .http_only(true)
         .max_age(Duration::seconds(0))
@@ -257,10 +364,15 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
     let conn = &mut pool.get().expect("Failed to get DB connection");
     match require_auth(&req, conn) {
         Ok(user) => {
-            let broker  = std::env::var("NEXORA_DEVICE_BROKER").unwrap_or_else(|_| "iot.trackbudget.app".to_string());
-            let port: u16 = std::env::var("NEXORA_DEVICE_MQTT_PORT").ok()
-                .and_then(|v| v.parse().ok()).unwrap_or(8883);
-            let tls = std::env::var("NEXORA_DEVICE_MQTT_TLS").unwrap_or_else(|_| "true".to_string()) != "false";
+            let broker = std::env::var("NEXORA_DEVICE_BROKER")
+                .unwrap_or_else(|_| "iot.trackbudget.app".to_string());
+            let port: u16 = std::env::var("NEXORA_DEVICE_MQTT_PORT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(8883);
+            let tls = std::env::var("NEXORA_DEVICE_MQTT_TLS")
+                .unwrap_or_else(|_| "true".to_string())
+                != "false";
             HttpResponse::Ok().json(json!({
                 "id": user.id,
                 "name": user.name,
@@ -272,7 +384,7 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
                 "mqtt_port": port,
                 "mqtt_tls": tls,
             }))
-        },
+        }
         Err(r) => r,
     }
 }

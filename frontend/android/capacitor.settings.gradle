@@ -13,3 +13,6 @@ project(':capacitor-browser').projectDir = new File('../node_modules/@capacitor/
 
 include ':capacitor-preferences'
 project(':capacitor-preferences').projectDir = new File('../node_modules/@capacitor/preferences/android')
+
+include ':nexora-nexora-lan'
+project(':nexora-nexora-lan').projectDir = new File('../plugins/nexora-lan/android')

@@ -1,0 +1,44 @@
+[package]
+name = "nexora-app"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "nexora_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+nexora-types = { path = "../../shared/nexora-types" }
+tauri = { version = "2", features = [] }
+tauri-plugin-store = "2"
+tauri-plugin-shell = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-deep-link = "2"
+tauri-plugin-log = "2"
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "sqlite", "migrate"] }
+rumqttc = { version = "0.24", features = ["use-rustls"] }
+# Only the Tokio features we actually use — avoids pulling in io-std, process,
+# signal, test-util, tracing, and other modules that are included by "full".
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "sync"] }
+hmac = "0.12"
+sha2 = "0.10"
+hkdf = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+url = "2"
+log = "0.4"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+btleplug = "0.11"
+
+[profile.release]
+lto = true          # Link-time optimisation — smaller and faster binary
+opt-level = "s"     # Optimise for size (good for desktop installers)
+strip = true        # Strip debug symbols from the release binary
+codegen-units = 1   # Single codegen unit for maximum LTO effectiveness

@@ -83,12 +83,11 @@ services:
 
   frontend:
     build:
-      context: ./frontend
+      context: .
+      dockerfile: frontend/Dockerfile
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
         NEXT_PUBLIC_MQTT_URL: ${NEXT_PUBLIC_MQTT_URL}
-        NEXT_PUBLIC_MQTT_USER: ${MQTT_USER}
-        NEXT_PUBLIC_MQTT_PASSWORD: ${MQTT_PASSWORD}
         NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
         NEXT_PUBLIC_REDIRECT_SIGN_IN: ${NEXT_PUBLIC_REDIRECT_SIGN_IN}
         NEXT_PUBLIC_REDIRECT_SIGN_OUT: ${NEXT_PUBLIC_REDIRECT_SIGN_OUT}

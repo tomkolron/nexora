@@ -9,6 +9,7 @@
 #include "NexoraConfig.h"
 #include "NexoraBLEProv.h"
 #include "NexoraBridge.h"
+#include "NexoraLan.h"
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
 
@@ -55,10 +56,17 @@ public:
   // Internal MQTT message entry point (invoked by the C-style trampoline).
   void onMqttMessage(char* topic, uint8_t* payload, unsigned int length);
 
+  // Command dispatch — public so NexoraLan can reuse it for local commands.
+  void handleCommand(const String& suffix, const String& msg);
+
   // Enable HTTP-over-MQTT bridge mode. Call before begin().
   // The device will forward HTTP requests arriving on bridge/req to local LAN
   // devices and publish the response back on bridge/res.
   void enableBridge();
+
+  // Enable local-first LAN control. Call before begin().
+  // The device will advertise via mDNS and accept UDP commands on port 51999.
+  void enableLan();
 
 private:
   void startWifi();          // non-blocking: kicks off the connection
@@ -68,7 +76,6 @@ private:
   void subscribeAll();
   void registerComponent(const Component& c);
 
-  void handleCommand(const String& suffix, const String& msg);
   void echoAc(const Component& c, const AcState& s);
   void readSensors();
   float readSensor(const Component& c);
@@ -96,6 +103,7 @@ private:
   NexoraOTA*       _ota = nullptr;
   NexoraBLEProv*   _bleProv = nullptr;
   NexoraBridge*    _bridge = nullptr;
+  NexoraLan*       _lan = nullptr;
   PhysicalButton   _buttons[NEXORA_MAX_COMPONENTS];
   size_t           _buttonCount = 0;
   String           _toggleStates[NEXORA_MAX_COMPONENTS]; // parallel to _components; "ON"/"OFF"

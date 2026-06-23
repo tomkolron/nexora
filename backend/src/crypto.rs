@@ -1,19 +1,21 @@
 use aes_gcm::{
-    aead::{Aead, AeadCore, KeyInit, OsRng},
     Aes256Gcm, Key, Nonce,
+    aead::{Aead, AeadCore, KeyInit, OsRng},
 };
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use std::sync::OnceLock;
 
 static CIPHER: OnceLock<Option<Aes256Gcm>> = OnceLock::new();
 
 fn get_cipher() -> Option<&'static Aes256Gcm> {
-    CIPHER.get_or_init(|| {
-        let raw = std::env::var("NEXORA_ENCRYPTION_KEY").ok()?;
-        let bytes = B64.decode(raw.trim()).ok()?;
-        let key_bytes: [u8; 32] = bytes.try_into().ok()?;
-        Some(Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key_bytes)))
-    }).as_ref()
+    CIPHER
+        .get_or_init(|| {
+            let raw = std::env::var("NEXORA_ENCRYPTION_KEY").ok()?;
+            let bytes = B64.decode(raw.trim()).ok()?;
+            let key_bytes: [u8; 32] = bytes.try_into().ok()?;
+            Some(Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key_bytes)))
+        })
+        .as_ref()
 }
 
 fn encrypt_with_cipher(plaintext: &str, cipher: &Aes256Gcm) -> String {
@@ -27,7 +29,9 @@ fn encrypt_with_cipher(plaintext: &str, cipher: &Aes256Gcm) -> String {
 }
 
 fn decrypt_with_cipher(stored: &str, cipher: &Aes256Gcm) -> Result<String, String> {
-    let combined = B64.decode(&stored[4..]).map_err(|e| format!("invalid base64: {e}"))?;
+    let combined = B64
+        .decode(&stored[4..])
+        .map_err(|e| format!("invalid base64: {e}"))?;
     if combined.len() < 12 {
         return Err("ciphertext too short".to_string());
     }
@@ -47,7 +51,9 @@ pub fn encrypt_config(plaintext: &str) -> String {
     }
     match get_cipher() {
         None => {
-            log::warn!("[crypto] NEXORA_ENCRYPTION_KEY not set — storing integration config in plaintext");
+            log::warn!(
+                "[crypto] NEXORA_ENCRYPTION_KEY not set — storing integration config in plaintext"
+            );
             plaintext.to_string()
         }
         Some(cipher) => encrypt_with_cipher(plaintext, cipher),

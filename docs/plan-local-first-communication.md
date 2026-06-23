@@ -241,9 +241,10 @@ UDP on a LAN is trivially spoofable, so commands must be authenticated.
 is Next.js web + Capacitor mobile). A desktop browser also cannot do raw UDP or
 mDNS. Two viable approaches — decision required (see §12):
 
-- **(A) Desktop wrapper (Tauri/Electron):** ship the existing web UI in a desktop
-  shell. mDNS via Rust (`mdns`/`zeroconf`) or Node (`bonjour`), UDP via the host
+- **(A) Desktop wrapper (Tauri v2):** ship the existing web UI in a desktop
+  shell. mDNS via Rust (`mdns`/`zeroconf`), UDP via the host
   OS. Cleanest "desktop with mDNS" story; adds a build target.
+  **Decision: Tauri v2 was chosen and implemented in `app/`.**
 - **(B) Local bridge daemon:** a small process on the LAN (desktop, or a always-on
   box / Raspberry Pi) that does mDNS discovery + UDP, and exposes a localhost
   WebSocket the web app connects to. Doubles as a future **local hub** (could even

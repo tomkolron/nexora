@@ -1,11 +1,11 @@
-use actix_web::{web, HttpRequest, HttpResponse};
+use actix_web::{HttpRequest, HttpResponse, web};
 use rumqttc::{AsyncClient, QoS};
 use serde::Deserialize;
 use serde_json::json;
 
+use super::db::get_sensor_readings;
 use crate::db::DbPool;
 use crate::users::{db::get_user_by_id_and_mqtt_secret, require_auth};
-use super::db::get_sensor_readings;
 
 // ── MQTT auth endpoints (called by mosquitto-go-auth plugin) ──────────────────
 
@@ -32,9 +32,7 @@ pub async fn mqtt_auth_api(
     // Allow the internal backend MQTT user (env-based, not in DB)
     let internal_user = std::env::var("MQTT_USER").unwrap_or_default();
     let internal_pass = std::env::var("MQTT_PASSWORD").unwrap_or_default();
-    if !internal_user.is_empty()
-        && body.username == internal_user
-        && body.password == internal_pass
+    if !internal_user.is_empty() && body.username == internal_user && body.password == internal_pass
     {
         return HttpResponse::Ok().finish();
     }
@@ -89,15 +87,23 @@ pub async fn get_readings_api(
     query: web::Query<ReadingsQuery>,
 ) -> HttpResponse {
     let conn = &mut pool.get().expect("db");
-    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     let device_id = path.into_inner();
     let since = query.since.as_deref().and_then(|s| {
-        chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.naive_utc())
+        chrono::DateTime::parse_from_rfc3339(s)
+            .ok()
+            .map(|dt| dt.naive_utc())
     });
     let limit = query.limit.unwrap_or(5000).min(5000);
     match get_sensor_readings(conn, &user.id, &device_id, &query.topic, since, limit) {
         Ok(rows) => HttpResponse::Ok().json(rows),
-        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+        Err(e) => {
+            log::error!("{e}");
+            HttpResponse::InternalServerError().finish()
+        }
     }
 }
 
@@ -125,7 +131,10 @@ pub async fn control_led_api(
     }
 
     let topic = format!("home/{}/devices/test/led/cmd", user.id);
-    match mqtt.publish(&topic, QoS::AtLeastOnce, false, body.state.as_bytes()).await {
+    match mqtt
+        .publish(&topic, QoS::AtLeastOnce, false, body.state.as_bytes())
+        .await
+    {
         Ok(_) => HttpResponse::Ok().json(json!({"success": true, "state": body.state})),
         Err(e) => {
             log::error!("MQTT publish failed: {}", e);

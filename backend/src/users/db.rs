@@ -1,7 +1,7 @@
+use super::models::{NewUser, User};
+use crate::schema::users;
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
-use crate::schema::users;
-use super::models::{NewUser, User};
 
 pub fn get_user_by_id(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Option<User>> {
     users::table
