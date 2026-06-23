@@ -2,6 +2,8 @@
 
 import NexoraLogo from '@/components/NexoraLogo';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import { platform } from '@tauri-apps/plugin-os';
+import { invoke } from '@tauri-apps/api/core';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
 
@@ -16,17 +18,29 @@ const GoogleIcon = () => (
 
 export default function LoginSignup() {
   const handleGoogleLogin = async () => {
-    // Open in the system browser (Chrome Custom Tab on Android) — required because
-    // Google's "Use secure browsers" policy blocks OAuth inside embedded webviews.
-    // The backend redirects to com.nexora.app://callback?code=... which the OS
-    // delivers back to the app via the deep-link handler in layout.tsx.
-    const url = `${API_BASE_URL}/auth/google/login?tauri=true`;
-    try {
-      await openUrl(url);
-    } catch (e) {
-      console.error('[login] openUrl failed, falling back to window.open:', e);
-      // Last resort fallback — opens a new browser window/tab
-      window.open(url, '_blank', 'noopener');
+    const p = platform();
+    const isMobile = p === 'android' || p === 'ios';
+
+    if (isMobile) {
+      // Mobile: open in Chrome Custom Tab / Safari so Google's "secure browsers"
+      // policy is satisfied. Backend state=tauri redirects back via the
+      // com.nexora.app:// deep link which the OS delivers to layout.tsx.
+      const url = `${API_BASE_URL}/auth/google/login?tauri=true`;
+      try {
+        await openUrl(url);
+      } catch (e) {
+        console.error('[login] openUrl failed:', e);
+        window.open(url, '_blank', 'noopener');
+      }
+    } else {
+      // Desktop: spin up a local TCP callback server (oauth.rs), open in system
+      // browser, receive the code via the oauth://callback Tauri event.
+      const baseUrl = `${API_BASE_URL}/auth/google/login`;
+      try {
+        await invoke('start_oauth_and_open', { baseUrl });
+      } catch (e) {
+        console.error('[login] start_oauth_and_open failed:', e);
+      }
     }
   };
 
