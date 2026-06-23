@@ -1,5 +1,6 @@
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
+use hkdf::Hkdf;
 use nexora_types::{LanDevice, PingResult, SendCommandResult, StateUpdate};
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -25,36 +26,23 @@ const RETRY_COUNT: usize = 3;
 const RETRY_DELAY: Duration = Duration::from_millis(150);
 const REPLY_TIMEOUT: Duration = Duration::from_millis(500);
 
-// ── HKDF-SHA256 (matches NexoraLan.cpp / HmacAuth) ───────────────
-
-fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8], len: usize) -> Vec<u8> {
-    // Extract
-    let mut prk_mac = HmacSha256::new_from_slice(salt).unwrap();
-    prk_mac.update(ikm);
-    let prk = prk_mac.finalize().into_bytes();
-
-    // Expand
-    let mut t = Vec::new();
-    let mut okm = Vec::new();
-    let mut counter: u8 = 1;
-    while okm.len() < len {
-        let mut h = HmacSha256::new_from_slice(&prk).unwrap();
-        h.update(&t);
-        h.update(info);
-        h.update(&[counter]);
-        t = h.finalize().into_bytes().to_vec();
-        okm.extend_from_slice(&t);
-        counter += 1;
-    }
-    okm.truncate(len);
-    okm
-}
+// ── HKDF-SHA256 key derivation ────────────────────────────────────────────────
+//
+// Derives a per-device HMAC key from the shared mqtt_secret using HKDF-SHA256.
+// This mirrors NexoraLan.cpp / HmacAuth on the firmware side.
+//
+// Salt: all-zeros (32 bytes). RFC 5869 explicitly permits a zero salt when no
+// out-of-band salt is available; it is equivalent to using HMAC-Hash(0^HashLen, IKM).
+// The firmware uses the same all-zero salt, so this MUST match exactly.
+// If the firmware is ever updated to use a non-zero salt, update this constant too.
+const HKDF_SALT: [u8; 32] = [0u8; 32];
 
 fn device_key(mqtt_secret: &str, device_id: &str) -> Vec<u8> {
-    let ikm = mqtt_secret.as_bytes();
-    let salt = [0u8; 32];
-    let info = device_id.as_bytes();
-    hkdf_sha256(ikm, &salt, info, 32)
+    let hk = Hkdf::<Sha256>::new(Some(&HKDF_SALT), mqtt_secret.as_bytes());
+    let mut okm = vec![0u8; 32];
+    hk.expand(device_id.as_bytes(), &mut okm)
+        .expect("HKDF expand: output length ≤ 255 * HashLen, always valid for 32 bytes");
+    okm
 }
 
 fn compute_mac(mqtt_secret: &str, msg: &Value) -> String {
@@ -71,6 +59,36 @@ fn compute_mac(mqtt_secret: &str, msg: &Value) -> String {
     let mut mac = HmacSha256::new_from_slice(&key).unwrap();
     mac.update(payload.as_bytes());
     base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
+}
+
+/// Verify the `mac` field on an inbound packet.
+/// Returns `true` only when the packet carries a valid HMAC matching our secret.
+/// Returns `false` (silently) if the `mac` field is absent or malformed —
+/// callers are responsible for logging context-appropriate warnings.
+/// Uses constant-time comparison via hmac::Mac::verify_slice to prevent timing attacks.
+fn verify_mac(mqtt_secret: &str, msg: &Value) -> bool {
+    let Some(claimed_b64) = msg["mac"].as_str() else {
+        return false;
+    };
+
+    let Ok(claimed_bytes) = base64::engine::general_purpose::STANDARD.decode(claimed_b64) else {
+        return false;
+    };
+
+    // Reconstruct the expected MAC and compare via HMAC verify_slice (constant-time).
+    let v = msg["v"].as_u64().unwrap_or(1);
+    let t = msg["t"].as_str().unwrap_or("");
+    let did = msg["did"].as_str().unwrap_or("");
+    let uid = msg["uid"].as_str().unwrap_or("");
+    let id = msg["id"].as_str().unwrap_or("");
+    let ts = msg["ts"].as_u64().unwrap_or(0);
+    let body_str = msg["body"].to_string();
+    let payload = format!("{v}|{t}|{did}|{uid}|{id}|{ts}|{body_str}");
+
+    let key = device_key(mqtt_secret, did);
+    let mut mac = HmacSha256::new_from_slice(&key).unwrap();
+    mac.update(payload.as_bytes());
+    mac.verify_slice(&claimed_bytes).is_ok()
 }
 
 fn short_id() -> String {
@@ -241,10 +259,27 @@ async fn expire_devices(inner: &LanInner, app: &AppHandle) {
 
 async fn handle_packet(inner: &LanInner, app: &AppHandle, data: &[u8], _addr: SocketAddr) {
     let Ok(obj) = serde_json::from_slice::<Value>(data) else { return };
+
     match obj["t"].as_str().unwrap_or("") {
+        // ANNOUNCE is intentionally unauthenticated by the firmware — the device
+        // sends it as a direct unicast reply to our DISCOVER broadcast. The firmware
+        // only answers a DISCOVER that contains the correct uid (matching the device's
+        // provisioned user), so only our user's devices ever reply. We accept any
+        // ANNOUNCE with a non-empty `did` field; handle_announce rejects empty dids.
         "ANNOUNCE" => handle_announce(inner, app, &obj).await,
-        "STATE" => handle_state(inner, app, &obj).await,
+        // STATE, ACK, PONG are all MAC'd by the firmware — reject without a valid HMAC.
+        "STATE" => {
+            if !verify_mac(&inner.mqtt_secret, &obj) {
+                log::warn!("[lan] dropping STATE with invalid MAC");
+                return;
+            }
+            handle_state(inner, app, &obj).await
+        }
         "ACK" | "PONG" => {
+            if !verify_mac(&inner.mqtt_secret, &obj) {
+                log::warn!("[lan] dropping {:?} with invalid MAC", obj["t"].as_str());
+                return;
+            }
             let id = obj["id"].as_str().unwrap_or("").to_string();
             let mut pending = inner.pending.lock().await;
             if let Some(tx) = pending.remove(&id) {
@@ -267,9 +302,17 @@ async fn handle_announce(inner: &LanInner, app: &AppHandle, obj: &Value) {
         caps: b["caps"].as_str().unwrap_or("").to_string(),
         name: b["name"].as_str().unwrap_or(&did[..8.min(did.len())]).to_string(),
     };
-    let is_new = !inner.known_devices.lock().await.contains_key(&did);
-    inner.known_devices.lock().await.insert(did.clone(), device.clone());
+
+    // Hold the lock across both the existence check and the insert so no other
+    // task can race between the two operations and emit a duplicate device-found event.
+    let is_new = {
+        let mut known = inner.known_devices.lock().await;
+        let is_new = !known.contains_key(&did);
+        known.insert(did.clone(), device.clone());
+        is_new
+    };
     inner.last_seen.lock().await.insert(did, Instant::now());
+
     if is_new {
         let _ = app.emit("lan://device-found", &device);
     }
@@ -312,7 +355,14 @@ async fn do_send_command(
     inner.pending.lock().await.insert(id.clone(), tx);
 
     let data = serde_json::to_vec(&msg).unwrap_or_default();
-    let addr: SocketAddr = format!("{ip}:{port}").parse().unwrap();
+    let addr: SocketAddr = match format!("{ip}:{port}").parse() {
+        Ok(a) => a,
+        Err(e) => {
+            log::warn!("[lan] invalid device address '{ip}:{port}': {e}");
+            inner.pending.lock().await.remove(&id);
+            return SendCommandResult { ok: false, rtt_ms: 0 };
+        }
+    };
     let start = Instant::now();
 
     if inner.socket.send_to(&data, addr).await.is_err() {
@@ -345,7 +395,14 @@ async fn do_ping(inner: &LanInner, device_id: &str, ip: &str, port: u16) -> Opti
     inner.pending.lock().await.insert(id.clone(), tx);
 
     let data = serde_json::to_vec(&msg).unwrap_or_default();
-    let addr: SocketAddr = format!("{ip}:{port}").parse().unwrap();
+    let addr: SocketAddr = match format!("{ip}:{port}").parse() {
+        Ok(a) => a,
+        Err(e) => {
+            log::warn!("[lan] invalid device address '{ip}:{port}': {e}");
+            inner.pending.lock().await.remove(&id);
+            return None;
+        }
+    };
     let start = Instant::now();
 
     if inner.socket.send_to(&data, addr).await.is_err() {

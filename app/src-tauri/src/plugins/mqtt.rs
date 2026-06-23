@@ -2,44 +2,46 @@ use nexora_types::MqttMessage;
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
-use tokio::sync::Mutex;
+use tokio::{sync::Mutex, task::AbortHandle};
 use url::Url;
 
 pub struct MqttState {
     client: Arc<Mutex<Option<AsyncClient>>>,
+    /// AbortHandle for the background event-loop task.
+    /// Stored so we can cancel it on reconnect or explicit disconnect, preventing
+    /// leaked tasks that spin in a 5-second error-sleep loop indefinitely.
+    task: Arc<Mutex<Option<AbortHandle>>>,
 }
 
 impl Default for MqttState {
     fn default() -> Self {
-        Self { client: Arc::new(Mutex::new(None)) }
+        Self {
+            client: Arc::new(Mutex::new(None)),
+            task: Arc::new(Mutex::new(None)),
+        }
     }
 }
 
-/// Convert a WebSocket MQTT URL to a TCP one.
+/// Parse an MQTT broker URL into (host, port, tls).
+///
+/// Supports `mqtt://`, `mqtts://`, `ws://`, and `wss://` schemes.
+/// For `mqtt`/`mqtts` the port is taken verbatim from the URL (or defaulted to
+/// 1883/8883). For WebSocket schemes the port is also taken verbatim — no
+/// heuristic remapping is applied.
 fn ws_to_tcp(url: &str) -> (String, u16, bool) {
     if let Ok(u) = Url::parse(url) {
+        let host = u.host_str().unwrap_or("localhost").to_string();
         match u.scheme() {
-            "ws" => {
-                let port = u.port().unwrap_or(9001);
-                let tcp_port = if port == 9001 { 1883 } else { port };
-                return (u.host_str().unwrap_or("localhost").to_string(), tcp_port, false);
-            }
-            "wss" => {
-                let port = u.port().unwrap_or(443);
-                let tcp_port = if port == 443 { 8883 } else { port };
-                return (u.host_str().unwrap_or("localhost").to_string(), tcp_port, true);
-            }
-            "mqtt" => {
-                let port = u.port().unwrap_or(1883);
-                return (u.host_str().unwrap_or("localhost").to_string(), port, false);
-            }
-            "mqtts" => {
-                let port = u.port().unwrap_or(8883);
-                return (u.host_str().unwrap_or("localhost").to_string(), port, true);
-            }
+            "mqtt"  => return (host, u.port().unwrap_or(1883), false),
+            "mqtts" => return (host, u.port().unwrap_or(8883),  true),
+            // WebSocket MQTT: pass the port through to the TCP broker directly.
+            // The broker must be reachable on the same port via plain TCP.
+            "ws"    => return (host, u.port().unwrap_or(1883), false),
+            "wss"   => return (host, u.port().unwrap_or(8883),  true),
             _ => {}
         }
     }
+    log::warn!("[MQTT] could not parse broker URL '{url}', falling back to localhost:1883");
     ("localhost".to_string(), 1883, false)
 }
 
@@ -51,7 +53,12 @@ pub async fn mqtt_connect(
     app: AppHandle,
     state: State<'_, MqttState>,
 ) -> Result<(), String> {
-    // Disconnect any existing client.
+    // Abort any existing event-loop task before disconnecting the old client,
+    // so the task doesn't keep the error-sleep loop running after we drop the client.
+    if let Some(handle) = state.task.lock().await.take() {
+        handle.abort();
+    }
+
     {
         let mut guard = state.client.lock().await;
         if let Some(old) = guard.take() {
@@ -80,7 +87,7 @@ pub async fn mqtt_connect(
     }
 
     let app_clone = app.clone();
-    tokio::spawn(async move {
+    let join_handle = tokio::spawn(async move {
         loop {
             match event_loop.poll().await {
                 Ok(Event::Incoming(Packet::ConnAck(_))) => {
@@ -105,6 +112,8 @@ pub async fn mqtt_connect(
         }
     });
 
+    *state.task.lock().await = Some(join_handle.abort_handle());
+
     Ok(())
 }
 
@@ -115,17 +124,20 @@ pub async fn mqtt_publish(
     state: State<'_, MqttState>,
 ) -> Result<(), String> {
     let guard = state.client.lock().await;
-    if let Some(client) = guard.as_ref() {
-        client
-            .publish(&topic, QoS::AtMostOnce, false, payload.as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
-    }
+    let client = guard.as_ref().ok_or("MQTT not connected — message not sent")?;
+    client
+        .publish(&topic, QoS::AtMostOnce, false, payload.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn mqtt_disconnect(state: State<'_, MqttState>) -> Result<(), String> {
+    // Abort the event-loop task first so it stops polling immediately.
+    if let Some(handle) = state.task.lock().await.take() {
+        handle.abort();
+    }
     let mut guard = state.client.lock().await;
     if let Some(client) = guard.take() {
         let _ = client.disconnect().await;

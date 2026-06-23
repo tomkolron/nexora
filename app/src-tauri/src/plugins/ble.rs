@@ -2,7 +2,7 @@
 
 use btleplug::{
     api::{Central, Manager as _, Peripheral as _, ScanFilter, WriteType},
-    platform::{Manager, Peripheral},
+    platform::{Adapter, Manager, Peripheral},
 };
 use nexora_types::BleDevice;
 use std::{sync::Arc, time::Duration};
@@ -33,23 +33,43 @@ pub const MPRT_CHAR: &str = "4e585208-4f54-4120-8000-00805f9b34fb";
 // ── State ─────────────────────────────────────────────────────────────────────
 
 pub struct BleState {
+    /// Cached BLE adapter so scan and connect share the same peripheral list.
+    /// Initialised lazily on first use; reset if the adapter becomes unavailable.
+    adapter: Mutex<Option<Arc<Adapter>>>,
     connected: Mutex<Option<Arc<Peripheral>>>,
 }
 
 impl Default for BleState {
     fn default() -> Self {
-        Self { connected: Mutex::new(None) }
+        Self {
+            adapter: Mutex::new(None),
+            connected: Mutex::new(None),
+        }
     }
+}
+
+// ── Internal helper ───────────────────────────────────────────────────────────
+
+/// Return the cached adapter, or acquire a new one and cache it.
+async fn get_adapter(state: &BleState) -> Result<Arc<Adapter>, String> {
+    let mut guard = state.adapter.lock().await;
+    if let Some(ref a) = *guard {
+        return Ok(a.clone());
+    }
+    let manager = Manager::new().await.map_err(|e| e.to_string())?;
+    let adapters = manager.adapters().await.map_err(|e| e.to_string())?;
+    let adapter = adapters.into_iter().next().ok_or("No BLE adapter found")?;
+    let adapter = Arc::new(adapter);
+    *guard = Some(adapter.clone());
+    Ok(adapter)
 }
 
 // ── Commands ──────────────────────────────────────────────────────────────────
 
 /// Scan for BLE devices advertising the Nexora provisioning service.
 #[tauri::command]
-pub async fn ble_scan() -> Result<Vec<BleDevice>, String> {
-    let manager = Manager::new().await.map_err(|e| e.to_string())?;
-    let adapters = manager.adapters().await.map_err(|e| e.to_string())?;
-    let central = adapters.into_iter().next().ok_or("No BLE adapter found")?;
+pub async fn ble_scan(state: State<'_, BleState>) -> Result<Vec<BleDevice>, String> {
+    let central = get_adapter(&state).await?;
 
     let svc_uuid: Uuid = PROV_SVC.parse().map_err(|e: uuid::Error| e.to_string())?;
     central
@@ -77,14 +97,12 @@ pub async fn ble_scan() -> Result<Vec<BleDevice>, String> {
 }
 
 /// Connect to a peripheral by its ID string.
+/// Reuses the same adapter instance as ble_scan so the peripheral list is shared.
 #[tauri::command]
 pub async fn ble_connect(device_id: String, state: State<'_, BleState>) -> Result<(), String> {
     ble_disconnect(state.clone()).await?;
 
-    let manager = Manager::new().await.map_err(|e| e.to_string())?;
-    let adapters = manager.adapters().await.map_err(|e| e.to_string())?;
-    let central = adapters.into_iter().next().ok_or("No BLE adapter found")?;
-
+    let central = get_adapter(&state).await?;
     let peripherals = central.peripherals().await.map_err(|e| e.to_string())?;
     let peripheral = peripherals
         .into_iter()

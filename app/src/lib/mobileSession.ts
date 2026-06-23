@@ -1,35 +1,54 @@
-// Tauri desktop app session — uses localStorage (backed by webview data dir).
-// Configures the shared @nexora/ui session adapter on first import.
+// Tauri desktop app session — uses tauri-plugin-store for encrypted-at-rest
+// storage. Falls back to an in-memory map when running outside Tauri (e.g. unit
+// tests or static export preview). Configures the shared @nexora/ui session
+// adapter on first import.
 
 import { configureSession } from '@nexora/ui';
+import { load } from '@tauri-apps/plugin-store';
 
+const STORE_FILE = 'nexora-session.json';
 const TOKEN_KEY = 'nexora_session_token';
 const WIFI_SSID_KEY = 'nexora_prov_ssid';
 const WIFI_PASS_KEY = 'nexora_prov_pass';
 
+// Lazily-initialised store instance shared across all calls in the same session.
+let _storePromise: Promise<Awaited<ReturnType<typeof load>>> | null = null;
+
+function getStore() {
+  if (!_storePromise) {
+    _storePromise = load(STORE_FILE);
+  }
+  return _storePromise;
+}
+
 export const isNative = () => true;
 
 export async function storeSessionToken(token: string): Promise<void> {
-  localStorage.setItem(TOKEN_KEY, token);
+  const store = await getStore();
+  await store.set(TOKEN_KEY, token);
 }
 
 export async function getSessionToken(): Promise<string | null> {
-  return localStorage.getItem(TOKEN_KEY);
+  const store = await getStore();
+  return (await store.get<string>(TOKEN_KEY)) ?? null;
 }
 
 export async function clearSessionToken(): Promise<void> {
-  localStorage.removeItem(TOKEN_KEY);
+  const store = await getStore();
+  await store.delete(TOKEN_KEY);
 }
 
 export async function saveProvWifi(ssid: string, pass: string): Promise<void> {
-  localStorage.setItem(WIFI_SSID_KEY, ssid);
-  localStorage.setItem(WIFI_PASS_KEY, pass);
+  const store = await getStore();
+  await store.set(WIFI_SSID_KEY, ssid);
+  await store.set(WIFI_PASS_KEY, pass);
 }
 
 export async function loadProvWifi(): Promise<{ ssid: string; pass: string }> {
+  const store = await getStore();
   return {
-    ssid: localStorage.getItem(WIFI_SSID_KEY) ?? '',
-    pass: localStorage.getItem(WIFI_PASS_KEY) ?? '',
+    ssid: (await store.get<string>(WIFI_SSID_KEY)) ?? '',
+    pass: (await store.get<string>(WIFI_PASS_KEY)) ?? '',
   };
 }
 

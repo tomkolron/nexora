@@ -148,7 +148,14 @@ async fn pull_from_backend(
         .await
         .map_err(|e| e.to_string())?;
 
+    // Collect all remote room IDs so we can purge stale local records below.
+    let mut remote_room_ids: Vec<String> = Vec::with_capacity(templates.len());
+    // All remote component IDs across every room.
+    let mut remote_component_ids: Vec<String> = Vec::new();
+
     for t in &templates {
+        remote_room_ids.push(t.id.clone());
+
         let room = Room {
             id: t.id.clone(),
             user_id: t.user_id.clone(),
@@ -169,6 +176,7 @@ async fn pull_from_backend(
             .map_err(|e| e.to_string())?;
 
         for c in &detail.components {
+            remote_component_ids.push(c.id.clone());
             let comp = RoomComponent {
                 id: c.id.clone(),
                 room_id: c.template_id.clone(),
@@ -186,6 +194,11 @@ async fn pull_from_backend(
         }
     }
 
+    // Delete rooms no longer present on the server (cascade removes their components).
+    db::delete_stale_rooms(pool, &remote_room_ids).await.map_err(|e| e.to_string())?;
+    // Delete components whose parent room still exists but the component was removed.
+    db::delete_stale_room_components(pool, &remote_component_ids).await.map_err(|e| e.to_string())?;
+
     // ── Devices ───────────────────────────────────────────────────────────────
 
     let devices: Vec<ApiDevice> = client
@@ -198,6 +211,8 @@ async fn pull_from_backend(
         .await
         .map_err(|e| e.to_string())?;
 
+    let remote_device_ids: Vec<String> = devices.iter().map(|d| d.id.clone()).collect();
+
     for d in &devices {
         let device = Device {
             id: d.id.clone(),
@@ -207,6 +222,8 @@ async fn pull_from_backend(
         };
         db::upsert_device(pool, &device).await.map_err(|e| e.to_string())?;
     }
+
+    db::delete_stale_devices(pool, &remote_device_ids).await.map_err(|e| e.to_string())?;
 
     // ── Commands ──────────────────────────────────────────────────────────────
 
@@ -219,6 +236,8 @@ async fn pull_from_backend(
         .json()
         .await
         .map_err(|e| e.to_string())?;
+
+    let remote_command_ids: Vec<String> = commands.iter().map(|c| c.id.clone()).collect();
 
     for c in &commands {
         let actions = serde_json::from_str(&c.actions).unwrap_or_default();
@@ -233,6 +252,8 @@ async fn pull_from_backend(
         };
         db::upsert_command(pool, &cmd).await.map_err(|e| e.to_string())?;
     }
+
+    db::delete_stale_commands(pool, &remote_command_ids).await.map_err(|e| e.to_string())?;
 
     Ok(())
 }
