@@ -11,7 +11,7 @@ export const api = axios.create({
 });
 
 // On native, inject the stored Bearer token instead of relying on cookies
-api.interceptors.request.use(async (config) => {
+api.interceptors.request.use(async (config: import('axios').InternalAxiosRequestConfig) => {
   if (isNative()) {
     const token = await getSessionToken();
     if (token) config.headers.Authorization = `Bearer ${token}`;
@@ -41,7 +41,7 @@ export const useGetUser = () => {
       try {
         const res = await api.get(url);
         return res.data;
-      } catch (err) {
+      } catch (err: unknown) {
         if (axios.isAxiosError(err) && err.response?.status === 401) {
           if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
             window.location.replace('/login');

@@ -14,9 +14,24 @@
     "jsx": "preserve",
     "incremental": true,
     "baseUrl": ".",
+    "typeRoots": [
+      "../../frontend/node_modules/@types",
+      "../../app/node_modules/@types"
+    ],
     "paths": {
       "@/*": ["./src/*"],
-      "*": ["../../app/node_modules/*", "*"]
+      "next": ["../../frontend/node_modules/next"],
+      "next/*": ["../../frontend/node_modules/next/*"],
+      "react": ["../../frontend/node_modules/react"],
+      "react/*": ["../../frontend/node_modules/react/*"],
+      "@chakra-ui/react": ["../../frontend/node_modules/@chakra-ui/react"],
+      "@chakra-ui/react/*": ["../../frontend/node_modules/@chakra-ui/react/*"],
+      "axios": ["../../frontend/node_modules/axios"],
+      "swr": ["../../frontend/node_modules/swr"],
+      "@fortawesome/*": ["../../frontend/node_modules/@fortawesome/*"],
+      "@emotion/*": ["../../frontend/node_modules/@emotion/*"],
+      "framer-motion": ["../../frontend/node_modules/framer-motion"],
+      "*": ["../../frontend/node_modules/*", "../../app/node_modules/*", "*"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.tsx"],
