@@ -1,12 +1,11 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Box, Button, FormControl, FormLabel, Input, Modal, ModalBody,
   ModalCloseButton, ModalContent, ModalFooter, ModalHeader,
   ModalOverlay, Select, useDisclosure,
 } from '@chakra-ui/react';
 import NavBar from '@/components/NavBar';
-import MobileHeader from '@/components/MobileHeader';
 import MobileTabBar from '@/components/MobileTabBar';
 import {
   ManagedDevice, Template, IntegrationDevice,
@@ -23,6 +22,7 @@ import {
   SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR,
 } from '@/lib/ble';
 import { isNative } from '@/lib/mobileSession';
+import { useIsWide } from '@/hooks/useIsWide';
 
 type ProvPhase = 'idle' | 'scanning' | 'connected' | 'sending' | 'done' | 'error';
 
@@ -66,18 +66,7 @@ export default function DevicesPage() {
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
 
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [isWide, setIsWide] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 560 : true
-  );
-  useEffect(() => {
-    const update = () => setIsWide(window.innerWidth >= 560);
-    const obs = new ResizeObserver(update);
-    const el = containerRef.current;
-    if (el) obs.observe(el);
-    update();
-    return () => obs.disconnect();
-  }, []);
+  const isWide = useIsWide(560);
 
   const load = async () => {
     const [devs, tmpl, intDevs] = await Promise.all([
@@ -271,14 +260,18 @@ export default function DevicesPage() {
   });
 
   return (
-    <div ref={containerRef} style={{
+    <div style={{
       background: '#0e0f13',
       ...(isWide ? { minHeight: '100dvh' } : { height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }),
     }}>
-      {isWide ? <NavBar /> : <MobileHeader />}
+      {isWide && <NavBar />}
 
       <div style={{ flex: 1, overflowY: isWide ? undefined : 'auto' }}>
-        <div style={{ padding: isWide ? '28px 28px' : '20px 16px' }}>
+        <div style={{
+          padding: isWide
+            ? '28px 28px'
+            : 'calc(24px + env(safe-area-inset-top, 0px)) 16px calc(18px + env(safe-area-inset-bottom, 0px))',
+        }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 }}>
             <div>
               <div style={{ fontSize: isWide ? 22 : 19, fontWeight: 800, color: '#fff' }}>Devices</div>

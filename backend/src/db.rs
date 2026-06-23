@@ -1,7 +1,7 @@
-use diesel::sqlite::SqliteConnection;
-use diesel::r2d2::{self, ConnectionManager, CustomizeConnection};
 use diesel::prelude::*;
-use diesel_migrations::{embed_migrations, EmbeddedMigrations, MigrationHarness};
+use diesel::r2d2::{self, ConnectionManager, CustomizeConnection};
+use diesel::sqlite::SqliteConnection;
+use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 
 pub type DbPool = r2d2::Pool<ConnectionManager<SqliteConnection>>;
 
@@ -39,7 +39,10 @@ pub fn build_pool() -> DbPool {
 }
 
 pub fn run_migrations(pool: &DbPool) {
-    let conn = &mut pool.get().expect("Failed to get DB connection for migrations");
-    conn.run_pending_migrations(MIGRATIONS).expect("Failed to run migrations");
+    let conn = &mut pool
+        .get()
+        .expect("Failed to get DB connection for migrations");
+    conn.run_pending_migrations(MIGRATIONS)
+        .expect("Failed to run migrations");
     log::info!("Migrations complete");
 }

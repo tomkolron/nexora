@@ -21,9 +21,9 @@
         "fullscreen": false
       }
     ],
-    "security": {
-      "csp": "default-src 'self'; connect-src 'self' https://mqtt.trackbudget.app wss://mqtt.trackbudget.app https: wss:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:"
-    }
+      "security": {
+        "csp": "default-src 'self'; connect-src 'self' https://mqtt.trackbudget.app wss://mqtt.trackbudget.app https: wss: http://localhost:8080 http://127.0.0.1:8080; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:"
+      }
   },
   "bundle": {
     "active": true,

@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 // ── UUIDs — canonical reference matching NexoraBLEProv.h ─────────────────────
 #[allow(dead_code)]
-pub const PROV_SVC: &str  = "4e585200-4f54-4120-8000-00805f9b34fb";
+pub const PROV_SVC: &str = "4e585200-4f54-4120-8000-00805f9b34fb";
 #[allow(dead_code)]
 pub const SSID_CHAR: &str = "4e585201-4f54-4120-8000-00805f9b34fb";
 #[allow(dead_code)]
@@ -20,7 +20,7 @@ pub const PASS_CHAR: &str = "4e585202-4f54-4120-8000-00805f9b34fb";
 #[allow(dead_code)]
 pub const CMIT_CHAR: &str = "4e585203-4f54-4120-8000-00805f9b34fb";
 #[allow(dead_code)]
-pub const DID_CHAR: &str  = "4e585204-4f54-4120-8000-00805f9b34fb";
+pub const DID_CHAR: &str = "4e585204-4f54-4120-8000-00805f9b34fb";
 #[allow(dead_code)]
 pub const MUSR_CHAR: &str = "4e585205-4f54-4120-8000-00805f9b34fb";
 #[allow(dead_code)]
@@ -73,7 +73,9 @@ pub async fn ble_scan(state: State<'_, BleState>) -> Result<Vec<BleDevice>, Stri
 
     let svc_uuid: Uuid = PROV_SVC.parse().map_err(|e: uuid::Error| e.to_string())?;
     central
-        .start_scan(ScanFilter { services: vec![svc_uuid] })
+        .start_scan(ScanFilter {
+            services: vec![svc_uuid],
+        })
         .await
         .map_err(|e| e.to_string())?;
 
@@ -110,7 +112,10 @@ pub async fn ble_connect(device_id: String, state: State<'_, BleState>) -> Resul
         .ok_or("Device not found — run ble_scan first")?;
 
     peripheral.connect().await.map_err(|e| e.to_string())?;
-    peripheral.discover_services().await.map_err(|e| e.to_string())?;
+    peripheral
+        .discover_services()
+        .await
+        .map_err(|e| e.to_string())?;
 
     *state.connected.lock().await = Some(Arc::new(peripheral));
     Ok(())

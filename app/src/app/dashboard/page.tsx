@@ -4,7 +4,6 @@ import { Reorder } from 'framer-motion';
 import { Text } from '@chakra-ui/react';
 import NextLink from 'next/link';
 import NavBar from '@/components/NavBar';
-import MobileHeader from '@/components/MobileHeader';
 import MobileTabBar from '@/components/MobileTabBar';
 import DraggableRoom from '@/components/DraggableRoom';
 import HomeCommands from '@/components/HomeCommands';
@@ -20,6 +19,7 @@ import {
 import { AC_CMD_SUFFIX, acStateEntries } from '@/lib/ac';
 import { useMqtt } from '@/hooks/useMqtt';
 import { useLocalDevices } from '@/hooks/useLocalDevices';
+import { useIsWide } from '@/hooks/useIsWide';
 import { sendDeviceCommand, TransportContext } from '@/lib/transport';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 
@@ -60,18 +60,7 @@ export default function DashboardPage() {
 
   // containerRef is on a permanent outer wrapper so ResizeObserver always
   // observes the same element, regardless of which layout branch renders.
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [isWide, setIsWide] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 560 : true
-  );
-  useEffect(() => {
-    const update = () => setIsWide(window.innerWidth >= 560);
-    const obs = new ResizeObserver(update);
-    const el = containerRef.current;
-    if (el) obs.observe(el);
-    update(); // fire immediately on mount
-    return () => obs.disconnect();
-  }, []);
+  const isWide = useIsWide(560);
 
   useEffect(() => {
     if (!user) return;
@@ -268,7 +257,7 @@ export default function DashboardPage() {
 
   // Single permanent outer wrapper — ResizeObserver always observes this element.
   return (
-    <div ref={containerRef} style={{ background: '#0e0f13', width: '100%' }}>
+    <div style={{ background: '#0e0f13', width: '100%' }}>
       {(isLoading || loading) ? (
         <>
           <NavBar />
@@ -290,16 +279,14 @@ export default function DashboardPage() {
         <div style={{
           height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden',
         }}>
-          {/* Brand row */}
-          <MobileHeader />
-
-          {/* Scrollable content */}
-          <div style={{ flex: 1, overflowY: 'auto', padding: '16px 16px 18px' }}>
+          <div style={{
+            flex: 1,
+            overflowY: 'auto',
+            padding: 'calc(20px + env(safe-area-inset-top, 0px)) 16px calc(18px + env(safe-area-inset-bottom, 0px))',
+          }}>
             {homeLayout('narrow')}
             {rooms.length === 0 && <div style={{ paddingTop: homeCommands.length ? 0 : 16 }}>{emptyState}</div>}
           </div>
-
-          {/* Bottom tab bar */}
           <MobileTabBar />
         </div>
       )}

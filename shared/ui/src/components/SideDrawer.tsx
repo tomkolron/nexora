@@ -1,12 +1,16 @@
 'use client';
+import { useState } from 'react';
 import NextLink from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
+import { clearSessionToken, isNative } from '@/lib/mobileSession';
 
 const NAV_ITEMS = [
-  { href: '/commands', label: 'Commands' },
+  { href: '/rooms', label: 'Rooms' },
   { href: '/devices', label: 'Devices' },
   { href: '/integrations', label: 'Integrations' },
 ];
+
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
 
 export function HamburgerIcon({ color = '#9aa1ad' }: { color?: string }) {
   return (
@@ -20,6 +24,24 @@ export function HamburgerIcon({ color = '#9aa1ad' }: { color?: string }) {
 
 export default function SideDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const pathname = usePathname();
+  const router = useRouter();
+  const [loading, setLoading] = useState(false);
+
+  const handleSignOut = async () => {
+    if (loading) return;
+    setLoading(true);
+    try {
+      onClose();
+      if (isNative()) {
+        await clearSessionToken();
+        router.replace('/login');
+      } else {
+        window.location.href = `${API_BASE_URL}/auth/signout`;
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
   return (
     <>
       <div
@@ -54,7 +76,7 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
             style={{ background: 'none', border: 'none', color: '#6f7787', cursor: 'pointer', fontSize: 17, lineHeight: 1, padding: '2px 4px', fontFamily: 'inherit' }}
           >✕</button>
         </div>
-        <nav style={{ flex: 1, padding: '8px 0' }}>
+        <nav style={{ flex: 1, padding: '8px 0', display: 'flex', flexDirection: 'column' }}>
           {NAV_ITEMS.map(item => {
             const active = pathname.startsWith(item.href);
             return (
@@ -69,12 +91,34 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
                   textDecoration: 'none',
                   borderLeft: `3px solid ${active ? '#a78bfa' : 'transparent'}`,
                   background: active ? 'rgba(167,139,250,0.08)' : 'transparent',
-                }}
+               }}
               >
                 {item.label}
               </NextLink>
             );
           })}
+          <button
+            type="button"
+            onClick={handleSignOut}
+            style={{
+              margin: 'auto 12px 12px',
+              padding: '12px 0',
+              borderRadius: 10,
+              border: '2px solid rgba(239,122,110,0.45)',
+              background: '#1b1217',
+              color: '#ef7a6e',
+              fontSize: 14,
+              fontWeight: 800,
+              letterSpacing: '0.08em',
+              textTransform: 'uppercase',
+              cursor: loading ? 'default' : 'pointer',
+              opacity: loading ? 0.6 : 1,
+              fontFamily: 'inherit',
+            }}
+            disabled={loading}
+          >
+            {loading ? 'Signing out…' : 'Sign out'}
+          </button>
         </nav>
       </div>
     </>

@@ -37,6 +37,7 @@ echo ""
 # ── Start the dev docker stack ────────────────────────────────────────────────
 echo "--- Starting dev stack (builds your current branch) ---"
 export NEXORA_DEVICE_BROKER="$LAN_IP"
+export FRONTEND_URL="http://localhost:1420"
 cd "$ROOT"
 docker compose --env-file .env.development -f docker-compose.dev.yml up -d --build
 echo ""
@@ -73,6 +74,7 @@ NEXT_PUBLIC_ENV=development
 NEXT_PUBLIC_FORCE_CONNECTED=false
 NEXT_PUBLIC_DEVICE_MQTT_PORT=1883
 NEXT_PUBLIC_DEVICE_MQTT_BROKER=$LAN_IP
+NEXT_PUBLIC_OAUTH_COMPLETE_URL=http://localhost:1420/auth/oauth-complete
 EOF
 
 cleanup() {

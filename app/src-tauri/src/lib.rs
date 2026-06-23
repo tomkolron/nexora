@@ -21,7 +21,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
-            let app_data = app.path().app_data_dir()
+            let app_data = app
+                .path()
+                .app_data_dir()
                 .map_err(|e| format!("Could not determine app data directory: {e}"))?;
             std::fs::create_dir_all(&app_data)
                 .map_err(|e| format!("Could not create app data directory: {e}"))?;

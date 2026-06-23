@@ -13,10 +13,14 @@ const WIFI_PASS_KEY = 'nexora_prov_pass';
 
 // Lazily-initialised store instance shared across all calls in the same session.
 let _storePromise: Promise<Awaited<ReturnType<typeof load>>> | null = null;
+let inMemoryToken: string | null = null;
 
 function getStore() {
   if (!_storePromise) {
-    _storePromise = load(STORE_FILE);
+    _storePromise = load(STORE_FILE).catch((err) => {
+      console.error('[mobileSession] failed to load store', err);
+      throw err;
+    });
   }
   return _storePromise;
 }
@@ -24,24 +28,32 @@ function getStore() {
 export const isNative = () => true;
 
 export async function storeSessionToken(token: string): Promise<void> {
+  inMemoryToken = token;
   const store = await getStore();
   await store.set(TOKEN_KEY, token);
+  await store.save();
 }
 
 export async function getSessionToken(): Promise<string | null> {
+  if (inMemoryToken) return inMemoryToken;
   const store = await getStore();
-  return (await store.get<string>(TOKEN_KEY)) ?? null;
+  const token = (await store.get<string>(TOKEN_KEY)) ?? null;
+  inMemoryToken = token;
+  return token;
 }
 
 export async function clearSessionToken(): Promise<void> {
+  inMemoryToken = null;
   const store = await getStore();
   await store.delete(TOKEN_KEY);
+  await store.save();
 }
 
 export async function saveProvWifi(ssid: string, pass: string): Promise<void> {
   const store = await getStore();
   await store.set(WIFI_SSID_KEY, ssid);
   await store.set(WIFI_PASS_KEY, pass);
+  await store.save();
 }
 
 export async function loadProvWifi(): Promise<{ ssid: string; pass: string }> {

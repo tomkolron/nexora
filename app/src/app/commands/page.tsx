@@ -1,8 +1,8 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import NavBar from '@/components/NavBar';
-import MobileHeader from '@/components/MobileHeader';
 import MobileTabBar from '@/components/MobileTabBar';
+import { useIsWide } from '@/hooks/useIsWide';
 import CommandModal from '@/components/CommandModal';
 import { CommandGlyph } from '@/components/CommandIcons';
 import {
@@ -29,18 +29,7 @@ export default function CommandsPage() {
   const appliedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Responsive split (matches the rest of the app).
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [isWide, setIsWide] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 560 : true
-  );
-  useEffect(() => {
-    const update = () => setIsWide(window.innerWidth >= 560);
-    const obs = new ResizeObserver(update);
-    const el = containerRef.current;
-    if (el) obs.observe(el);
-    update();
-    return () => obs.disconnect();
-  }, []);
+  const isWide = useIsWide(560);
 
   // Load rooms + device dashboards (so we know what's controllable, like the home page).
   useEffect(() => {
@@ -148,39 +137,90 @@ export default function CommandsPage() {
     }}>{text}</button>
   );
 
-  const card = (cmd: Command) => {
+  const renderCard = (cmd: Command, layout: 'wide' | 'narrow') => {
     const applied = appliedId === cmd.id;
-    return (
-      <div key={cmd.id} style={{
-        background: '#15171d', border: '2px solid #2c313c', borderRadius: 16,
-        padding: isWide ? 18 : 15, display: 'flex', flexDirection: 'column',
-        gap: isWide ? 16 : 13,
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 13, minWidth: 0 }}>
-          <span style={{
-            width: 48, height: 48, borderRadius: 14, background: cmd.color, flexShrink: 0,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-          }}>
-            <CommandGlyph icon={cmd.icon} size={23} color="#16181f" />
-          </span>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+
+    if (layout === 'wide') {
+      return (
+        <div key={cmd.id} style={{
+          background: '#15171d', border: '2px solid #2c313c', borderRadius: 16,
+          padding: 18, display: 'flex', flexDirection: 'column',
+          gap: 16,
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 13, minWidth: 0 }}>
             <span style={{
-              fontSize: 16, fontWeight: 800, color: '#fff',
-              whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-            }}>{cmd.name}</span>
-            <span style={{ fontSize: 13, fontWeight: 600, color: '#8a919d' }}>{commandSummary(cmd)}</span>
+              width: 48, height: 48, borderRadius: 14, background: cmd.color, flexShrink: 0,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+            }}>
+              <CommandGlyph icon={cmd.icon} size={23} color="#16181f" />
+            </span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+              <span style={{
+                fontSize: 16, fontWeight: 800, color: '#fff',
+                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+              }}>{cmd.name}</span>
+              <span style={{ fontSize: 13, fontWeight: 600, color: '#8a919d' }}>{commandSummary(cmd)}</span>
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 9 }}>
+            <button onClick={() => handleRun(cmd)} style={{
+              flex: 1, padding: '11px 0', borderRadius: 11, border: 'none',
+              fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
+              background: applied ? 'rgba(52,210,123,0.16)' : '#a78bfa',
+              color: applied ? '#34d27b' : '#16181f',
+              transition: 'background 0.15s ease, color 0.15s ease',
+            }}>{applied ? 'Applied ✓' : 'Run'}</button>
+            {secondaryBtn('Edit', () => handleEdit(cmd), '#c6cad4')}
+            {secondaryBtn('Remove', () => handleRemove(cmd.id), '#ef7a6e')}
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 9 }}>
-          <button onClick={() => handleRun(cmd)} style={{
-            flex: 1, padding: '11px 0', borderRadius: 11, border: 'none',
-            fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
-            background: applied ? 'rgba(52,210,123,0.16)' : '#a78bfa',
-            color: applied ? '#34d27b' : '#16181f',
-            transition: 'background 0.15s ease, color 0.15s ease',
-          }}>{applied ? 'Applied ✓' : 'Run'}</button>
-          {secondaryBtn('Edit', () => handleEdit(cmd), '#c6cad4')}
-          {secondaryBtn('Remove', () => handleRemove(cmd.id), '#ef7a6e')}
+      );
+    }
+
+    return (
+      <div key={cmd.id} style={{
+        background: '#15171d', border: '2px solid #2c313c', borderRadius: 14,
+        padding: 14, display: 'flex', flexDirection: 'column', gap: 10,
+        minWidth: 0, height: '100%',
+      }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, minWidth: 0 }}>
+          <span style={{
+            width: 42, height: 42, borderRadius: 12, background: cmd.color, flexShrink: 0,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+          }}>
+            <CommandGlyph icon={cmd.icon} size={21} color="#16181f" />
+          </span>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+            <span style={{
+              fontSize: 15, fontWeight: 800, color: '#fff',
+              lineHeight: 1.2, overflow: 'hidden',
+              textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
+            }}>
+              {cmd.name}
+            </span>
+            <span style={{ fontSize: 11, fontWeight: 600, color: '#8a919d', lineHeight: 1.4 }}>
+              {commandSummary(cmd)}
+            </span>
+          </div>
+        </div>
+        <button onClick={() => handleRun(cmd)} style={{
+          width: '100%', padding: '10px 0', borderRadius: 11, border: 'none',
+          fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
+          background: applied ? 'rgba(52,210,123,0.16)' : '#a78bfa',
+          color: applied ? '#34d27b' : '#16181f',
+          transition: 'background 0.15s ease, color 0.15s ease',
+        }}>{applied ? 'Applied ✓' : 'Run'}</button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button onClick={() => handleEdit(cmd)} style={{
+            flex: 1, padding: '10px 0', borderRadius: 10, border: '2px solid #2c313c',
+            background: '#1b1e26', color: '#c6cad4', fontSize: 12, fontWeight: 700,
+            cursor: 'pointer', fontFamily: 'inherit',
+          }}>Edit</button>
+          <button onClick={() => handleRemove(cmd.id)} style={{
+            flex: 1, padding: '10px 0', borderRadius: 10, border: '2px solid #2c313c',
+            background: '#1b1e26', color: '#ef7a6e', fontSize: 12, fontWeight: 700,
+            cursor: 'pointer', fontFamily: 'inherit',
+          }}>Remove</button>
         </div>
       </div>
     );
@@ -190,7 +230,7 @@ export default function CommandsPage() {
     <div style={{
       display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: 14,
     }}>
-      {commands.map(card)}
+      {commands.map(cmd => renderCard(cmd, 'wide'))}
     </div>
   );
 
@@ -208,7 +248,7 @@ export default function CommandsPage() {
   );
 
   return (
-    <div ref={containerRef} style={{ background: '#0e0f13', width: '100%' }}>
+    <div style={{ background: '#0e0f13', width: '100%' }}>
       {(isLoading || loading) ? (
         <>
           <NavBar />
@@ -226,20 +266,32 @@ export default function CommandsPage() {
       ) : (
         // ── Narrow layout ─────────────────────────────────────────────────────
         <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <MobileHeader />
-          <div style={{ flex: 1, overflowY: 'auto', padding: '16px 14px 18px' }}>
+          <div style={{
+            flex: 1,
+            overflowY: 'auto',
+            padding: 'calc(20px + env(safe-area-inset-top, 0px)) 14px calc(18px + env(safe-area-inset-bottom, 0px))',
+          }}>
             <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: '0.16em', color: '#7b8290', marginBottom: 5 }}>CROSS-ROOM</div>
             <h2 style={{ fontSize: 21, fontWeight: 800, letterSpacing: '-0.01em', color: '#fff', margin: '0 0 16px' }}>Custom commands</h2>
-            {commands.length === 0 ? emptyState : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
-                {commands.map(card)}
+            {commands.length === 0 ? (
+              <>
+                {emptyState}
+                <button onClick={handleNew} style={{
+                  width: '100%', marginTop: 13, padding: '13px 0', borderRadius: 13,
+                  background: 'transparent', border: '2px dashed #3a4150', color: '#a78bfa',
+                  fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
+                }}>+ New command</button>
+              </>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {commands.map(cmd => renderCard(cmd, 'narrow'))}
+                <button onClick={handleNew} style={{
+                  padding: '12px 0', borderRadius: 12,
+                  background: 'transparent', border: '2px dashed #3a4150', color: '#a78bfa',
+                  fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
+                }}>+ New command</button>
               </div>
             )}
-            <button onClick={handleNew} style={{
-              width: '100%', marginTop: 13, padding: '13px 0', borderRadius: 13,
-              background: 'transparent', border: '2px dashed #3a4150', color: '#a78bfa',
-              fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
-            }}>+ New command</button>
           </div>
           <MobileTabBar />
         </div>

@@ -1,11 +1,11 @@
-use actix_web::{web, HttpRequest, HttpResponse};
+use actix_web::{HttpRequest, HttpResponse, web};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::db::DbPool;
-use crate::users::require_auth;
 use super::db::{create_command, delete_command, list_commands, update_command};
 use super::models::Command;
+use crate::db::DbPool;
+use crate::users::require_auth;
 
 #[derive(Deserialize)]
 pub struct CommandBody {
@@ -23,7 +23,11 @@ impl CommandBody {
     /// Serialize the actions map to a JSON string for storage, defaulting to
     /// an empty object if a non-object was sent.
     fn actions_string(&self) -> String {
-        if self.actions.is_object() { self.actions.to_string() } else { "{}".to_string() }
+        if self.actions.is_object() {
+            self.actions.to_string()
+        } else {
+            "{}".to_string()
+        }
     }
 }
 
@@ -43,38 +47,92 @@ fn to_json(c: &Command) -> Value {
 
 pub async fn list_commands_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
     let conn = &mut pool.get().expect("db");
-    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     match list_commands(conn, &user.id) {
         Ok(cs) => HttpResponse::Ok().json(cs.iter().map(to_json).collect::<Vec<_>>()),
-        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+        Err(e) => {
+            log::error!("{e}");
+            HttpResponse::InternalServerError().finish()
+        }
     }
 }
 
-pub async fn create_command_api(pool: web::Data<DbPool>, req: HttpRequest, body: web::Json<CommandBody>) -> HttpResponse {
+pub async fn create_command_api(
+    pool: web::Data<DbPool>,
+    req: HttpRequest,
+    body: web::Json<CommandBody>,
+) -> HttpResponse {
     let conn = &mut pool.get().expect("db");
-    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
-    match create_command(conn, &user.id, &body.name, &body.icon, &body.color, &body.actions_string(), body.show_on_home) {
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match create_command(
+        conn,
+        &user.id,
+        &body.name,
+        &body.icon,
+        &body.color,
+        &body.actions_string(),
+        body.show_on_home,
+    ) {
         Ok(c) => HttpResponse::Created().json(to_json(&c)),
-        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+        Err(e) => {
+            log::error!("{e}");
+            HttpResponse::InternalServerError().finish()
+        }
     }
 }
 
-pub async fn update_command_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>, body: web::Json<CommandBody>) -> HttpResponse {
+pub async fn update_command_api(
+    pool: web::Data<DbPool>,
+    req: HttpRequest,
+    path: web::Path<String>,
+    body: web::Json<CommandBody>,
+) -> HttpResponse {
     let conn = &mut pool.get().expect("db");
-    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
-    match update_command(conn, &path.into_inner(), &user.id, &body.name, &body.icon, &body.color, &body.actions_string(), body.show_on_home) {
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match update_command(
+        conn,
+        &path.into_inner(),
+        &user.id,
+        &body.name,
+        &body.icon,
+        &body.color,
+        &body.actions_string(),
+        body.show_on_home,
+    ) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => HttpResponse::NoContent().finish(),
-        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+        Err(e) => {
+            log::error!("{e}");
+            HttpResponse::InternalServerError().finish()
+        }
     }
 }
 
-pub async fn delete_command_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+pub async fn delete_command_api(
+    pool: web::Data<DbPool>,
+    req: HttpRequest,
+    path: web::Path<String>,
+) -> HttpResponse {
     let conn = &mut pool.get().expect("db");
-    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     match delete_command(conn, &path.into_inner(), &user.id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => HttpResponse::NoContent().finish(),
-        Err(e) => { log::error!("{e}"); HttpResponse::InternalServerError().finish() }
+        Err(e) => {
+            log::error!("{e}");
+            HttpResponse::InternalServerError().finish()
+        }
     }
 }

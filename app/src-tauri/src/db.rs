@@ -21,7 +21,12 @@ struct RoomRow {
 
 impl From<RoomRow> for Room {
     fn from(r: RoomRow) -> Self {
-        Room { id: r.id, user_id: r.user_id, name: r.name, position: r.position }
+        Room {
+            id: r.id,
+            user_id: r.user_id,
+            name: r.name,
+            position: r.position,
+        }
     }
 }
 
@@ -43,10 +48,17 @@ struct RoomComponentRow {
 impl From<RoomComponentRow> for RoomComponent {
     fn from(r: RoomComponentRow) -> Self {
         RoomComponent {
-            id: r.id, room_id: r.room_id, component_type: r.component_type,
-            label: r.label, topic_suffix: r.topic_suffix, cmd_suffix: r.cmd_suffix,
-            config: r.config, grid_x: r.grid_x, grid_y: r.grid_y,
-            grid_w: r.grid_w, grid_h: r.grid_h,
+            id: r.id,
+            room_id: r.room_id,
+            component_type: r.component_type,
+            label: r.label,
+            topic_suffix: r.topic_suffix,
+            cmd_suffix: r.cmd_suffix,
+            config: r.config,
+            grid_x: r.grid_x,
+            grid_y: r.grid_y,
+            grid_w: r.grid_w,
+            grid_h: r.grid_h,
         }
     }
 }
@@ -61,7 +73,12 @@ struct DeviceRow {
 
 impl From<DeviceRow> for Device {
     fn from(r: DeviceRow) -> Self {
-        Device { id: r.id, user_id: r.user_id, room_id: r.room_id, name: r.name }
+        Device {
+            id: r.id,
+            user_id: r.user_id,
+            room_id: r.room_id,
+            name: r.name,
+        }
     }
 }
 
@@ -75,7 +92,12 @@ struct DeviceStateRow {
 
 impl From<DeviceStateRow> for DeviceStateEntry {
     fn from(r: DeviceStateRow) -> Self {
-        DeviceStateEntry { device_id: r.device_id, key: r.key, value: r.value, updated_at: r.updated_at }
+        DeviceStateEntry {
+            device_id: r.device_id,
+            key: r.key,
+            value: r.value,
+            updated_at: r.updated_at,
+        }
     }
 }
 
@@ -103,7 +125,10 @@ pub async fn open(path: &Path) -> Result<Pool<Sqlite>, sqlx::Error> {
         })
         .collect();
     let url = format!("sqlite://{encoded}?mode=rwc");
-    let pool = SqlitePoolOptions::new().max_connections(4).connect(&url).await?;
+    let pool = SqlitePoolOptions::new()
+        .max_connections(4)
+        .connect(&url)
+        .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
     Ok(pool)
 }
@@ -112,12 +137,11 @@ pub async fn open(path: &Path) -> Result<Pool<Sqlite>, sqlx::Error> {
 
 #[tauri::command]
 pub async fn get_rooms(pool: State<'_, DbPool>) -> Result<Vec<Room>, String> {
-    let rows: Vec<RoomRow> = sqlx::query_as(
-        "SELECT id, user_id, name, position FROM rooms ORDER BY position",
-    )
-    .fetch_all(pool.0.as_ref())
-    .await
-    .map_err(|e| e.to_string())?;
+    let rows: Vec<RoomRow> =
+        sqlx::query_as("SELECT id, user_id, name, position FROM rooms ORDER BY position")
+            .fetch_all(pool.0.as_ref())
+            .await
+            .map_err(|e| e.to_string())?;
 
     Ok(rows.into_iter().map(Room::from).collect())
 }
@@ -144,7 +168,10 @@ pub async fn get_room_with_components(
     .await
     .map_err(|e| e.to_string())?;
 
-    Ok((room, comp_rows.into_iter().map(RoomComponent::from).collect()))
+    Ok((
+        room,
+        comp_rows.into_iter().map(RoomComponent::from).collect(),
+    ))
 }
 
 #[tauri::command]
@@ -162,12 +189,11 @@ pub async fn get_commands(pool: State<'_, DbPool>) -> Result<Vec<Command>, Strin
     // Commands need manual mapping because the `actions` field requires JSON
     // deserialization from TEXT, which sqlx::FromRow cannot do automatically.
     use sqlx::Row;
-    let rows = sqlx::query(
-        "SELECT id, user_id, name, icon, color, actions, show_on_home FROM commands",
-    )
-    .fetch_all(pool.0.as_ref())
-    .await
-    .map_err(|e| e.to_string())?;
+    let rows =
+        sqlx::query("SELECT id, user_id, name, icon, color, actions, show_on_home FROM commands")
+            .fetch_all(pool.0.as_ref())
+            .await
+            .map_err(|e| e.to_string())?;
 
     rows.into_iter()
         .map(|r| {
@@ -233,7 +259,11 @@ pub async fn upsert_device_state(
 
 // ── Write helpers (used by sync engine) ──────────────────────────────────────
 
-pub async fn upsert_room(pool: &Pool<Sqlite>, room: &Room, user_id: &str) -> Result<(), sqlx::Error> {
+pub async fn upsert_room(
+    pool: &Pool<Sqlite>,
+    room: &Room,
+    user_id: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO rooms (id, user_id, name, position, dirty)
          VALUES (?, ?, ?, ?, 0)
@@ -249,7 +279,10 @@ pub async fn upsert_room(pool: &Pool<Sqlite>, room: &Room, user_id: &str) -> Res
     Ok(())
 }
 
-pub async fn upsert_room_component(pool: &Pool<Sqlite>, c: &RoomComponent) -> Result<(), sqlx::Error> {
+pub async fn upsert_room_component(
+    pool: &Pool<Sqlite>,
+    c: &RoomComponent,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO room_components
              (id, room_id, component_type, label, topic_suffix, cmd_suffix, config,
@@ -357,13 +390,17 @@ pub async fn delete_stale_rooms(
         sqlx::query("DELETE FROM rooms").execute(pool).await?;
         return Ok(());
     }
-    let placeholders = remote_ids.iter().enumerate()
+    let placeholders = remote_ids
+        .iter()
+        .enumerate()
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!("DELETE FROM rooms WHERE id NOT IN ({placeholders})");
     let mut q = sqlx::query(&sql);
-    for id in remote_ids { q = q.bind(id); }
+    for id in remote_ids {
+        q = q.bind(id);
+    }
     q.execute(pool).await?;
     Ok(())
 }
@@ -374,16 +411,22 @@ pub async fn delete_stale_room_components(
     remote_ids: &[String],
 ) -> Result<(), sqlx::Error> {
     if remote_ids.is_empty() {
-        sqlx::query("DELETE FROM room_components").execute(pool).await?;
+        sqlx::query("DELETE FROM room_components")
+            .execute(pool)
+            .await?;
         return Ok(());
     }
-    let placeholders = remote_ids.iter().enumerate()
+    let placeholders = remote_ids
+        .iter()
+        .enumerate()
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!("DELETE FROM room_components WHERE id NOT IN ({placeholders})");
     let mut q = sqlx::query(&sql);
-    for id in remote_ids { q = q.bind(id); }
+    for id in remote_ids {
+        q = q.bind(id);
+    }
     q.execute(pool).await?;
     Ok(())
 }
@@ -397,13 +440,17 @@ pub async fn delete_stale_devices(
         sqlx::query("DELETE FROM devices").execute(pool).await?;
         return Ok(());
     }
-    let placeholders = remote_ids.iter().enumerate()
+    let placeholders = remote_ids
+        .iter()
+        .enumerate()
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!("DELETE FROM devices WHERE id NOT IN ({placeholders})");
     let mut q = sqlx::query(&sql);
-    for id in remote_ids { q = q.bind(id); }
+    for id in remote_ids {
+        q = q.bind(id);
+    }
     q.execute(pool).await?;
     Ok(())
 }
@@ -417,13 +464,17 @@ pub async fn delete_stale_commands(
         sqlx::query("DELETE FROM commands").execute(pool).await?;
         return Ok(());
     }
-    let placeholders = remote_ids.iter().enumerate()
+    let placeholders = remote_ids
+        .iter()
+        .enumerate()
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!("DELETE FROM commands WHERE id NOT IN ({placeholders})");
     let mut q = sqlx::query(&sql);
-    for id in remote_ids { q = q.bind(id); }
+    for id in remote_ids {
+        q = q.bind(id);
+    }
     q.execute(pool).await?;
     Ok(())
 }

@@ -1,19 +1,19 @@
-use actix_web::{web, HttpRequest, HttpResponse};
+use actix_web::{HttpRequest, HttpResponse, web};
 use rumqttc::{AsyncClient, QoS};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use super::db;
+use super::sketch;
 use crate::db::DbPool;
 use crate::templates::db::{get_managed_device, list_components};
 use crate::templates::models::{ManagedDevice, TemplateComponent};
 use crate::tokens::{create_download_token, verify_download_token};
-use crate::users::require_auth;
 use crate::users::models::User;
-use super::db;
-use super::sketch;
+use crate::users::require_auth;
 
 // Serialise concurrent firmware builds: only one pio invocation may write to the
 // sketch directory at a time to avoid corrupting nexora_device.ino mid-compile.
@@ -24,15 +24,35 @@ static BUILD_LOCK: Mutex<()> = Mutex::new(());
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
 }
-fn firmware_dir() -> String      { env_or("NEXORA_FIRMWARE_DIR",      "/tmp/nexora_ota") }
-fn firmware_src_dir() -> String  { env_or("NEXORA_FIRMWARE_SRC_DIR",  "../firmware") }
-fn firmware_base_url() -> String { env_or("NEXORA_FIRMWARE_BASE_URL", "https://127.0.0.1:8443") }
-fn device_broker() -> String     { env_or("NEXORA_DEVICE_BROKER",     "iot.trackbudget.app") }
-fn device_mqtt_port() -> u16     { env_or("NEXORA_DEVICE_MQTT_PORT",  "8883").parse().unwrap_or(8883) }
-fn build_env() -> String         { env_or("NEXORA_BUILD_ENV",         "c3_supermini") }
-fn pio_bin() -> String           { env_or("NEXORA_PIO",               "pio") }
-fn status_led_pin() -> i64       { env_or("NEXORA_STATUS_LED_PIN",    "-1").parse().unwrap_or(-1) }
-fn device_mqtt_tls() -> bool     { env_or("NEXORA_DEVICE_MQTT_TLS",   "true") != "false" }
+fn firmware_dir() -> String {
+    env_or("NEXORA_FIRMWARE_DIR", "/tmp/nexora_ota")
+}
+fn firmware_src_dir() -> String {
+    env_or("NEXORA_FIRMWARE_SRC_DIR", "../firmware")
+}
+fn firmware_base_url() -> String {
+    env_or("NEXORA_FIRMWARE_BASE_URL", "https://127.0.0.1:8443")
+}
+fn device_broker() -> String {
+    env_or("NEXORA_DEVICE_BROKER", "iot.trackbudget.app")
+}
+fn device_mqtt_port() -> u16 {
+    env_or("NEXORA_DEVICE_MQTT_PORT", "8883")
+        .parse()
+        .unwrap_or(8883)
+}
+fn build_env() -> String {
+    env_or("NEXORA_BUILD_ENV", "c3_supermini")
+}
+fn pio_bin() -> String {
+    env_or("NEXORA_PIO", "pio")
+}
+fn status_led_pin() -> i64 {
+    env_or("NEXORA_STATUS_LED_PIN", "-1").parse().unwrap_or(-1)
+}
+fn device_mqtt_tls() -> bool {
+    env_or("NEXORA_DEVICE_MQTT_TLS", "true") != "false"
+}
 
 // ── Build: generate config from components + compile ───────────────────────────
 
@@ -55,38 +75,65 @@ fn build_config_json(
     for c in components {
         let cfg: Value = serde_json::from_str(&c.config).unwrap_or(json!({}));
 
-        let sensor_type = cfg.get("sensorType").and_then(|s| s.as_str()).unwrap_or("analog");
-        let ac_protocol = cfg.get("acProtocol").and_then(|s| s.as_str()).unwrap_or("ir");
-        let tv_protocol = cfg.get("tvProtocol").and_then(|s| s.as_str()).unwrap_or("ir");
+        let sensor_type = cfg
+            .get("sensorType")
+            .and_then(|s| s.as_str())
+            .unwrap_or("analog");
+        let ac_protocol = cfg
+            .get("acProtocol")
+            .and_then(|s| s.as_str())
+            .unwrap_or("ir");
+        let tv_protocol = cfg
+            .get("tvProtocol")
+            .and_then(|s| s.as_str())
+            .unwrap_or("ir");
 
-        let is_shtc3     = (c.component_type == "sensor" || c.component_type == "gauge")
-                           && sensor_type == "shtc3";
+        let is_shtc3 =
+            (c.component_type == "sensor" || c.component_type == "gauge") && sensor_type == "shtc3";
         let is_aux_cloud = c.component_type == "ac" && ac_protocol == "aux_cloud";
-        let is_lg_webos  = c.component_type == "tv" && tv_protocol == "lg_webos";
+        let is_lg_webos = c.component_type == "tv" && tv_protocol == "lg_webos";
 
         let mut entry = json!({ "type": c.component_type, "key": c.topic_suffix });
 
         if is_shtc3 {
-            entry["sensorType"]  = json!("shtc3");
-            entry["sdaPin"]      = json!(cfg.get("sdaPin").and_then(|p| p.as_i64()).unwrap_or(8));
-            entry["sclPin"]      = json!(cfg.get("sclPin").and_then(|p| p.as_i64()).unwrap_or(9));
-            entry["shtc3Output"] = json!(cfg.get("shtc3Output").and_then(|o| o.as_str()).unwrap_or("temperature"));
+            entry["sensorType"] = json!("shtc3");
+            entry["sdaPin"] = json!(cfg.get("sdaPin").and_then(|p| p.as_i64()).unwrap_or(8));
+            entry["sclPin"] = json!(cfg.get("sclPin").and_then(|p| p.as_i64()).unwrap_or(9));
+            entry["shtc3Output"] = json!(
+                cfg.get("shtc3Output")
+                    .and_then(|o| o.as_str())
+                    .unwrap_or("temperature")
+            );
         } else if is_aux_cloud {
-            entry["acProtocol"]  = json!("aux_cloud");
-            entry["auxEmail"]    = json!(cfg.get("auxEmail").and_then(|s| s.as_str()).unwrap_or(""));
-            entry["auxPassword"] = json!(cfg.get("auxPassword").and_then(|s| s.as_str()).unwrap_or(""));
-            entry["auxRegion"]   = json!(cfg.get("auxRegion").and_then(|s| s.as_str()).unwrap_or("usa"));
+            entry["acProtocol"] = json!("aux_cloud");
+            entry["auxEmail"] = json!(cfg.get("auxEmail").and_then(|s| s.as_str()).unwrap_or(""));
+            entry["auxPassword"] = json!(
+                cfg.get("auxPassword")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("")
+            );
+            entry["auxRegion"] = json!(
+                cfg.get("auxRegion")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("usa")
+            );
         } else if is_lg_webos {
             entry["tvProtocol"] = json!("lg_webos");
-            entry["lgTvIp"]     = json!(cfg.get("lgTvIp").and_then(|s| s.as_str()).unwrap_or(""));
-            entry["lgTvPort"]   = json!(cfg.get("lgTvPort").and_then(|p| p.as_i64()).unwrap_or(3001));
-            entry["lgTvMac"]    = json!(cfg.get("lgTvMac").and_then(|s| s.as_str()).unwrap_or(""));
-            entry["lgTvKey"]    = json!(cfg.get("lgTvKey").and_then(|s| s.as_str()).unwrap_or(""));
+            entry["lgTvIp"] = json!(cfg.get("lgTvIp").and_then(|s| s.as_str()).unwrap_or(""));
+            entry["lgTvPort"] = json!(cfg.get("lgTvPort").and_then(|p| p.as_i64()).unwrap_or(3001));
+            entry["lgTvMac"] = json!(cfg.get("lgTvMac").and_then(|s| s.as_str()).unwrap_or(""));
+            entry["lgTvKey"] = json!(cfg.get("lgTvKey").and_then(|s| s.as_str()).unwrap_or(""));
         } else {
-            let Some(pin) = cfg.get("pin").and_then(|p| p.as_i64()) else { continue };
+            let Some(pin) = cfg.get("pin").and_then(|p| p.as_i64()) else {
+                continue;
+            };
             entry["pin"] = json!(pin);
             if c.component_type == "toggle" {
-                entry["activeLow"] = json!(cfg.get("activeLow").and_then(|b| b.as_bool()).unwrap_or(false));
+                entry["activeLow"] = json!(
+                    cfg.get("activeLow")
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false)
+                );
             }
             if c.component_type == "sensor" || c.component_type == "gauge" {
                 entry["sensorType"] = json!(sensor_type);
@@ -124,56 +171,80 @@ pub async fn build_firmware_api(
     // Gather everything from DB, then release the connection before spawning.
     let (cfg, build_id, user_id, version) = {
         let conn = &mut pool.get().expect("db");
-        let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+        let user = match require_auth(&req, conn) {
+            Ok(u) => u,
+            Err(r) => return r,
+        };
 
         let device = match get_managed_device(conn, &device_id, &user.id) {
             Ok(Some(d)) => d,
             Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
-            Err(e) => { log::error!("{e}"); return HttpResponse::InternalServerError().finish(); }
+            Err(e) => {
+                log::error!("{e}");
+                return HttpResponse::InternalServerError().finish();
+            }
         };
-        let components = device.template_id.as_deref()
+        let components = device
+            .template_id
+            .as_deref()
             .map(|tid| list_components(conn, tid).unwrap_or_default())
             .unwrap_or_default();
 
-        let version = body.version.clone().unwrap_or_else(|| {
-            format!("0.0.{}", chrono::Utc::now().timestamp() % 100000)
-        });
+        let version = body
+            .version
+            .clone()
+            .unwrap_or_else(|| format!("0.0.{}", chrono::Utc::now().timestamp() % 100000));
         let wifi_ssid = body.wifi_ssid.clone().unwrap_or_default();
         let wifi_pass = body.wifi_pass.clone().unwrap_or_default();
         if wifi_ssid.is_empty() {
-            log::info!("[ota] build device={device_id}: no WiFi — device will use BLE provisioning on first boot");
+            log::info!(
+                "[ota] build device={device_id}: no WiFi — device will use BLE provisioning on first boot"
+            );
         }
 
-        let cfg = build_config_json(&user, &device, &components, &wifi_ssid, &wifi_pass, &version);
+        let cfg = build_config_json(
+            &user,
+            &device,
+            &components,
+            &wifi_ssid,
+            &wifi_pass,
+            &version,
+        );
         let comp_count = cfg["components"].as_array().map(|a| a.len()).unwrap_or(0);
-        log::info!("[ota] build queued device={device_id} version={version} components={comp_count}");
+        log::info!(
+            "[ota] build queued device={device_id} version={version} components={comp_count}"
+        );
 
         let build = match db::create_build(conn, &user.id, &device_id, &version) {
             Ok(b) => b,
-            Err(e) => { log::error!("[ota] db create_build: {e}"); return HttpResponse::InternalServerError().finish(); }
+            Err(e) => {
+                log::error!("[ota] db create_build: {e}");
+                return HttpResponse::InternalServerError().finish();
+            }
         };
 
         (cfg, build.id, user.id, version)
     };
 
     // Spawn compile in the background; publish outcome via MQTT.
-    let pool_bg  = pool.clone();
-    let mqtt_bg  = mqtt.clone();
-    let dev_id   = device_id.clone();
-    let bid      = build_id.clone();
-    let uid      = user_id.clone();
+    let pool_bg = pool.clone();
+    let mqtt_bg = mqtt.clone();
+    let dev_id = device_id.clone();
+    let bid = build_id.clone();
+    let uid = user_id.clone();
 
     tokio::spawn(async move {
-        let topic    = format!("home/{uid}/builds/{bid}");
-        let fw_src   = firmware_src_dir();
-        let out_dir  = firmware_dir();
-        let benv     = build_env();
-        let pio      = pio_bin();
+        let topic = format!("home/{uid}/builds/{bid}");
+        let fw_src = firmware_src_dir();
+        let out_dir = firmware_dir();
+        let benv = build_env();
+        let pio = pio_bin();
 
         let build_result = tokio::time::timeout(
             std::time::Duration::from_secs(300),
             tokio::task::spawn_blocking(move || run_build(&cfg, &fw_src, &out_dir, &benv, &pio)),
-        ).await;
+        )
+        .await;
 
         macro_rules! fail {
             ($msg:expr, $log:expr) => {{
@@ -188,20 +259,35 @@ pub async fn build_firmware_api(
         }
 
         let (success, logs, bin_path) = match build_result {
-            Err(_)       => { fail!("build timed out after 300s", "timeout"); }
-            Ok(Err(e))   => { let m = format!("build task panicked: {e}"); fail!(m, "panic"); }
-            Ok(Ok(r))    => r,
+            Err(_) => {
+                fail!("build timed out after 300s", "timeout");
+            }
+            Ok(Err(e)) => {
+                let m = format!("build task panicked: {e}");
+                fail!(m, "panic");
+            }
+            Ok(Ok(r)) => r,
         };
 
         if !success {
-            let tail: String = logs.lines().rev().take(40)
-                .collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+            let tail: String = logs
+                .lines()
+                .rev()
+                .take(40)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n");
             log::error!("[ota] compile FAILED device={dev_id} build={bid}\n{tail}");
             if let Ok(mut c) = pool_bg.get() {
                 db::finish_build(&mut c, &bid, "failed", None, None, None, Some(&logs)).ok();
             }
             let payload = json!({"status":"failed","error":"compile error","log":tail}).to_string();
-            mqtt_bg.publish(&topic, QoS::AtMostOnce, false, payload.into_bytes()).await.ok();
+            mqtt_bg
+                .publish(&topic, QoS::AtMostOnce, false, payload.into_bytes())
+                .await
+                .ok();
             return;
         }
 
@@ -209,9 +295,11 @@ pub async fn build_firmware_api(
 
         let data = match std::fs::read(&bin_path) {
             Ok(d) => d,
-            Err(_) => { fail!("artifact missing", "artifact missing"); }
+            Err(_) => {
+                fail!("artifact missing", "artifact missing");
+            }
         };
-        let sha  = format!("{:x}", Sha256::digest(&data));
+        let sha = format!("{:x}", Sha256::digest(&data));
         let size = data.len() as i32;
 
         let artifact = PathBuf::from(firmware_dir()).join(format!("{bid}.bin"));
@@ -221,7 +309,16 @@ pub async fn build_firmware_api(
         let artifact_str = artifact.to_string_lossy().to_string();
 
         if let Ok(mut c) = pool_bg.get() {
-            db::finish_build(&mut c, &bid, "success", Some(&sha), Some(size), Some(&artifact_str), Some(&logs)).ok();
+            db::finish_build(
+                &mut c,
+                &bid,
+                "success",
+                Some(&sha),
+                Some(size),
+                Some(&artifact_str),
+                Some(&logs),
+            )
+            .ok();
         }
 
         let payload = json!({
@@ -230,8 +327,12 @@ pub async fn build_firmware_api(
             "version": version,
             "sha256": sha,
             "size": size,
-        }).to_string();
-        mqtt_bg.publish(&topic, QoS::AtMostOnce, false, payload.into_bytes()).await.ok();
+        })
+        .to_string();
+        mqtt_bg
+            .publish(&topic, QoS::AtMostOnce, false, payload.into_bytes())
+            .await
+            .ok();
     });
 
     HttpResponse::Ok().json(json!({ "build_id": build_id, "status": "building" }))
@@ -245,9 +346,11 @@ fn run_build(
     benv: &str,
     pio: &str,
 ) -> (bool, String, PathBuf) {
-    let sketch_path = PathBuf::from(fw_src).join("sketch").join("nexora_device.ino");
-    let proto_dir   = PathBuf::from(fw_src).join("protocols");
-    let sketch_dir  = PathBuf::from(fw_src).join("sketch");
+    let sketch_path = PathBuf::from(fw_src)
+        .join("sketch")
+        .join("nexora_device.ino");
+    let proto_dir = PathBuf::from(fw_src).join("protocols");
+    let sketch_dir = PathBuf::from(fw_src).join("sketch");
 
     std::fs::create_dir_all(out_dir).ok();
 
@@ -273,8 +376,13 @@ fn run_build(
         None
     };
 
-    let pio_build_dir = std::env::var("PLATFORMIO_BUILD_DIR")
-        .unwrap_or_else(|_| PathBuf::from(fw_src).join(".pio").join("build").to_string_lossy().to_string());
+    let pio_build_dir = std::env::var("PLATFORMIO_BUILD_DIR").unwrap_or_else(|_| {
+        PathBuf::from(fw_src)
+            .join(".pio")
+            .join("build")
+            .to_string_lossy()
+            .to_string()
+    });
 
     log::info!("[ota] running: {pio} run -e {benv}");
     let result = std::process::Command::new(pio)
@@ -283,7 +391,9 @@ fn run_build(
         .output();
 
     // Clean up staged protocol file regardless of outcome.
-    if let Some(p) = aux_staged { std::fs::remove_file(p).ok(); }
+    if let Some(p) = aux_staged {
+        std::fs::remove_file(p).ok();
+    }
 
     let output = match result {
         Ok(o) => o,
@@ -300,7 +410,9 @@ fn run_build(
         return (false, logs, PathBuf::new());
     }
 
-    let bin_src = PathBuf::from(&pio_build_dir).join(benv).join("firmware.bin");
+    let bin_src = PathBuf::from(&pio_build_dir)
+        .join(benv)
+        .join("firmware.bin");
     (true, logs, bin_src)
 }
 
@@ -320,34 +432,63 @@ pub async fn upload_firmware_api(
 ) -> HttpResponse {
     let device_id = path.into_inner();
     let conn = &mut pool.get().expect("db");
-    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
-    if get_managed_device(conn, &device_id, &user.id).ok().flatten().is_none() {
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    if get_managed_device(conn, &device_id, &user.id)
+        .ok()
+        .flatten()
+        .is_none()
+    {
         return HttpResponse::NotFound().json(json!({"error": "device not found"}));
     }
     if body.is_empty() {
         return HttpResponse::BadRequest().json(json!({"error": "empty firmware body"}));
     }
 
-    let version = q.version.clone().unwrap_or_else(|| {
-        format!("0.0.{}", chrono::Utc::now().timestamp() % 100000)
-    });
+    let version = q
+        .version
+        .clone()
+        .unwrap_or_else(|| format!("0.0.{}", chrono::Utc::now().timestamp() % 100000));
     let build = match db::create_build(conn, &user.id, &device_id, &version) {
         Ok(b) => b,
-        Err(e) => { log::error!("{e}"); return HttpResponse::InternalServerError().finish(); }
+        Err(e) => {
+            log::error!("{e}");
+            return HttpResponse::InternalServerError().finish();
+        }
     };
 
     let out_dir = firmware_dir();
     std::fs::create_dir_all(&out_dir).ok();
     let artifact = PathBuf::from(&out_dir).join(format!("{}.bin", build.id));
     if std::fs::write(&artifact, &body).is_err() {
-        db::finish_build(conn, &build.id, "failed", None, None, None, Some("write failed")).ok();
+        db::finish_build(
+            conn,
+            &build.id,
+            "failed",
+            None,
+            None,
+            None,
+            Some("write failed"),
+        )
+        .ok();
         return HttpResponse::InternalServerError().json(json!({"error": "cannot store firmware"}));
     }
 
     let sha = format!("{:x}", Sha256::digest(&body));
     let size = body.len() as i32;
     let artifact_str = artifact.to_string_lossy().to_string();
-    db::finish_build(conn, &build.id, "success", Some(&sha), Some(size), Some(&artifact_str), Some("uploaded")).ok();
+    db::finish_build(
+        conn,
+        &build.id,
+        "success",
+        Some(&sha),
+        Some(size),
+        Some(&artifact_str),
+        Some("uploaded"),
+    )
+    .ok();
 
     HttpResponse::Ok().json(json!({
         "build_id": build.id, "version": version, "sha256": sha, "size": size,
@@ -370,9 +511,16 @@ pub async fn trigger_ota_api(
 ) -> HttpResponse {
     let device_id = path.into_inner();
     let conn = &mut pool.get().expect("db");
-    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
 
-    if get_managed_device(conn, &device_id, &user.id).ok().flatten().is_none() {
+    if get_managed_device(conn, &device_id, &user.id)
+        .ok()
+        .flatten()
+        .is_none()
+    {
         return HttpResponse::NotFound().json(json!({"error": "device not found"}));
     }
 
@@ -389,14 +537,22 @@ pub async fn trigger_ota_api(
     let (Some(sha), Some(size)) = (build.sha256.clone(), build.size) else {
         return HttpResponse::BadRequest().json(json!({"error": "build has no artifact"}));
     };
-    let artifact_on_disk = build.artifact_path.as_deref()
+    let artifact_on_disk = build
+        .artifact_path
+        .as_deref()
         .map(|p| std::path::Path::new(p).exists())
         .unwrap_or(false);
     if !artifact_on_disk {
-        return HttpResponse::Gone().json(json!({"error": "build artifact no longer on disk — rebuild first"}));
+        return HttpResponse::Gone()
+            .json(json!({"error": "build artifact no longer on disk — rebuild first"}));
     }
 
-    let url = format!("{}/firmware/{}/binary?token={}", firmware_base_url().trim_end_matches('/'), build.id, create_download_token(&build.id));
+    let url = format!(
+        "{}/firmware/{}/binary?token={}",
+        firmware_base_url().trim_end_matches('/'),
+        build.id,
+        create_download_token(&build.id)
+    );
     let expires = chrono::Utc::now().timestamp() + 3600;
     let manifest = json!({
         "build_id": build.id, "version": build.version, "url": url,
@@ -404,10 +560,26 @@ pub async fn trigger_ota_api(
     });
     let topic = format!("home/{}/devices/{}/ota/cmd", user.id, device_id);
 
-    match mqtt.publish(&topic, QoS::AtLeastOnce, false, manifest.to_string().as_bytes()).await {
+    match mqtt
+        .publish(
+            &topic,
+            QoS::AtLeastOnce,
+            false,
+            manifest.to_string().as_bytes(),
+        )
+        .await
+    {
         Ok(_) => {
             db::set_target(conn, &device_id, &build.version).ok();
-            db::insert_event(conn, &device_id, &user.id, &build.version, "triggered", Some(&url)).ok();
+            db::insert_event(
+                conn,
+                &device_id,
+                &user.id,
+                &build.version,
+                "triggered",
+                Some(&url),
+            )
+            .ok();
             HttpResponse::Ok().json(json!({"ok": true, "version": build.version, "url": url}))
         }
         Err(e) => {
@@ -426,8 +598,15 @@ pub async fn ota_status_api(
 ) -> HttpResponse {
     let device_id = path.into_inner();
     let conn = &mut pool.get().expect("db");
-    let user = match require_auth(&req, conn) { Ok(u) => u, Err(r) => return r };
-    if get_managed_device(conn, &device_id, &user.id).ok().flatten().is_none() {
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    if get_managed_device(conn, &device_id, &user.id)
+        .ok()
+        .flatten()
+        .is_none()
+    {
         return HttpResponse::NotFound().finish();
     }
     let fw = db::get_device_firmware(conn, &device_id).ok().flatten();
@@ -442,24 +621,36 @@ pub struct DownloadQuery {
     pub token: Option<String>,
 }
 
-pub async fn download_firmware_api(path: web::Path<String>, query: web::Query<DownloadQuery>) -> HttpResponse {
+pub async fn download_firmware_api(
+    path: web::Path<String>,
+    query: web::Query<DownloadQuery>,
+) -> HttpResponse {
     let build_id = path.into_inner();
-    if !build_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+    if !build_id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
         return HttpResponse::BadRequest().finish();
     }
     // Verify download token — prevents unauthenticated access to firmware binaries.
     let token = match &query.token {
         Some(t) => t,
-        None => return HttpResponse::Unauthorized().json(json!({"error": "missing download token"})),
+        None => {
+            return HttpResponse::Unauthorized().json(json!({"error": "missing download token"}));
+        }
     };
     match verify_download_token(token) {
         Ok(token_build_id) if token_build_id == build_id => {}
-        Ok(_) => return HttpResponse::Forbidden().json(json!({"error": "token does not match build"})),
+        Ok(_) => {
+            return HttpResponse::Forbidden().json(json!({"error": "token does not match build"}));
+        }
         Err(e) => return HttpResponse::Unauthorized().json(json!({"error": e})),
     }
     let file = PathBuf::from(firmware_dir()).join(format!("{}.bin", build_id));
     match std::fs::read(&file) {
-        Ok(bytes) => HttpResponse::Ok().content_type("application/octet-stream").body(bytes),
+        Ok(bytes) => HttpResponse::Ok()
+            .content_type("application/octet-stream")
+            .body(bytes),
         Err(_) => HttpResponse::NotFound().finish(),
     }
 }

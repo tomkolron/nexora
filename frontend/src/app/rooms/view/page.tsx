@@ -22,6 +22,7 @@ import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/Int
 import SideDrawer, { HamburgerIcon } from '@/components/SideDrawer';
 import { useMqtt } from '@/hooks/useMqtt';
 import { useLocalDevices } from '@/hooks/useLocalDevices';
+import { useIsWide } from '@/hooks/useIsWide';
 import { sendDeviceCommand } from '@/lib/transport';
 import { AC_CMD_SUFFIX, acCommandPayload, acStateEntries, readAcState } from '@/lib/ac';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
@@ -501,16 +502,7 @@ function RoomPageContent() {
   const [dragId, setDragId] = useState<string | null>(null);
   const dragChanged = useRef(false);
 
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [isWide, setIsWide] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 560 : true));
-  useEffect(() => {
-    const update = () => setIsWide(window.innerWidth >= 560);
-    const obs = new ResizeObserver(update);
-    const el = containerRef.current;
-    if (el) obs.observe(el);
-    update();
-    return () => obs.disconnect();
-  }, []);
+  const isWide = useIsWide();
 
   const [debugLogs, setDebugLogs] = useState<string[]>([]);
   const [showDebug, setShowDebug] = useState(false);
@@ -1381,7 +1373,7 @@ function RoomPageContent() {
   );
 
   return (
-    <div ref={containerRef} style={{
+    <div style={{
       background: '#0e0f13', width: '100%',
       ...(isWide ? { minHeight: '100dvh' } : { height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }),
     }}>
@@ -1390,7 +1382,8 @@ function RoomPageContent() {
       {/* Room context bar */}
       <div style={{
         display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 14, flexShrink: 0,
-        padding: isWide ? '15px 22px' : '13px 16px', borderBottom: '2px solid #21242c',
+        padding: isWide ? '15px 22px' : 'calc(13px + env(safe-area-inset-top, 0px)) 16px 12px',
+        borderBottom: '2px solid #21242c',
       }}>
         {!isWide && (
           <button onClick={() => {
@@ -1454,7 +1447,11 @@ function RoomPageContent() {
       {isWide ? (
         <div style={{ padding: 22 }}>{tab === 'layout' ? layoutTab : codeTab}</div>
       ) : (
-        <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>{tab === 'layout' ? layoutTab : codeTab}</div>
+        <div style={{
+          flex: 1,
+          overflowY: 'auto',
+          padding: 'calc(16px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px))',
+        }}>{tab === 'layout' ? layoutTab : codeTab}</div>
       )}
 
       {!isWide && <MobileTabBar />}
@@ -1464,7 +1461,9 @@ function RoomPageContent() {
       {/* Apply Changes floating bar */}
       {hasPendingChanges && (
         <div style={{
-          position: 'fixed', bottom: isWide ? 24 : 72, left: '50%', transform: 'translateX(-50%)',
+          position: 'fixed',
+          bottom: isWide ? 24 : `calc(72px + env(safe-area-inset-bottom, 0px))`,
+          left: '50%', transform: 'translateX(-50%)',
           zIndex: 50, display: 'flex', alignItems: 'center', gap: 14,
           background: '#1b1e26', border: '2px solid #3a4150', borderRadius: 16,
           padding: '13px 20px', boxShadow: '0 8px 40px rgba(0,0,0,0.55)',

@@ -49,7 +49,11 @@ mod tests {
         let codes = PendingCodes::new();
         codes.insert("code1".into(), "tok1".into()).await;
         codes.consume("code1").await;
-        assert_eq!(codes.consume("code1").await, None, "code must not be reusable");
+        assert_eq!(
+            codes.consume("code1").await,
+            None,
+            "code must not be reusable"
+        );
     }
 
     #[tokio::test]

@@ -18,7 +18,12 @@ const ALLOWED_OAUTH_ORIGINS: &[&str] = &[
 ];
 
 #[tauri::command]
-pub async fn start_oauth_and_open(base_url: String, app: AppHandle) -> Result<(), String> {
+pub async fn start_oauth_and_open(
+    base_url: String,
+    success_url: Option<String>,
+    error_url: Option<String>,
+    app: AppHandle,
+) -> Result<(), String> {
     // Validate the origin before doing anything else.
     let allowed = ALLOWED_OAUTH_ORIGINS
         .iter()
@@ -34,13 +39,26 @@ pub async fn start_oauth_and_open(base_url: String, app: AppHandle) -> Result<()
         .await
         .map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let url = format!("{}&callback_port={}", base_url, port);
+
+    let separator = if base_url.contains('?') { '&' } else { '?' };
+    let url = format!("{}{}callback_port={}", base_url, separator, port);
+
+    let default_success = "https://nexora.app/auth/oauth-complete".to_string();
+    let success_url = success_url.unwrap_or(default_success);
+    let error_url = error_url.unwrap_or_else(|| {
+        let sep = if success_url.contains('?') { '&' } else { '?' };
+        format!("{}{}status=error", success_url, sep)
+    });
 
     open_in_browser(&url)?;
 
+    let success_redirect = success_url.clone();
+    let error_redirect = error_url.clone();
     tokio::spawn(async move {
         let accept = timeout(Duration::from_secs(300), listener.accept()).await;
-        let Ok(Ok((mut stream, _))) = accept else { return };
+        let Ok(Ok((mut stream, _))) = accept else {
+            return;
+        };
 
         let mut buf = vec![0u8; 4096];
         let n = stream.read(&mut buf).await.unwrap_or(0);
@@ -51,14 +69,14 @@ pub async fn start_oauth_and_open(base_url: String, app: AppHandle) -> Result<()
             let _ = app.emit("oauth://callback", c.clone());
         }
 
-        let body = if code.is_some() {
-            "<h1>Signed in to Nexora!</h1><p>You can close this tab.</p><script>window.close();</script>"
+        let target = if code.is_some() {
+            success_redirect.clone()
         } else {
-            "<h1>Authentication failed.</h1><p>Please try again.</p>"
+            error_redirect.clone()
         };
         let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(), body
+            "HTTP/1.1 303 See Other\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            target
         );
         let _ = stream.write_all(response.as_bytes()).await;
     });

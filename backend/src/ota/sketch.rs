@@ -9,10 +9,10 @@ struct Parts {
 
 fn sensor_type_enum(s: &str) -> &'static str {
     match s {
-        "dht11"  => "SensorType::DHT11",
-        "dht22"  => "SensorType::DHT22",
+        "dht11" => "SensorType::DHT11",
+        "dht22" => "SensorType::DHT22",
         "ds18b20" => "SensorType::DS18B20",
-        _        => "SensorType::Analog",
+        _ => "SensorType::Analog",
     }
 }
 
@@ -22,7 +22,8 @@ fn mac_bytes(mac: &str) -> String {
     if parts.len() != 6 {
         return "0,0,0,0,0,0".to_string();
     }
-    parts.iter()
+    parts
+        .iter()
         .map(|p| format!("0x{:0>2}", p.to_uppercase()))
         .collect::<Vec<_>>()
         .join(", ")
@@ -31,7 +32,15 @@ fn mac_bytes(mac: &str) -> String {
 fn toggle_parts(c: &Value) -> Parts {
     let key = c["key"].as_str().unwrap_or("");
     let pin = c.get("pin").and_then(|v| v.as_i64()).unwrap_or(0);
-    let al = if c.get("activeLow").and_then(|v| v.as_bool()).unwrap_or(false) { "true" } else { "false" };
+    let al = if c
+        .get("activeLow")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        "true"
+    } else {
+        "false"
+    };
     Parts {
         include: String::new(),
         global: String::new(),
@@ -43,7 +52,10 @@ fn toggle_parts(c: &Value) -> Parts {
 fn gauge_parts(c: &Value) -> Parts {
     let key = c["key"].as_str().unwrap_or("");
     let comp_type = c["type"].as_str().unwrap_or("gauge");
-    let st_raw = c.get("sensorType").and_then(|v| v.as_str()).unwrap_or("analog");
+    let st_raw = c
+        .get("sensorType")
+        .and_then(|v| v.as_str())
+        .unwrap_or("analog");
     let st = st_raw.to_lowercase();
 
     if st == "shtc3" {
@@ -64,7 +76,11 @@ fn gauge_parts(c: &Value) -> Parts {
 
     let st_enum = sensor_type_enum(&st);
     let pin = c.get("pin").and_then(|v| v.as_i64()).unwrap_or(0);
-    let func = if comp_type == "sensor" { "addSensor" } else { "addGauge" };
+    let func = if comp_type == "sensor" {
+        "addSensor"
+    } else {
+        "addGauge"
+    };
     Parts {
         include: String::new(),
         global: String::new(),
@@ -100,13 +116,13 @@ fn ir_tv_parts(c: &Value) -> Parts {
 }
 
 fn aux_ac_parts(c: &Value) -> Parts {
-    let key    = c["key"].as_str().unwrap_or("");
-    let email  = c.get("auxEmail").and_then(|v| v.as_str()).unwrap_or("");
-    let pass   = c.get("auxPassword").and_then(|v| v.as_str()).unwrap_or("");
+    let key = c["key"].as_str().unwrap_or("");
+    let email = c.get("auxEmail").and_then(|v| v.as_str()).unwrap_or("");
+    let pass = c.get("auxPassword").and_then(|v| v.as_str()).unwrap_or("");
     let region = c.get("auxRegion").and_then(|v| v.as_str()).unwrap_or("usa");
 
     let global = format!(
-"// ── AUX AC: {key} ────────────────────────────────────────────────────────────────
+        "// ── AUX AC: {key} ────────────────────────────────────────────────────────────────
 struct _AuxAcCmd_{key} {{ int power, temp, mode, fan, vswing, hswing; }};
 static NexoraAuxCloud _auxAc_{key}(\"{email}\", \"{pass}\", \"{region}\");
 static QueueHandle_t  _auxAcQ_{key} = nullptr;
@@ -132,12 +148,12 @@ static void _auxAcWorker_{key}(void*) {{
     );
 
     let setup = format!(
-"  _auxAcQ_{key} = xQueueCreate(8, sizeof(_AuxAcCmd_{key}));
+        "  _auxAcQ_{key} = xQueueCreate(8, sizeof(_AuxAcCmd_{key}));
   xTaskCreate(_auxAcWorker_{key}, \"auxac_{key}\", 16384, NULL, 1, NULL);"
     );
 
     let reg = format!(
-"  dev.addAC(\"{key}\", 0, [](const AcState& s) {{
+        "  dev.addAC(\"{key}\", 0, [](const AcState& s) {{
     if (!_auxAcQ_{key}) return;
     int _mode = s.mode == \"Cool\" ? 0 : s.mode == \"Heat\" ? 1 :
                 s.mode == \"Dry\"  ? 2 : s.mode == \"Fan\"  ? 3 : 4;
@@ -192,12 +208,12 @@ static String _lgWsRead(WiFiClientSecure& c, uint32_t ms) {
 }"#;
 
 fn lg_tv_parts(c: &Value, emit_helpers: bool) -> Parts {
-    let key     = c["key"].as_str().unwrap_or("");
-    let ip      = c.get("lgTvIp").and_then(|v| v.as_str()).unwrap_or("");
-    let port    = c.get("lgTvPort").and_then(|v| v.as_i64()).unwrap_or(3001);
+    let key = c["key"].as_str().unwrap_or("");
+    let ip = c.get("lgTvIp").and_then(|v| v.as_str()).unwrap_or("");
+    let port = c.get("lgTvPort").and_then(|v| v.as_i64()).unwrap_or(3001);
     let mac_str = c.get("lgTvMac").and_then(|v| v.as_str()).unwrap_or("");
-    let tv_key  = c.get("lgTvKey").and_then(|v| v.as_str()).unwrap_or("");
-    let mac_b   = mac_bytes(mac_str);
+    let tv_key = c.get("lgTvKey").and_then(|v| v.as_str()).unwrap_or("");
+    let mac_b = mac_bytes(mac_str);
 
     let mut global = String::new();
     if emit_helpers {
@@ -206,21 +222,33 @@ fn lg_tv_parts(c: &Value, emit_helpers: bool) -> Parts {
     }
 
     // Per-key static declarations
-    global.push_str(&format!("// ── LG TV: {key} ────────────────────────────────────────────────────────────────\n"));
-    global.push_str(&format!("static const char*    _lgIp_{key}    = \"{ip}\";\n"));
+    global.push_str(&format!(
+        "// ── LG TV: {key} ────────────────────────────────────────────────────────────────\n"
+    ));
+    global.push_str(&format!(
+        "static const char*    _lgIp_{key}    = \"{ip}\";\n"
+    ));
     global.push_str(&format!("static const uint16_t _lgPort_{key}  = {port};\n"));
-    global.push_str(&format!("static const uint8_t  _lgMac_{key}[] = {{ {mac_b} }};\n"));
-    global.push_str(&format!("static const char*    _lgKey_{key}   = \"{tv_key}\";\n"));
+    global.push_str(&format!(
+        "static const uint8_t  _lgMac_{key}[] = {{ {mac_b} }};\n"
+    ));
+    global.push_str(&format!(
+        "static const char*    _lgKey_{key}   = \"{tv_key}\";\n"
+    ));
     global.push_str(&format!("static const char* _lgApps_{key}[]   = {{\"youtube.leanback.v4\",\"netflix\",\"spotify-beehive\"}};\n"));
     global.push('\n');
-    global.push_str(&format!("struct _LgCmd_{key} {{ uint8_t kind; String val; }};\n"));
+    global.push_str(&format!(
+        "struct _LgCmd_{key} {{ uint8_t kind; String val; }};\n"
+    ));
     global.push_str(&format!("static QueueHandle_t _lgQ_{key} = nullptr;\n"));
     global.push('\n');
 
     // WoL helper
     global.push_str(&format!("static void _lgWoL_{key}() {{\n"));
     global.push_str("  uint8_t pkt[102]; memset(pkt, 0xFF, 6);\n");
-    global.push_str(&format!("  for (int i=0;i<16;i++) memcpy(&pkt[6+i*6], _lgMac_{key}, 6);\n"));
+    global.push_str(&format!(
+        "  for (int i=0;i<16;i++) memcpy(&pkt[6+i*6], _lgMac_{key}, 6);\n"
+    ));
     global.push_str("  WiFiUDP udp; udp.beginPacket(\"255.255.255.255\", 9); udp.write(pkt, 102); udp.endPacket();\n");
     global.push_str(&format!("  Serial.println(\"[LgTV:{key}] WoL sent\");\n"));
     global.push_str("}\n\n");
@@ -229,17 +257,29 @@ fn lg_tv_parts(c: &Value, emit_helpers: bool) -> Parts {
     global.push_str(&format!("static void _lgTvWorker_{key}(void*) {{\n"));
     global.push_str("  Preferences prefs;\n");
     global.push_str(&format!("  prefs.begin(\"tv_{key}\", false);\n"));
-    global.push_str(&format!("  if (prefs.getString(\"key\",\"\").length()==0) prefs.putString(\"key\", _lgKey_{key});\n"));
+    global.push_str(&format!(
+        "  if (prefs.getString(\"key\",\"\").length()==0) prefs.putString(\"key\", _lgKey_{key});\n"
+    ));
     global.push_str("  prefs.end();\n");
     global.push_str(&format!("  _LgCmd_{key} cmd;\n"));
     global.push_str("  for (;;) {\n");
-    global.push_str(&format!("    if (xQueueReceive(_lgQ_{key}, &cmd, portMAX_DELAY) != pdTRUE) continue;\n"));
-    global.push_str(&format!("    if (cmd.kind == 0 && cmd.val == \"ON\") {{ _lgWoL_{key}(); continue; }}\n"));
+    global.push_str(&format!(
+        "    if (xQueueReceive(_lgQ_{key}, &cmd, portMAX_DELAY) != pdTRUE) continue;\n"
+    ));
+    global.push_str(&format!(
+        "    if (cmd.kind == 0 && cmd.val == \"ON\") {{ _lgWoL_{key}(); continue; }}\n"
+    ));
     global.push_str(&format!("    prefs.begin(\"tv_{key}\", true);\n"));
-    global.push_str(&format!("    String k = prefs.getString(\"key\", _lgKey_{key}); prefs.end();\n"));
+    global.push_str(&format!(
+        "    String k = prefs.getString(\"key\", _lgKey_{key}); prefs.end();\n"
+    ));
     global.push_str("    WiFiClientSecure cl; cl.setInsecure(); cl.setTimeout(12);\n");
-    global.push_str(&format!("    if (!cl.connect(_lgIp_{key}, _lgPort_{key})) {{\n"));
-    global.push_str(&format!("      Serial.println(\"[LgTV:{key}] connect failed\"); continue;\n"));
+    global.push_str(&format!(
+        "    if (!cl.connect(_lgIp_{key}, _lgPort_{key})) {{\n"
+    ));
+    global.push_str(&format!(
+        "      Serial.println(\"[LgTV:{key}] connect failed\"); continue;\n"
+    ));
     global.push_str("    }\n");
     global.push_str(&format!(
         "    cl.printf(\"GET / HTTP/1.1\\r\\nHost: %s:%d\\r\\nUpgrade: websocket\\r\\n\"\n\
@@ -252,18 +292,26 @@ fn lg_tv_parts(c: &Value, emit_helpers: bool) -> Parts {
     global.push_str("    }\n");
     global.push_str("    if (!hdr.startsWith(\"HTTP/1.1 101\")) { cl.stop(); continue; }\n");
     // Registration message (key = runtime client key from Preferences, not the component key)
-    global.push_str("    String reg = String(\"{\\\"type\\\":\\\"register\\\",\\\"id\\\":\\\"r0\\\",\"\n");
+    global.push_str(
+        "    String reg = String(\"{\\\"type\\\":\\\"register\\\",\\\"id\\\":\\\"r0\\\",\"\n",
+    );
     global.push_str("      \"\\\"payload\\\":{\\\"forcePairing\\\":false,\\\"pairingType\\\":\\\"PROMPT\\\",\"\n");
     global.push_str("      \"\\\"client-key\\\":\\\"\") + k + \"\\\",\" +\n");
-    global.push_str("      \"\\\"manifest\\\":{\\\"manifestVersion\\\":1,\\\"appVersion\\\":\\\"1.1\\\",\"\n");
+    global.push_str(
+        "      \"\\\"manifest\\\":{\\\"manifestVersion\\\":1,\\\"appVersion\\\":\\\"1.1\\\",\"\n",
+    );
     global.push_str("      \"\\\"signed\\\":{\\\"created\\\":\\\"20140509\\\",\\\"appId\\\":\\\"com.lge.test\\\",\"\n");
     global.push_str("      \"\\\"vendorId\\\":\\\"com.lge\\\",\"\n");
-    global.push_str("      \"\\\"permissions\\\":[\\\"TEST_SECURE\\\",\\\"CONTROL_INPUT_TEXT\\\",\"\n");
+    global.push_str(
+        "      \"\\\"permissions\\\":[\\\"TEST_SECURE\\\",\\\"CONTROL_INPUT_TEXT\\\",\"\n",
+    );
     global.push_str("      \"\\\"CONTROL_MOUSE_AND_KEYBOARD\\\",\\\"READ_INSTALLED_APPS\\\",\"\n");
     global.push_str("      \"\\\"CONTROL_POWER\\\",\\\"READ_CURRENT_CHANNEL\\\"]},\"\n");
     global.push_str("      \"\\\"permissions\\\":[\\\"LAUNCH\\\",\\\"CONTROL_AUDIO\\\",\"\n");
     global.push_str("      \"\\\"CONTROL_POWER\\\",\\\"READ_RUNNING_APPS\\\",\"\n");
-    global.push_str("      \"\\\"READ_TV_CHANNEL_LIST\\\",\\\"WRITE_NOTIFICATION_TOAST\\\"]}}}}\";\n");
+    global.push_str(
+        "      \"\\\"READ_TV_CHANNEL_LIST\\\",\\\"WRITE_NOTIFICATION_TOAST\\\"]}}}}\";\n",
+    );
     global.push_str("    _lgWsSend(cl, reg);\n");
     global.push_str("    bool ok = false;\n");
     global.push_str("    for (int i=0;i<6&&!ok;i++) {\n");
@@ -272,14 +320,18 @@ fn lg_tv_parts(c: &Value, emit_helpers: bool) -> Parts {
     global.push_str("        ok = true;\n");
     global.push_str("        String nk = _lgExtractKey(msg);\n");
     global.push_str("        if (nk.length()>0 && nk!=k) {\n");
-    global.push_str(&format!("          Preferences p; p.begin(\"tv_{key}\",false); p.putString(\"key\",nk); p.end();\n"));
+    global.push_str(&format!(
+        "          Preferences p; p.begin(\"tv_{key}\",false); p.putString(\"key\",nk); p.end();\n"
+    ));
     global.push_str("        }\n");
     global.push_str("      }\n");
     global.push_str("    }\n");
     global.push_str("    if (!ok) { cl.stop(); continue; }\n");
     global.push_str("    String cmdMsg;\n");
     global.push_str("    if (cmd.kind == 0)      cmdMsg = \"{\\\"id\\\":\\\"c1\\\",\\\"type\\\":\\\"request\\\",\"\n");
-    global.push_str("                                       \"\\\"uri\\\":\\\"ssap://system/turnOff\\\"}\";\n");
+    global.push_str(
+        "                                       \"\\\"uri\\\":\\\"ssap://system/turnOff\\\"}\";\n",
+    );
     global.push_str("    else if (cmd.kind == 1) {\n");
     global.push_str("      int idx = cmd.val==\"Netflix\"?1:cmd.val==\"Spotify\"?2:0;\n");
     global.push_str(&format!(
@@ -291,7 +343,7 @@ fn lg_tv_parts(c: &Value, emit_helpers: bool) -> Parts {
     global.push_str(
         "      cmdMsg = String(\"{\\\"id\\\":\\\"c1\\\",\\\"type\\\":\\\"request\\\",\"\n\
          \"\\\"uri\\\":\\\"ssap://audio/setVolume\\\",\"\n\
-         \"\\\"payload\\\":{\\\"volume\\\":\") + cmd.val + \"}}\";\n"
+         \"\\\"payload\\\":{\\\"volume\\\":\") + cmd.val + \"}}\";\n",
     );
     global.push_str("    }\n");
     global.push_str("    if (cmdMsg.length()>0) { _lgWsSend(cl, cmdMsg); _lgWsRead(cl, 2000); }\n");
@@ -300,12 +352,12 @@ fn lg_tv_parts(c: &Value, emit_helpers: bool) -> Parts {
     global.push_str("}");
 
     let setup = format!(
-"  _lgQ_{key} = xQueueCreate(4, sizeof(_LgCmd_{key}));
+        "  _lgQ_{key} = xQueueCreate(4, sizeof(_LgCmd_{key}));
   xTaskCreate(_lgTvWorker_{key}, \"lgtv_{key}\", 12288, NULL, 1, NULL);"
     );
 
     let reg = format!(
-"  dev.addTV(\"{key}\", 0, [](const TvCommand& cmd) {{
+        "  dev.addTV(\"{key}\", 0, [](const TvCommand& cmd) {{
     if (!_lgQ_{key}) return;
     uint8_t _k = cmd.kind==\"power\"?0:cmd.kind==\"app\"?1:2;
     _LgCmd_{key} _c = {{_k, cmd.value}};
@@ -352,27 +404,35 @@ fn component_parts(c: &Value, lg_helpers_emitted: &mut bool) -> Parts {
 }
 
 pub fn render(cfg: &Value) -> String {
-    let comps = cfg.get("components").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let comps = cfg
+        .get("components")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     let mut lg_helpers_emitted = false;
-    let parts: Vec<Parts> = comps.iter()
+    let parts: Vec<Parts> = comps
+        .iter()
         .map(|c| component_parts(c, &mut lg_helpers_emitted))
         .collect();
 
     // Deduplicate includes
     let mut seen = std::collections::HashSet::new();
-    let inc_block: String = parts.iter()
+    let inc_block: String = parts
+        .iter()
         .flat_map(|p| p.include.lines().map(str::to_string).collect::<Vec<_>>())
         .filter(|line| !line.is_empty() && seen.insert(line.clone()))
         .collect::<Vec<_>>()
         .join("\n");
 
-    let global_block = parts.iter()
+    let global_block = parts
+        .iter()
         .filter(|p| !p.global.is_empty())
         .map(|p| p.global.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
 
-    let setup_block = parts.iter()
+    let setup_block = parts
+        .iter()
         .filter(|p| !p.setup.is_empty())
         .map(|p| p.setup.as_str())
         .collect::<Vec<_>>()
@@ -380,23 +440,48 @@ pub fn render(cfg: &Value) -> String {
 
     let reg_block = {
         let lines: Vec<&str> = parts.iter().map(|p| p.reg.as_str()).collect();
-        if lines.is_empty() { "  // no components".to_string() } else { lines.join("\n") }
+        if lines.is_empty() {
+            "  // no components".to_string()
+        } else {
+            lines.join("\n")
+        }
     };
 
-    let wifi_ssid   = cfg.get("wifiSsid").and_then(|v| v.as_str()).unwrap_or("");
-    let wifi_pass   = cfg.get("wifiPass").and_then(|v| v.as_str()).unwrap_or("");
-    let broker      = cfg.get("broker").and_then(|v| v.as_str()).unwrap_or("iot.trackbudget.app");
-    let mqtt_port   = cfg.get("mqttPort").and_then(|v| v.as_i64()).unwrap_or(8883);
-    let user_id     = cfg.get("userId").and_then(|v| v.as_str()).unwrap_or("");
+    let wifi_ssid = cfg.get("wifiSsid").and_then(|v| v.as_str()).unwrap_or("");
+    let wifi_pass = cfg.get("wifiPass").and_then(|v| v.as_str()).unwrap_or("");
+    let broker = cfg
+        .get("broker")
+        .and_then(|v| v.as_str())
+        .unwrap_or("iot.trackbudget.app");
+    let mqtt_port = cfg.get("mqttPort").and_then(|v| v.as_i64()).unwrap_or(8883);
+    let user_id = cfg.get("userId").and_then(|v| v.as_str()).unwrap_or("");
     let mqtt_secret = cfg.get("mqttSecret").and_then(|v| v.as_str()).unwrap_or("");
-    let device_id   = cfg.get("deviceId").and_then(|v| v.as_str()).unwrap_or("");
-    let fw_version  = cfg.get("fwVersion").and_then(|v| v.as_str()).unwrap_or("0.0.0");
-    let mqtt_tls    = if cfg.get("mqttTls").and_then(|v| v.as_bool()).unwrap_or(true) { "true" } else { "false" };
-    let led_pin     = cfg.get("statusLedPin").and_then(|v| v.as_i64()).unwrap_or(-1);
-    let led_low     = if cfg.get("statusLedActiveLow").and_then(|v| v.as_bool()).unwrap_or(false) { "true" } else { "false" };
+    let device_id = cfg.get("deviceId").and_then(|v| v.as_str()).unwrap_or("");
+    let fw_version = cfg
+        .get("fwVersion")
+        .and_then(|v| v.as_str())
+        .unwrap_or("0.0.0");
+    let mqtt_tls = if cfg.get("mqttTls").and_then(|v| v.as_bool()).unwrap_or(true) {
+        "true"
+    } else {
+        "false"
+    };
+    let led_pin = cfg
+        .get("statusLedPin")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(-1);
+    let led_low = if cfg
+        .get("statusLedActiveLow")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        "true"
+    } else {
+        "false"
+    };
 
     format!(
-"// GENERATED — do not edit.
+        "// GENERATED — do not edit.
 #include <NexoraDevice.h>
 #include \"ota_public_key.h\"
 {inc_block}
@@ -436,9 +521,11 @@ void loop() {{ dev.loop(); }}
 pub fn needs_aux_cloud(cfg: &Value) -> bool {
     cfg.get("components")
         .and_then(|v| v.as_array())
-        .map(|comps| comps.iter().any(|c| {
-            c.get("type").and_then(|v| v.as_str()) == Some("ac")
-                && c.get("acProtocol").and_then(|v| v.as_str()) == Some("aux_cloud")
-        }))
+        .map(|comps| {
+            comps.iter().any(|c| {
+                c.get("type").and_then(|v| v.as_str()) == Some("ac")
+                    && c.get("acProtocol").and_then(|v| v.as_str()) == Some("aux_cloud")
+            })
+        })
         .unwrap_or(false)
 }

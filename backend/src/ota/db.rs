@@ -3,8 +3,10 @@ use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 use uuid::Uuid;
 
+use super::models::{
+    DeviceFirmware, FirmwareBuild, NewDeviceFirmware, NewFirmwareBuild, NewOtaEvent, OtaEvent,
+};
 use crate::schema::{device_firmware, firmware_builds, ota_events};
-use super::models::{DeviceFirmware, FirmwareBuild, NewDeviceFirmware, NewFirmwareBuild, NewOtaEvent, OtaEvent};
 
 // ── Builds ────────────────────────────────────────────────────────────────────
 
@@ -21,7 +23,9 @@ pub fn create_build(
         version: version.to_string(),
         status: "building".to_string(),
     };
-    diesel::insert_into(firmware_builds::table).values(&new).execute(conn)?;
+    diesel::insert_into(firmware_builds::table)
+        .values(&new)
+        .execute(conn)?;
     firmware_builds::table.find(&new.id).first(conn)
 }
 
@@ -50,9 +54,16 @@ pub fn get_build(conn: &mut SqliteConnection, id: &str) -> QueryResult<Option<Fi
     firmware_builds::table.find(id).first(conn).optional()
 }
 
-pub fn latest_success_build(conn: &mut SqliteConnection, device_id: &str) -> QueryResult<Option<FirmwareBuild>> {
+pub fn latest_success_build(
+    conn: &mut SqliteConnection,
+    device_id: &str,
+) -> QueryResult<Option<FirmwareBuild>> {
     firmware_builds::table
-        .filter(firmware_builds::device_id.eq(device_id).and(firmware_builds::status.eq("success")))
+        .filter(
+            firmware_builds::device_id
+                .eq(device_id)
+                .and(firmware_builds::status.eq("success")),
+        )
         .order(firmware_builds::created_at.desc())
         .first(conn)
         .optional()
@@ -62,13 +73,21 @@ pub fn latest_success_build(conn: &mut SqliteConnection, device_id: &str) -> Que
 
 fn ensure_row(conn: &mut SqliteConnection, device_id: &str) -> QueryResult<()> {
     diesel::insert_or_ignore_into(device_firmware::table)
-        .values(NewDeviceFirmware { device_id: device_id.to_string() })
+        .values(NewDeviceFirmware {
+            device_id: device_id.to_string(),
+        })
         .execute(conn)?;
     Ok(())
 }
 
-pub fn get_device_firmware(conn: &mut SqliteConnection, device_id: &str) -> QueryResult<Option<DeviceFirmware>> {
-    device_firmware::table.find(device_id).first(conn).optional()
+pub fn get_device_firmware(
+    conn: &mut SqliteConnection,
+    device_id: &str,
+) -> QueryResult<Option<DeviceFirmware>> {
+    device_firmware::table
+        .find(device_id)
+        .first(conn)
+        .optional()
 }
 
 /// Mark a device as targeted for an OTA (called on trigger).
@@ -87,7 +106,11 @@ pub fn set_target(conn: &mut SqliteConnection, device_id: &str, version: &str) -
     Ok(())
 }
 
-pub fn recent_events(conn: &mut SqliteConnection, device_id: &str, limit: i64) -> QueryResult<Vec<OtaEvent>> {
+pub fn recent_events(
+    conn: &mut SqliteConnection,
+    device_id: &str,
+    limit: i64,
+) -> QueryResult<Vec<OtaEvent>> {
     ota_events::table
         .filter(ota_events::device_id.eq(device_id))
         .order(ota_events::created_at.desc())

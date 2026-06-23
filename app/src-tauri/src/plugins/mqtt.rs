@@ -32,12 +32,12 @@ fn ws_to_tcp(url: &str) -> (String, u16, bool) {
     if let Ok(u) = Url::parse(url) {
         let host = u.host_str().unwrap_or("localhost").to_string();
         match u.scheme() {
-            "mqtt"  => return (host, u.port().unwrap_or(1883), false),
-            "mqtts" => return (host, u.port().unwrap_or(8883),  true),
+            "mqtt" => return (host, u.port().unwrap_or(1883), false),
+            "mqtts" => return (host, u.port().unwrap_or(8883), true),
             // WebSocket MQTT: pass the port through to the TCP broker directly.
             // The broker must be reachable on the same port via plain TCP.
-            "ws"    => return (host, u.port().unwrap_or(1883), false),
-            "wss"   => return (host, u.port().unwrap_or(8883),  true),
+            "ws" => return (host, u.port().unwrap_or(1883), false),
+            "wss" => return (host, u.port().unwrap_or(8883), true),
             _ => {}
         }
     }
@@ -67,7 +67,11 @@ pub async fn mqtt_connect(
     }
 
     let (host, port, tls) = ws_to_tcp(&url);
-    let client_id = format!("nexora-app-{}-{}", &user_id[..8.min(user_id.len())], uuid::Uuid::new_v4());
+    let client_id = format!(
+        "nexora-app-{}-{}",
+        &user_id[..8.min(user_id.len())],
+        uuid::Uuid::new_v4()
+    );
 
     let mut mqtt_opts = MqttOptions::new(&client_id, &host, port);
     mqtt_opts.set_credentials(&user_id, &mqtt_secret);
@@ -124,7 +128,9 @@ pub async fn mqtt_publish(
     state: State<'_, MqttState>,
 ) -> Result<(), String> {
     let guard = state.client.lock().await;
-    let client = guard.as_ref().ok_or("MQTT not connected — message not sent")?;
+    let client = guard
+        .as_ref()
+        .ok_or("MQTT not connected — message not sent")?;
     client
         .publish(&topic, QoS::AtMostOnce, false, payload.as_bytes())
         .await

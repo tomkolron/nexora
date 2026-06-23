@@ -53,10 +53,17 @@ export default function HomeCommands({ commands, layout, appliedId, onRun }: Pro
         <span style={{ fontSize: isWide ? 16 : 15, fontWeight: 800, color: '#ffffff' }}>Custom commands</span>
       </div>
 
-      <div style={{
-        display: 'grid', gap: isWide ? 12 : 10,
-        gridTemplateColumns: isWide ? 'repeat(auto-fill, minmax(220px, 1fr))' : 'repeat(2, 1fr)',
-      }}>
+      <div style={isWide
+        ? {
+            display: 'grid',
+            gap: 12,
+            gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+          }
+        : {
+            display: 'grid',
+            gap: 10,
+            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+          }}>
         {commands.map(cmd => {
           const applied = appliedId === cmd.id;
           return (

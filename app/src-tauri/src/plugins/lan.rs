@@ -1,6 +1,6 @@
 use base64::Engine as _;
-use hmac::{Hmac, Mac};
 use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use nexora_types::{LanDevice, PingResult, SendCommandResult, StateUpdate};
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -120,7 +120,10 @@ pub struct LanState {
 
 impl Default for LanState {
     fn default() -> Self {
-        Self { inner: Mutex::new(None), abort: Mutex::new(None) }
+        Self {
+            inner: Mutex::new(None),
+            abort: Mutex::new(None),
+        }
     }
 }
 
@@ -136,7 +139,9 @@ pub async fn lan_start_discovery(
     // Stop any previous discovery.
     lan_stop_discovery(state.clone()).await?;
 
-    let socket = UdpSocket::bind("0.0.0.0:0").await.map_err(|e| e.to_string())?;
+    let socket = UdpSocket::bind("0.0.0.0:0")
+        .await
+        .map_err(|e| e.to_string())?;
     socket.set_broadcast(true).map_err(|e| e.to_string())?;
     let socket = Arc::new(socket);
 
@@ -175,7 +180,12 @@ pub async fn lan_send_command(
     payload: String,
     state: State<'_, LanState>,
 ) -> Result<SendCommandResult, String> {
-    let inner = state.inner.lock().await.clone().ok_or("LAN not initialised")?;
+    let inner = state
+        .inner
+        .lock()
+        .await
+        .clone()
+        .ok_or("LAN not initialised")?;
 
     for attempt in 0..RETRY_COUNT {
         let result = do_send_command(&inner, &device_id, &ip, port, &key, &payload).await;
@@ -186,7 +196,10 @@ pub async fn lan_send_command(
             tokio::time::sleep(RETRY_DELAY).await;
         }
     }
-    Ok(SendCommandResult { ok: false, rtt_ms: 0 })
+    Ok(SendCommandResult {
+        ok: false,
+        rtt_ms: 0,
+    })
 }
 
 #[tauri::command]
@@ -196,7 +209,12 @@ pub async fn lan_ping(
     port: u16,
     state: State<'_, LanState>,
 ) -> Result<PingResult, String> {
-    let inner = state.inner.lock().await.clone().ok_or("LAN not initialised")?;
+    let inner = state
+        .inner
+        .lock()
+        .await
+        .clone()
+        .ok_or("LAN not initialised")?;
 
     for attempt in 0..RETRY_COUNT {
         if let Some(result) = do_ping(&inner, &device_id, &ip, port).await {
@@ -258,7 +276,9 @@ async fn expire_devices(inner: &LanInner, app: &AppHandle) {
 }
 
 async fn handle_packet(inner: &LanInner, app: &AppHandle, data: &[u8], _addr: SocketAddr) {
-    let Ok(obj) = serde_json::from_slice::<Value>(data) else { return };
+    let Ok(obj) = serde_json::from_slice::<Value>(data) else {
+        return;
+    };
 
     match obj["t"].as_str().unwrap_or("") {
         // ANNOUNCE is intentionally unauthenticated by the firmware — the device
@@ -292,7 +312,9 @@ async fn handle_packet(inner: &LanInner, app: &AppHandle, data: &[u8], _addr: So
 
 async fn handle_announce(inner: &LanInner, app: &AppHandle, obj: &Value) {
     let did = obj["did"].as_str().unwrap_or("").to_string();
-    if did.is_empty() { return; }
+    if did.is_empty() {
+        return;
+    }
     let b = &obj["body"];
     let device = LanDevice {
         device_id: did.clone(),
@@ -300,7 +322,10 @@ async fn handle_announce(inner: &LanInner, app: &AppHandle, obj: &Value) {
         port: b["port"].as_u64().unwrap_or(PORT as u64) as u16,
         fw: b["fw"].as_str().unwrap_or("").to_string(),
         caps: b["caps"].as_str().unwrap_or("").to_string(),
-        name: b["name"].as_str().unwrap_or(&did[..8.min(did.len())]).to_string(),
+        name: b["name"]
+            .as_str()
+            .unwrap_or(&did[..8.min(did.len())])
+            .to_string(),
     };
 
     // Hold the lock across both the existence check and the insert so no other
@@ -328,7 +353,10 @@ async fn handle_state(_inner: &LanInner, app: &AppHandle, obj: &Value) {
                 .collect()
         })
         .unwrap_or_default();
-    let update = StateUpdate { device_id: did, entries };
+    let update = StateUpdate {
+        device_id: did,
+        entries,
+    };
     let _ = app.emit("lan://state-update", &update);
 }
 
@@ -360,14 +388,20 @@ async fn do_send_command(
         Err(e) => {
             log::warn!("[lan] invalid device address '{ip}:{port}': {e}");
             inner.pending.lock().await.remove(&id);
-            return SendCommandResult { ok: false, rtt_ms: 0 };
+            return SendCommandResult {
+                ok: false,
+                rtt_ms: 0,
+            };
         }
     };
     let start = Instant::now();
 
     if inner.socket.send_to(&data, addr).await.is_err() {
         inner.pending.lock().await.remove(&id);
-        return SendCommandResult { ok: false, rtt_ms: 0 };
+        return SendCommandResult {
+            ok: false,
+            rtt_ms: 0,
+        };
     }
 
     match tokio::time::timeout(REPLY_TIMEOUT, rx).await {
@@ -377,7 +411,10 @@ async fn do_send_command(
         },
         _ => {
             inner.pending.lock().await.remove(&id);
-            SendCommandResult { ok: false, rtt_ms: 0 }
+            SendCommandResult {
+                ok: false,
+                rtt_ms: 0,
+            }
         }
     }
 }

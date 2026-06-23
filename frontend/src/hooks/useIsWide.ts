@@ -7,21 +7,30 @@ import { Capacitor } from '@capacitor/core';
  * mobile nav regardless of orientation or logical viewport width.
  */
 export function useIsWide(threshold = 560): boolean {
-  const [isWide, setIsWide] = useState(() => {
+  const measure = () => {
     if (Capacitor.isNativePlatform()) return false;
-    return typeof window !== 'undefined' ? window.innerWidth >= threshold : true;
-  });
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia(`(min-width: ${threshold}px)`).matches;
+  };
+
+  const [isWide, setIsWide] = useState(measure);
 
   useEffect(() => {
     if (Capacitor.isNativePlatform()) {
-      // SSR initial state may have been true; force mobile on first client render.
       setIsWide(false);
       return;
     }
-    const update = () => setIsWide(window.innerWidth >= threshold);
-    window.addEventListener('resize', update);
-    update();
-    return () => window.removeEventListener('resize', update);
+    const media = window.matchMedia(`(min-width: ${threshold}px)`);
+    const update = (target: MediaQueryList | MediaQueryListEvent) => {
+      if ('matches' in target) {
+        setIsWide(target.matches);
+      } else {
+        setIsWide(media.matches);
+      }
+    };
+    update(media);
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
   }, [threshold]);
 
   return isWide;

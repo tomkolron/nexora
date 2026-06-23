@@ -13,7 +13,9 @@ pub struct SyncState {
 
 impl Default for SyncState {
     fn default() -> Self {
-        Self { status: Arc::new(Mutex::new(SyncStatus::Offline)) }
+        Self {
+            status: Arc::new(Mutex::new(SyncStatus::Offline)),
+        }
     }
 }
 
@@ -43,7 +45,9 @@ struct ApiComponent {
     grid_h: i32,
 }
 
-fn default_config() -> String { "{}".to_string() }
+fn default_config() -> String {
+    "{}".to_string()
+}
 
 #[derive(Deserialize)]
 struct ApiTemplateWithComponents {
@@ -162,7 +166,9 @@ async fn pull_from_backend(
             name: t.name.clone(),
             position: t.position,
         };
-        db::upsert_room(pool, &room, &t.user_id).await.map_err(|e| e.to_string())?;
+        db::upsert_room(pool, &room, &t.user_id)
+            .await
+            .map_err(|e| e.to_string())?;
 
         // Fetch components for each template
         let detail: ApiTemplateWithComponents = client
@@ -190,14 +196,20 @@ async fn pull_from_backend(
                 grid_w: c.grid_w,
                 grid_h: c.grid_h,
             };
-            db::upsert_room_component(pool, &comp).await.map_err(|e| e.to_string())?;
+            db::upsert_room_component(pool, &comp)
+                .await
+                .map_err(|e| e.to_string())?;
         }
     }
 
     // Delete rooms no longer present on the server (cascade removes their components).
-    db::delete_stale_rooms(pool, &remote_room_ids).await.map_err(|e| e.to_string())?;
+    db::delete_stale_rooms(pool, &remote_room_ids)
+        .await
+        .map_err(|e| e.to_string())?;
     // Delete components whose parent room still exists but the component was removed.
-    db::delete_stale_room_components(pool, &remote_component_ids).await.map_err(|e| e.to_string())?;
+    db::delete_stale_room_components(pool, &remote_component_ids)
+        .await
+        .map_err(|e| e.to_string())?;
 
     // ── Devices ───────────────────────────────────────────────────────────────
 
@@ -220,10 +232,14 @@ async fn pull_from_backend(
             room_id: d.template_id.clone(),
             name: d.name.clone(),
         };
-        db::upsert_device(pool, &device).await.map_err(|e| e.to_string())?;
+        db::upsert_device(pool, &device)
+            .await
+            .map_err(|e| e.to_string())?;
     }
 
-    db::delete_stale_devices(pool, &remote_device_ids).await.map_err(|e| e.to_string())?;
+    db::delete_stale_devices(pool, &remote_device_ids)
+        .await
+        .map_err(|e| e.to_string())?;
 
     // ── Commands ──────────────────────────────────────────────────────────────
 
@@ -250,10 +266,14 @@ async fn pull_from_backend(
             actions,
             show_on_home: c.show_on_home,
         };
-        db::upsert_command(pool, &cmd).await.map_err(|e| e.to_string())?;
+        db::upsert_command(pool, &cmd)
+            .await
+            .map_err(|e| e.to_string())?;
     }
 
-    db::delete_stale_commands(pool, &remote_command_ids).await.map_err(|e| e.to_string())?;
+    db::delete_stale_commands(pool, &remote_command_ids)
+        .await
+        .map_err(|e| e.to_string())?;
 
     Ok(())
 }

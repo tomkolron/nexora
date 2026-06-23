@@ -3,14 +3,18 @@ use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 use uuid::Uuid;
 
-use crate::schema::{managed_devices, template_components, templates, users};
 use super::models::{
     ManagedDevice, NewManagedDevice, NewTemplate, NewTemplateComponent, Template, TemplateComponent,
 };
+use crate::schema::{managed_devices, template_components, templates, users};
 
 // ── Templates ─────────────────────────────────────────────────────────────────
 
-pub fn create_template(conn: &mut SqliteConnection, user_id: &str, name: &str) -> QueryResult<Template> {
+pub fn create_template(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    name: &str,
+) -> QueryResult<Template> {
     // Append new rooms at the end of the user's current order.
     let next_pos = templates::table
         .filter(templates::user_id.eq(user_id))
@@ -23,7 +27,9 @@ pub fn create_template(conn: &mut SqliteConnection, user_id: &str, name: &str) -
         name: name.to_string(),
         position: next_pos,
     };
-    diesel::insert_into(templates::table).values(&new).execute(conn)?;
+    diesel::insert_into(templates::table)
+        .values(&new)
+        .execute(conn)?;
     templates::table.find(&new.id).first(conn)
 }
 
@@ -46,9 +52,12 @@ pub fn reorder_home(conn: &mut SqliteConnection, user_id: &str, ids: &[String]) 
             if id == "commands" {
                 commands_pos = Some(i as i32);
             } else {
-                diesel::update(templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))))
-                    .set(templates::position.eq(room_idx))
-                    .execute(conn)?;
+                diesel::update(
+                    templates::table
+                        .filter(templates::id.eq(id).and(templates::user_id.eq(user_id))),
+                )
+                .set(templates::position.eq(room_idx))
+                .execute(conn)?;
                 room_idx += 1;
             }
         }
@@ -61,27 +70,43 @@ pub fn reorder_home(conn: &mut SqliteConnection, user_id: &str, ids: &[String]) 
     })
 }
 
-pub fn get_template(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<Option<Template>> {
+pub fn get_template(
+    conn: &mut SqliteConnection,
+    id: &str,
+    user_id: &str,
+) -> QueryResult<Option<Template>> {
     templates::table
         .filter(templates::id.eq(id).and(templates::user_id.eq(user_id)))
         .first(conn)
         .optional()
 }
 
-pub fn update_template(conn: &mut SqliteConnection, id: &str, user_id: &str, name: &str) -> QueryResult<usize> {
-    diesel::update(templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))))
-        .set(templates::name.eq(name))
-        .execute(conn)
+pub fn update_template(
+    conn: &mut SqliteConnection,
+    id: &str,
+    user_id: &str,
+    name: &str,
+) -> QueryResult<usize> {
+    diesel::update(
+        templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))),
+    )
+    .set(templates::name.eq(name))
+    .execute(conn)
 }
 
 pub fn delete_template(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<usize> {
-    diesel::delete(templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))))
-        .execute(conn)
+    diesel::delete(
+        templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))),
+    )
+    .execute(conn)
 }
 
 // ── Components ────────────────────────────────────────────────────────────────
 
-pub fn list_components(conn: &mut SqliteConnection, template_id: &str) -> QueryResult<Vec<TemplateComponent>> {
+pub fn list_components(
+    conn: &mut SqliteConnection,
+    template_id: &str,
+) -> QueryResult<Vec<TemplateComponent>> {
     template_components::table
         .filter(template_components::template_id.eq(template_id))
         .order(template_components::created_at.asc())
@@ -96,7 +121,10 @@ pub fn create_component(
     topic_suffix: &str,
     cmd_suffix: Option<&str>,
     config: &str,
-    x: i32, y: i32, w: i32, h: i32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
 ) -> QueryResult<TemplateComponent> {
     let new = NewTemplateComponent {
         id: Uuid::new_v4().to_string(),
@@ -106,9 +134,14 @@ pub fn create_component(
         topic_suffix: topic_suffix.to_string(),
         cmd_suffix: cmd_suffix.map(str::to_string),
         config: config.to_string(),
-        grid_x: x, grid_y: y, grid_w: w, grid_h: h,
+        grid_x: x,
+        grid_y: y,
+        grid_w: w,
+        grid_h: h,
     };
-    diesel::insert_into(template_components::table).values(&new).execute(conn)?;
+    diesel::insert_into(template_components::table)
+        .values(&new)
+        .execute(conn)?;
     template_components::table.find(&new.id).first(conn)
 }
 
@@ -121,7 +154,11 @@ pub fn get_component_for_user(
 ) -> QueryResult<Option<TemplateComponent>> {
     template_components::table
         .inner_join(templates::table.on(template_components::template_id.eq(templates::id)))
-        .filter(template_components::id.eq(component_id).and(templates::user_id.eq(user_id)))
+        .filter(
+            template_components::id
+                .eq(component_id)
+                .and(templates::user_id.eq(user_id)),
+        )
         .select(template_components::all_columns)
         .first(conn)
         .optional()
@@ -135,7 +172,10 @@ pub fn update_component(
     topic_suffix: &str,
     cmd_suffix: Option<&str>,
     config: &str,
-    x: i32, y: i32, w: i32, h: i32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
 ) -> QueryResult<usize> {
     diesel::update(template_components::table.find(id))
         .set((
@@ -170,38 +210,86 @@ pub fn create_managed_device(
         template_id: template_id.map(str::to_string),
         name: name.to_string(),
     };
-    diesel::insert_into(managed_devices::table).values(&new).execute(conn)?;
+    diesel::insert_into(managed_devices::table)
+        .values(&new)
+        .execute(conn)?;
     managed_devices::table.find(&new.id).first(conn)
 }
 
-pub fn list_managed_devices(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Vec<ManagedDevice>> {
+pub fn list_managed_devices(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+) -> QueryResult<Vec<ManagedDevice>> {
     managed_devices::table
         .filter(managed_devices::user_id.eq(user_id))
         .order(managed_devices::created_at.desc())
         .load(conn)
 }
 
-pub fn get_managed_device(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<Option<ManagedDevice>> {
+pub fn get_managed_device(
+    conn: &mut SqliteConnection,
+    id: &str,
+    user_id: &str,
+) -> QueryResult<Option<ManagedDevice>> {
     managed_devices::table
-        .filter(managed_devices::id.eq(id).and(managed_devices::user_id.eq(user_id)))
+        .filter(
+            managed_devices::id
+                .eq(id)
+                .and(managed_devices::user_id.eq(user_id)),
+        )
         .first(conn)
         .optional()
 }
 
-pub fn update_managed_device(conn: &mut SqliteConnection, id: &str, user_id: &str, name: &str, template_id: Option<&str>) -> QueryResult<usize> {
-    diesel::update(managed_devices::table.filter(managed_devices::id.eq(id).and(managed_devices::user_id.eq(user_id))))
-        .set((managed_devices::name.eq(name), managed_devices::template_id.eq(template_id)))
-        .execute(conn)
+pub fn update_managed_device(
+    conn: &mut SqliteConnection,
+    id: &str,
+    user_id: &str,
+    name: &str,
+    template_id: Option<&str>,
+) -> QueryResult<usize> {
+    diesel::update(
+        managed_devices::table.filter(
+            managed_devices::id
+                .eq(id)
+                .and(managed_devices::user_id.eq(user_id)),
+        ),
+    )
+    .set((
+        managed_devices::name.eq(name),
+        managed_devices::template_id.eq(template_id),
+    ))
+    .execute(conn)
 }
 
-pub fn decommission_managed_device(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<usize> {
+pub fn decommission_managed_device(
+    conn: &mut SqliteConnection,
+    id: &str,
+    user_id: &str,
+) -> QueryResult<usize> {
     let none: Option<&str> = None;
-    diesel::update(managed_devices::table.filter(managed_devices::id.eq(id).and(managed_devices::user_id.eq(user_id))))
-        .set(managed_devices::template_id.eq(none))
-        .execute(conn)
+    diesel::update(
+        managed_devices::table.filter(
+            managed_devices::id
+                .eq(id)
+                .and(managed_devices::user_id.eq(user_id)),
+        ),
+    )
+    .set(managed_devices::template_id.eq(none))
+    .execute(conn)
 }
 
-pub fn delete_managed_device(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<usize> {
-    diesel::delete(managed_devices::table.filter(managed_devices::id.eq(id).and(managed_devices::user_id.eq(user_id))))
-        .execute(conn)
+pub fn delete_managed_device(
+    conn: &mut SqliteConnection,
+    id: &str,
+    user_id: &str,
+) -> QueryResult<usize> {
+    diesel::delete(
+        managed_devices::table.filter(
+            managed_devices::id
+                .eq(id)
+                .and(managed_devices::user_id.eq(user_id)),
+        ),
+    )
+    .execute(conn)
 }

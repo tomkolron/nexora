@@ -156,10 +156,12 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
             <a href="/devices" style={{ color: '#a78bfa', textDecoration: 'none' }}>Add one →</a>
           </p>
           {(fallbackComponents ?? []).length > 0 && (
-            <div style={{
-              display: 'grid', gap: isWide ? 12 : 10, opacity: 0.35, pointerEvents: 'none',
-              gridTemplateColumns: isWide ? 'repeat(auto-fit, minmax(320px, 1fr))' : 'repeat(2, 1fr)',
-            }}>
+             <div style={{
+               display: 'grid', gap: isWide ? 12 : 10, opacity: 0.35, pointerEvents: 'none',
+               gridTemplateColumns: isWide
+                 ? 'repeat(auto-fit, minmax(320px, 1fr))'
+                 : 'repeat(2, minmax(0, 1fr))',
+             }}>
               {[...(fallbackComponents ?? [])].sort((a, b) => a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x).map(c => (
                 <DeviceWidget key={c.id} component={c} state={undefined} connected={false} onCommand={() => {}} layout={layout} />
               ))}
@@ -171,10 +173,12 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
           {isWide ? 'No components in this room yet.' : 'No components yet.'}
         </p>
       ) : (
-        <div style={{
-          display: 'grid', gap: isWide ? 12 : 10,
-          gridTemplateColumns: isWide ? 'repeat(auto-fit, minmax(320px, 1fr))' : 'repeat(2, 1fr)',
-        }}>
+         <div style={{
+           display: 'grid', gap: isWide ? 12 : 10,
+           gridTemplateColumns: isWide
+             ? 'repeat(auto-fit, minmax(320px, 1fr))'
+             : 'repeat(2, minmax(0, 1fr))',
+         }}>
           {sortedComponents.map(c => (
             <DeviceWidget
               key={c.id}
@@ -198,10 +202,12 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
               Integrations
             </div>
           )}
-          <div style={{
-            display: 'grid', gap: isWide ? 12 : 10,
-            gridTemplateColumns: isWide ? 'repeat(auto-fit, minmax(220px, 1fr))' : 'repeat(2, 1fr)',
-          }}>
+           <div style={{
+             display: 'grid', gap: isWide ? 12 : 10,
+             gridTemplateColumns: isWide
+               ? 'repeat(auto-fit, minmax(220px, 1fr))'
+               : 'repeat(2, minmax(0, 1fr))',
+           }}>
             {intDevices.map(dev => {
               const stateKey = `${dev.integration_id}:${dev.external_id}`;
               const effectiveState = stateKey in intOptimistic ? intOptimistic[stateKey] : dev.state;

@@ -2,8 +2,8 @@ use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 use uuid::Uuid;
 
-use crate::schema::commands;
 use super::models::{Command, NewCommand};
+use crate::schema::commands;
 
 pub fn list_commands(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Vec<Command>> {
     commands::table
@@ -30,7 +30,9 @@ pub fn create_command(
         actions: actions.to_string(),
         show_on_home,
     };
-    diesel::insert_into(commands::table).values(&new).execute(conn)?;
+    diesel::insert_into(commands::table)
+        .values(&new)
+        .execute(conn)?;
     commands::table.find(&new.id).first(conn)
 }
 
