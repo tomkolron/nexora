@@ -22,15 +22,17 @@ export default function LoginSignup() {
     const isMobile = p === 'android' || p === 'ios';
 
     if (isMobile) {
-      // Mobile: open in Chrome Custom Tab / Safari so Google's "secure browsers"
-      // policy is satisfied. Backend state=tauri redirects back via the
-      // com.nexora.app:// deep link which the OS delivers to layout.tsx.
+      // Mobile: open via Intent.ACTION_VIEW (plain browser) so the OS can
+      // intercept the com.nexora.app:// deep link redirect after Google auth.
+      // CustomTabsIntent (inAppBrowser) cannot fire Android intent-filters for
+      // custom URL schemes, so the deep link callback would never arrive.
+      // Requires an Android OAuth 2.0 client in Google Cloud Console —
+      // see docs/oauth-android-setup.md.
       const url = `${API_BASE_URL}/auth/google/login?tauri=true`;
       try {
         await openUrl(url);
       } catch (e) {
         console.error('[login] openUrl failed:', e);
-        window.open(url, '_blank', 'noopener');
       }
     } else {
       // Desktop: spin up a local TCP callback server (oauth.rs), open in system
