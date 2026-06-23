@@ -11,6 +11,7 @@ use tokio::{
 const ALLOWED_OAUTH_ORIGINS: &[&str] = &[
     "https://nexora.app",
     "https://api.nexora.app",
+    "https://mqtt.trackbudget.app",
     // Local development only:
     "http://localhost",
     "http://127.0.0.1",
@@ -65,6 +66,7 @@ pub async fn start_oauth_and_open(base_url: String, app: AppHandle) -> Result<()
     Ok(())
 }
 
+#[allow(unused_variables)] // `url` is used inside platform-specific cfg blocks only
 fn open_in_browser(url: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {

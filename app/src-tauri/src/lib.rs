@@ -5,6 +5,7 @@ mod sync;
 
 use std::sync::Arc;
 use tauri::Manager;
+#[cfg(desktop)]
 use tauri_plugin_deep_link::DeepLinkExt;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

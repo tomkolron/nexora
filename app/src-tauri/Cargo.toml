@@ -18,8 +18,8 @@ tauri-plugin-shell = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-deep-link = "2"
 tauri-plugin-log = "2"
-sqlx = { version = "0.8", features = ["runtime-tokio-native-tls", "sqlite", "migrate"] }
-rumqttc = { version = "0.24", features = ["use-native-tls"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "sqlite", "migrate"] }
+rumqttc = { version = "0.24", features = ["use-rustls"] }
 # Only the Tokio features we actually use — avoids pulling in io-std, process,
 # signal, test-util, tracing, and other modules that are included by "full".
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "sync"] }
@@ -30,7 +30,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 url = "2"
 log = "0.4"
 
