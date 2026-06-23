@@ -18,7 +18,6 @@ tauri-plugin-shell = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-deep-link = "2"
 tauri-plugin-log = "2"
-tauri-plugin-os = "2"
 sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "sqlite", "migrate"] }
 rumqttc = { version = "0.24", features = ["use-rustls"] }
 # Only the Tokio features we actually use — avoids pulling in io-std, process,

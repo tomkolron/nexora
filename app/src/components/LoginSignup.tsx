@@ -2,10 +2,18 @@
 
 import NexoraLogo from '@/components/NexoraLogo';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { platform } from '@tauri-apps/plugin-os';
 import { invoke } from '@tauri-apps/api/core';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
+
+// Detect mobile at runtime from the webview user-agent.
+// The Tauri Android webview always includes "Android" in the UA string.
+// This avoids @tauri-apps/plugin-os which reads window.__TAURI_OS_PLUGIN_INTERNALS__
+// synchronously and can fail before the Tauri runtime has injected it.
+function isMobilePlatform(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /android/i.test(navigator.userAgent) || /iphone|ipad|ipod/i.test(navigator.userAgent);
+}
 
 const GoogleIcon = () => (
   <svg width="18" height="18" viewBox="0 0 18 18" style={{ flexShrink: 0 }}>
@@ -18,16 +26,9 @@ const GoogleIcon = () => (
 
 export default function LoginSignup() {
   const handleGoogleLogin = async () => {
-    const p = platform();
-    const isMobile = p === 'android' || p === 'ios';
-
-    if (isMobile) {
-      // Mobile: open via Intent.ACTION_VIEW (plain browser) so the OS can
-      // intercept the com.nexora.app:// deep link redirect after Google auth.
-      // CustomTabsIntent (inAppBrowser) cannot fire Android intent-filters for
-      // custom URL schemes, so the deep link callback would never arrive.
-      // Requires an Android OAuth 2.0 client in Google Cloud Console —
-      // see docs/oauth-android-setup.md.
+    if (isMobilePlatform()) {
+      // Mobile: open via Intent.ACTION_VIEW so the OS can intercept the
+      // com.nexora.app:// deep link redirect after Google auth completes.
       const url = `${API_BASE_URL}/auth/google/login?tauri=true`;
       try {
         await openUrl(url);
@@ -35,8 +36,8 @@ export default function LoginSignup() {
         console.error('[login] openUrl failed:', e);
       }
     } else {
-      // Desktop: spin up a local TCP callback server (oauth.rs), open in system
-      // browser, receive the code via the oauth://callback Tauri event.
+      // Desktop: spin up a local TCP callback server (oauth.rs), open in the
+      // system browser, receive the code via the oauth://callback Tauri event.
       const baseUrl = `${API_BASE_URL}/auth/google/login`;
       try {
         await invoke('start_oauth_and_open', { baseUrl });
