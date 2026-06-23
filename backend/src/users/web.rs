@@ -217,14 +217,32 @@ pub async fn google_auth_callback(
             .append_header(("Location", format!("http://127.0.0.1:{}/callback?code={}", port, code)))
             .finish()
     } else if is_tauri {
-        // Tauri desktop/mobile: redirect via the custom URL scheme so the OS hands
-        // the code back to the app through the deep-link handler, bypassing the
-        // "Use secure browsers" restriction that blocks in-webview OAuth flows.
+        // Tauri Android: Chrome won't follow a 302 redirect to a custom scheme
+        // (com.nexora.app://) — it silently fails. Instead serve an HTML page
+        // that uses window.location to trigger the intent, which Chrome does fire.
+        // The intent-filter in AndroidManifest.xml intercepts com.nexora.app://
+        // and hands the URL to the app's deep-link handler in layout.tsx.
         let code = uuid::Uuid::new_v4().to_string();
         codes.insert(code.clone(), token).await;
-        HttpResponse::Found()
-            .append_header(("Location", format!("com.nexora.app://callback?code={}", code)))
-            .finish()
+        let deep_link = format!("com.nexora.app://callback?code={}", code);
+        let body = format!(
+            r#"<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Signing in…</title>
+  <meta http-equiv="refresh" content="0;url={deep_link}">
+</head>
+<body>
+  <script>window.location.replace("{deep_link}");</script>
+  <p>Redirecting back to Nexora…
+     <a href="{deep_link}">Tap here if not redirected</a></p>
+</body>
+</html>"#
+        );
+        HttpResponse::Ok()
+            .content_type("text/html; charset=utf-8")
+            .body(body)
     } else if is_mobile {
         // Legacy Capacitor in-app webview login: redirect back to the frontend's /auth/callback page.
         let code = uuid::Uuid::new_v4().to_string();
