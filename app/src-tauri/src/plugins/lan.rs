@@ -17,6 +17,45 @@ use tokio::{
     task::AbortHandle,
 };
 
+const TS_WINDOW: u64 = 30;
+fn is_ts_valid(ts: u64) -> bool {
+    let now = unix_ts();
+    let diff = if ts > now { ts - now } else { now - ts };
+    diff <= TS_WINDOW
+}
+
+/// Simple time-bounded dedup cache for LAN message IDs (matches firmware behaviour).
+struct DedupCache {
+    ids: HashMap<String, Instant>,
+    max_size: usize,
+    ttl: Duration,
+}
+
+impl DedupCache {
+    fn new(max_size: usize, ttl: Duration) -> Self {
+        Self {
+            ids: HashMap::with_capacity(max_size),
+            max_size,
+            ttl,
+        }
+    }
+
+    fn is_duplicate(&mut self, key: &str) -> bool {
+        let now = Instant::now();
+        self.ids.retain(|_, ts| now.duration_since(*ts) <= self.ttl);
+        if self.ids.contains_key(key) {
+            return true;
+        }
+        if self.ids.len() >= self.max_size {
+            if let Some(oldest) = self.ids.iter().min_by_key(|e| e.1).map(|(k, _)| k.clone()) {
+                self.ids.remove(&oldest);
+            }
+        }
+        self.ids.insert(key.to_string(), now);
+        false
+    }
+}
+
 type HmacSha256 = Hmac<Sha256>;
 
 const PORT: u16 = 51999;
@@ -111,6 +150,7 @@ struct LanInner {
     known_devices: Mutex<HashMap<String, LanDevice>>,
     last_seen: Mutex<HashMap<String, Instant>>,
     pending: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    dedup: Mutex<DedupCache>,
 }
 
 pub struct LanState {
@@ -152,6 +192,7 @@ pub async fn lan_start_discovery(
         known_devices: Mutex::new(HashMap::new()),
         last_seen: Mutex::new(HashMap::new()),
         pending: Mutex::new(HashMap::new()),
+        dedup: Mutex::new(DedupCache::new(64, Duration::from_secs(30))),
     });
 
     *state.inner.lock().await = Some(inner.clone());
@@ -292,6 +333,21 @@ async fn handle_packet(inner: &LanInner, app: &AppHandle, data: &[u8], _addr: So
             if !verify_mac(&inner.mqtt_secret, &obj) {
                 log::warn!("[lan] dropping STATE with invalid MAC");
                 return;
+            }
+            let ts = obj["ts"].as_u64().unwrap_or(0);
+            if !is_ts_valid(ts) {
+                log::warn!("[lan] dropping STATE with stale timestamp");
+                return;
+            }
+            let did = obj["did"].as_str().unwrap_or("").to_string();
+            let id = obj["id"].as_str().unwrap_or("").to_string();
+            let dedup_key = format!("{did}:{id}");
+            {
+                let mut dedup = inner.dedup.lock().await;
+                if dedup.is_duplicate(&dedup_key) {
+                    log::warn!("[lan] dropping duplicate STATE id={id}");
+                    return;
+                }
             }
             handle_state(inner, app, &obj).await
         }
@@ -457,5 +513,79 @@ async fn do_ping(inner: &LanInner, device_id: &str, ip: &str, port: u16) -> Opti
             inner.pending.lock().await.remove(&id);
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn device_key_is_deterministic() {
+        let k1 = device_key("secret123", "dev-1");
+        let k2 = device_key("secret123", "dev-1");
+        let k3 = device_key("secret123", "dev-2");
+        assert_eq!(k1, k2);
+        assert_eq!(k1.len(), 32);
+        assert_ne!(k1, k3);
+    }
+
+    #[test]
+    fn mac_roundtrip_and_tamper_detection() {
+        let secret = "mqtt-secret";
+        let msg = json!({
+            "v": 1u64, "t": "CMD",
+            "did": "dev-1", "uid": "user-a", "id": "abc", "ts": 1234567890u64,
+            "body": { "key": "power", "payload": "on" }
+        });
+        let mac = compute_mac(secret, &msg);
+        let mut signed = msg.clone();
+        signed["mac"] = Value::String(mac.clone());
+
+        assert!(verify_mac(secret, &signed));
+
+        // Wrong secret
+        assert!(!verify_mac("other-secret", &signed));
+
+        // Missing mac field
+        assert!(!verify_mac(secret, &msg));
+
+        // Tampered payload
+        let mut tampered = signed.clone();
+        tampered["body"]["payload"] = "off".into();
+        assert!(!verify_mac(secret, &tampered));
+    }
+
+    #[test]
+    fn short_id_format() {
+        let id = short_id();
+        assert_eq!(id.len(), 16);
+        assert!(id.chars().all(|c| c.is_ascii_alphanumeric()));
+        assert_ne!(short_id(), short_id());
+    }
+
+    #[test]
+    fn timestamp_validation() {
+        let now = unix_ts();
+        assert!(is_ts_valid(now));
+        assert!(is_ts_valid(now + 10));
+        assert!(is_ts_valid(now - 10));
+        assert!(!is_ts_valid(now + 40));
+        assert!(!is_ts_valid(now - 40));
+    }
+
+    #[test]
+    fn dedup_cache_basic() {
+        let mut cache = DedupCache::new(4, Duration::from_secs(1));
+        assert!(!cache.is_duplicate("a"));
+        assert!(cache.is_duplicate("a"));
+        assert!(!cache.is_duplicate("b"));
+        cache.is_duplicate("c");
+        cache.is_duplicate("d");
+        // Evicts oldest when at capacity
+        assert!(!cache.is_duplicate("e"));
+        // "a" might have been evicted; check that a new entry is accepted
+        assert!(!cache.is_duplicate("f"));
     }
 }

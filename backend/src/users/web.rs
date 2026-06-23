@@ -15,6 +15,38 @@ use crate::auth_codes::PendingCodes;
 use crate::db::DbPool;
 use crate::tokens::{create_token, verify_token};
 
+// ── HTML / JS string escaping helpers ─────────────────────────────────────────
+
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn js_string_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 // ── Shared HTTP client ───────────────────────────────────────────────────────
 
 /// Reuse a single reqwest::Client across all OAuth calls to avoid re-creating
@@ -237,7 +269,7 @@ pub async fn google_auth_callback(
         // and hands the URL to the app's deep-link handler in layout.tsx.
         let code = uuid::Uuid::new_v4().to_string();
         codes.insert(code.clone(), token).await;
-        let deep_link = format!("com.nexora.app://callback?code={}", code);
+        let deep_link = format!("com.nexora.app://callback?code={code}");
         let body = format!(
             r#"<!DOCTYPE html>
 <html>
@@ -247,11 +279,13 @@ pub async fn google_auth_callback(
   <meta http-equiv="refresh" content="0;url={deep_link}">
 </head>
 <body>
-  <script>window.location.replace("{deep_link}");</script>
+  <script>window.location.replace("{deep_link_js}");</script>
   <p>Redirecting back to Nexora…
      <a href="{deep_link}">Tap here if not redirected</a></p>
 </body>
-</html>"#
+</html>"#,
+            deep_link = html_escape(&deep_link),
+            deep_link_js = js_string_escape(&deep_link)
         );
         HttpResponse::Ok()
             .content_type("text/html; charset=utf-8")

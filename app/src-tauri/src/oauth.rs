@@ -17,6 +17,22 @@ const ALLOWED_OAUTH_ORIGINS: &[&str] = &[
     "http://127.0.0.1",
 ];
 
+fn is_allowed_origin(base_url: &str) -> bool {
+    let Ok(url) = url::Url::parse(base_url) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or("");
+    let scheme = url.scheme();
+    ALLOWED_OAUTH_ORIGINS
+        .iter()
+        .any(|origin| {
+            let Ok(o) = url::Url::parse(origin) else {
+                return false;
+            };
+            scheme == o.scheme() && host == o.host_str().unwrap_or("")
+        })
+}
+
 #[tauri::command]
 pub async fn start_oauth_and_open(
     base_url: String,
@@ -25,10 +41,7 @@ pub async fn start_oauth_and_open(
     app: AppHandle,
 ) -> Result<(), String> {
     // Validate the origin before doing anything else.
-    let allowed = ALLOWED_OAUTH_ORIGINS
-        .iter()
-        .any(|origin| base_url.starts_with(origin));
-    if !allowed {
+    if !is_allowed_origin(&base_url) {
         log::warn!("[oauth] rejected disallowed base_url: {base_url}");
         return Err(format!(
             "OAuth URL '{base_url}' is not in the allowed origins list"
@@ -119,4 +132,47 @@ fn extract_code(request: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowed_origins() {
+        assert!(is_allowed_origin("https://nexora.app/auth/google"));
+        assert!(is_allowed_origin("https://api.nexora.app/"));
+        assert!(is_allowed_origin("https://mqtt.trackbudget.app"));
+        assert!(is_allowed_origin("http://localhost:1420/login"));
+        assert!(is_allowed_origin("http://127.0.0.1:8080"));
+
+        assert!(!is_allowed_origin("https://evil.com"));
+        assert!(!is_allowed_origin(""));
+        assert!(!is_allowed_origin("https://nexora.app.evil.com"));
+    }
+
+    #[test]
+    fn extract_code_basic() {
+        let req = "GET /callback?code=abc123&state=xyz HTTP/1.1\r\nHost: localhost\r\n";
+        assert_eq!(extract_code(req), Some("abc123".to_string()));
+    }
+
+    #[test]
+    fn extract_code_url_encoded() {
+        // Percent-encoding is not decoded here — that happens later in the frontend.
+        let req = "GET /callback?code=ab%2Fc&state=xyz HTTP/1.1";
+        assert_eq!(extract_code(req), Some("ab%2Fc".to_string()));
+    }
+
+    #[test]
+    fn extract_code_missing() {
+        let req = "GET /callback?state=xyz HTTP/1.1";
+        assert_eq!(extract_code(req), None);
+    }
+
+    #[test]
+    fn extract_code_no_query() {
+        let req = "GET /callback HTTP/1.1";
+        assert_eq!(extract_code(req), None);
+    }
 }
