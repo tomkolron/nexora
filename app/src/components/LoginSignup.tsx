@@ -16,13 +16,18 @@ const GoogleIcon = () => (
 
 export default function LoginSignup() {
   const handleGoogleLogin = async () => {
-    // Always open in the system browser (Chrome Custom Tab on Android, Safari on iOS,
-    // default browser on desktop). This satisfies Google's "Use secure browsers" policy
-    // which blocks OAuth flows inside embedded webviews.
-    // The backend redirects to com.nexora.app://callback?code=... and the OS delivers
-    // it back to the app via the deep-link handler in layout.tsx.
+    // Open in the system browser (Chrome Custom Tab on Android) — required because
+    // Google's "Use secure browsers" policy blocks OAuth inside embedded webviews.
+    // The backend redirects to com.nexora.app://callback?code=... which the OS
+    // delivers back to the app via the deep-link handler in layout.tsx.
     const url = `${API_BASE_URL}/auth/google/login?tauri=true`;
-    await openUrl(url);
+    try {
+      await openUrl(url);
+    } catch (e) {
+      console.error('[login] openUrl failed, falling back to window.open:', e);
+      // Last resort fallback — opens a new browser window/tab
+      window.open(url, '_blank', 'noopener');
+    }
   };
 
   return (
