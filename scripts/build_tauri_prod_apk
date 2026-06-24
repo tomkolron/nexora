@@ -1,0 +1,35 @@
+#!/bin/sh
+# Build a prod-env Tauri APK against the PRODUCTION backend (mqtt.trackbudget.app).
+# Uses your real account and cloud infrastructure.
+# Prod URLs are baked in from app/.env.production at build time.
+#
+# Builds as a debug APK (signed with the Android debug keystore) so it can be
+# sideloaded directly via adb without a release signing keystore.
+# The Rust code still compiles with the release profile for a small binary.
+#
+# Usage:  scripts/build_tauri_prod_apk
+set -e
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ADB="$HOME/Library/Android/sdk/platform-tools/adb"
+ANDROID_HOME="$HOME/Library/Android/sdk"
+NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
+
+echo "=== Building PRODUCTION Tauri APK ==="
+echo "    API:  https://mqtt.trackbudget.app/api"
+echo "    MQTT: wss://mqtt.trackbudget.app/mqtt"
+echo ""
+
+cd "$ROOT/app"
+export ANDROID_HOME NDK_HOME
+
+# --debug produces a debug-signed APK (installable via adb without a keystore).
+# The Rust side still uses the release profile thanks to the profile config in
+# Cargo.toml, keeping the binary small relative to a full debug build.
+npm run tauri -- android build --debug --target aarch64
+
+APK="$ROOT/app/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk"
+
+echo ""
+echo "APK built: $APK"
+echo "Install:   $ADB install -r \"$APK\""

@@ -26,6 +26,8 @@ firmware/.build.lock
 backend/*.db
 backend/*.db-shm
 backend/*.db-wal
+# Local dev runtime data (mounted sqlite db etc.)
+data/
 
 # Node / Next.js
 frontend/node_modules/
@@ -36,7 +38,9 @@ frontend/plugins/*/android/build/
 app/node_modules/
 app/.next/
 app/out/
+# Trailing slash won't match the symlink prebuild creates, so match both.
 shared/ui/node_modules/
+shared/ui/node_modules
 
 # Scratch notes
 temp/
