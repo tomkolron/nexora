@@ -1,3 +1,4 @@
+'use client';
 import { HStack, Text, Button, Box, Checkbox, Flex, useBreakpointValue } from '@chakra-ui/react';
 import React, { useRef, useEffect } from 'react';
 

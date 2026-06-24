@@ -5,7 +5,7 @@
   "identifier": "com.nexora.app",
   "build": {
     "beforeDevCommand": "npm run dev",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build:export",
     "devUrl": "http://localhost:1420",
     "frontendDist": "../out"
   },
