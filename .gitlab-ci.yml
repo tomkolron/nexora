@@ -15,7 +15,10 @@ frontend:typecheck:
   script:
     - cd frontend
     - npm ci --prefer-offline
-    - npx tsc --noEmit
+    # `typecheck` runs `pretypecheck` first, which symlinks
+    # shared/ui/node_modules -> frontend/node_modules so tsc can resolve
+    # @nexora/ui source's bare deps (react, @chakra-ui/react, …).
+    - npm run typecheck
   rules:
     - changes:
         - frontend/**/*

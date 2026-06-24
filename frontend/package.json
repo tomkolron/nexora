@@ -6,6 +6,8 @@
     "link-shared-ui": "node ../scripts/link-shared-ui.cjs",
     "predev": "node ../scripts/link-shared-ui.cjs",
     "prebuild": "node ../scripts/link-shared-ui.cjs",
+    "pretypecheck": "node ../scripts/link-shared-ui.cjs",
+    "typecheck": "tsc --noEmit",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
