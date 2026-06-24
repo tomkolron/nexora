@@ -3,21 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "link-shared-ui": "node ../scripts/link-shared-ui.cjs",
+    "predev": "node ../scripts/link-shared-ui.cjs",
+    "prebuild": "node ../scripts/link-shared-ui.cjs",
     "dev": "next dev",
     "build": "next build",
-    "build:mobile": "BUILD_MODE=mobile NEXT_PUBLIC_API_URL=https://mqtt.trackbudget.app/api NEXT_PUBLIC_DEVICE_MQTT_BROKER=iot.trackbudget.app NEXT_PUBLIC_DEVICE_MQTT_PORT=8883 next build && npx cap sync",
     "start": "next start",
     "lint": "next lint",
     "clean": "rimraf .next node_modules"
   },
   "dependencies": {
-    "@capacitor-community/bluetooth-le": "^8.2.0",
-    "@capacitor/android": "^8.0.0",
-    "@capacitor/app": "^8.1.0",
-    "@capacitor/browser": "^8.0.3",
-    "@capacitor/core": "^8.0.0",
-    "@capacitor/ios": "^8.0.0",
-    "@capacitor/preferences": "^8.0.1",
     "@chakra-ui/form-control": "^2.2.0",
     "@chakra-ui/icons": "^2.2.4",
     "@chakra-ui/layout": "^2.3.1",
@@ -30,7 +25,6 @@
     "@fortawesome/free-brands-svg-icons": "^6.7.2",
     "@fortawesome/free-solid-svg-icons": "^6.7.2",
     "@fortawesome/react-fontawesome": "^0.2.6",
-    "@nexora/nexora-lan": "file:plugins/nexora-lan",
     "@nexora/ui": "file:../shared/ui",
     "axios": "^1.6.7",
     "chakra-dayzed-datepicker": "^0.3.0",
@@ -52,7 +46,6 @@
     "uuid": "^13.0.0"
   },
   "devDependencies": {
-    "@capacitor/cli": "^8.0.0",
     "@types/node": "^20.11.19",
     "@types/react": "^18.2.55",
     "@types/react-dom": "^18.2.19",

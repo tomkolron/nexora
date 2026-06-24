@@ -19,17 +19,19 @@ ENV NEXT_PUBLIC_FORCE_CONNECTED=$NEXT_PUBLIC_FORCE_CONNECTED
 ENV NEXT_PUBLIC_DEVICE_MQTT_PORT=$NEXT_PUBLIC_DEVICE_MQTT_PORT
 ENV NEXT_PUBLIC_DEVICE_MQTT_BROKER=$NEXT_PUBLIC_DEVICE_MQTT_BROKER
 
-# Copy shared/ui (dependency of frontend)
+# Copy shared/ui (dependency of frontend) and the symlink helper used by the
+# frontend's prebuild step.
 COPY shared/ui ./shared/ui
+COPY scripts/link-shared-ui.cjs ./scripts/link-shared-ui.cjs
 
-# Copy frontend package files and install deps
-# npm ci also installs the file:../shared/ui dependency which creates
-# a node_modules inside shared/ui for its peer deps to resolve.
+# Copy frontend package files and install deps. shared/ui declares only
+# peerDependencies, so npm ci does NOT create shared/ui/node_modules.
 COPY frontend/package*.json ./frontend/
 RUN cd frontend && npm ci
 
-# Symlink shared/ui node_modules to frontend's so TypeScript can resolve
-# peer deps (@chakra-ui/react, etc.) from shared/ui source files.
+# Symlink shared/ui/node_modules -> frontend/node_modules so shared/ui source
+# resolves react/@chakra-ui/etc for tsc. (The build's `prebuild` script also
+# does this; kept here so the layer is correct even before source is copied.)
 RUN ln -s /app/frontend/node_modules /app/shared/ui/node_modules
 
 # Copy frontend source and build

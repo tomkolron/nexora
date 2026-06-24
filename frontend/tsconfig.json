@@ -1,7 +1,11 @@
 {
   "compilerOptions": {
     "target": "es5",
-    "lib": ["dom", "dom.iterable", "esnext"],
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
     "allowJs": true,
     "skipLibCheck": true,
     "strict": true,
@@ -19,28 +23,24 @@
       }
     ],
     "paths": {
-      "@/*": ["./src/*"],
-      "@nexora/nexora-lan": ["./plugins/nexora-lan/src/index.ts"],
-      "@nexora/ui": ["../shared/ui/src/index.ts"],
-      "@nexora/ui/*": ["../shared/ui/src/*"],
-      "react": ["./node_modules/@types/react", "./node_modules/react"],
-      "react/*": ["./node_modules/@types/react/*", "./node_modules/react/*"],
-      "next": ["./node_modules/next"],
-      "next/*": ["./node_modules/next/*"],
-      "axios": ["./node_modules/axios"],
-      "swr": ["./node_modules/swr"],
-      "framer-motion": ["./node_modules/framer-motion"],
-      "framer-motion/*": ["./node_modules/framer-motion/*"],
-      "@chakra-ui/react": ["./node_modules/@chakra-ui/react"],
-      "@chakra-ui/react/*": ["./node_modules/@chakra-ui/react/*"],
-      "@chakra-ui/icons": ["./node_modules/@chakra-ui/icons"],
-      "@chakra-ui/icons/*": ["./node_modules/@chakra-ui/icons/*"],
-      "@fortawesome/react-fontawesome": ["./node_modules/@fortawesome/react-fontawesome"],
-      "@fortawesome/free-solid-svg-icons": ["./node_modules/@fortawesome/free-solid-svg-icons"],
-      "@fortawesome/free-brands-svg-icons": ["./node_modules/@fortawesome/free-brands-svg-icons"],
-      "react-icons/fa": ["./node_modules/react-icons/fa"]
+      "@/*": [
+        "./src/*"
+      ],
+      "@nexora/ui": [
+        "../shared/ui/src/index.ts"
+      ],
+      "@nexora/ui/*": [
+        "../shared/ui/src/*"
+      ]
     }
   },
-  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
-  "exclude": ["node_modules", "plugins/nexora-lan/android", "plugins/nexora-lan/ios"]
+  "include": [
+    "next-env.d.ts",
+    "**/*.ts",
+    "**/*.tsx",
+    ".next/types/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
 }

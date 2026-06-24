@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "link-shared-ui": "node ../scripts/link-shared-ui.cjs",
+    "predev": "node ../scripts/link-shared-ui.cjs",
+    "prebuild": "node ../scripts/link-shared-ui.cjs",
+    "prebuild:export": "node ../scripts/link-shared-ui.cjs",
     "dev": "next dev -p 1420",
     "build": "next build",
     "build:export": "NODE_ENV=production next build",

@@ -1,21 +1,23 @@
 /** @type {import('next').NextConfig} */
 const path = require('path');
-// 'mobile' needs a static export so Capacitor can copy the output into the
-// native app. 'standalone' is only needed for the Docker-deployed web server.
-const isNative = process.env.BUILD_MODE === 'mobile';
 
 const nextConfig = {
-  output: isNative ? 'export' : 'standalone',
-  trailingSlash: isNative,
-  transpilePackages: ['@emotion/react', '@nexora/nexora-lan', '@nexora/ui'],
+  output: 'standalone',
+  transpilePackages: ['@emotion/react', '@nexora/ui'],
   webpack: (config) => {
+    // @nexora/ui is consumed as source (outside this app), so point its bare
+    // imports (chakra, axios, swr, framer-motion, …) at this app's node_modules.
+    // NOTE: do NOT add a `react`/`next` alias here, and do NOT add `react`/`next`
+    // to tsconfig `paths` — Next injects tsconfig paths into webpack, and forcing
+    // `react` to ./node_modules/react makes the RSC layer resolve React's
+    // `react-server` export (react.shared-subset.js, null hooks) into client
+    // pages -> "Cannot read properties of null (reading 'useEffect')". Let Next
+    // resolve react/react-dom to its own compiled copy for every layer.
     config.resolve.alias = {
       ...config.resolve.alias,
       '@emotion/react': require.resolve('@emotion/react'),
-      '@nexora/nexora-lan': path.resolve(__dirname, 'plugins/nexora-lan/src/index.ts'),
       '@nexora/ui': path.resolve(__dirname, '../shared/ui/src'),
     };
-    // Ensure shared/ui imports resolve from the frontend's node_modules
     config.resolve.modules = [
       path.resolve(__dirname, 'node_modules'),
       ...(config.resolve.modules || ['node_modules']),

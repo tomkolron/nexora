@@ -1,3 +1,8 @@
+# Never ship host node_modules into the build context. The Dockerfile installs
+# deps itself; a stray shared/ui/node_modules here would re-introduce a second
+# React copy and break hooks ("Cannot read properties of null (reading 'useEffect')").
+**/node_modules
+
 target/
 backend/
 app/
@@ -6,7 +11,8 @@ mosquitto/
 certs/
 docs/
 tools/
-scripts/
+scripts/*
+!scripts/link-shared-ui.cjs
 temp/
 .git/
 .gitlab-ci.yml

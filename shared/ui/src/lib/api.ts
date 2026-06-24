@@ -1,3 +1,5 @@
+'use client';
+
 import axios from 'axios';
 import useSWR from 'swr';
 import { isNative, getSessionToken } from '@/lib/mobileSession';
