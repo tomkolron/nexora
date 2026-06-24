@@ -1,80 +1,21 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { NexoraLan, LanDevice, StateUpdate } from '@nexora/nexora-lan';
-import { Capacitor } from '@capacitor/core';
-
-const IS_NATIVE = Capacitor.isNativePlatform();
+import { useState, useCallback } from 'react';
+import type { LanDevice, StateUpdate } from '@/lib/lanTypes';
 
 /**
- * Hook that discovers and tracks locally-available Nexora devices.
+ * Discovers and tracks locally-available Nexora devices.
  *
- * - On native (Android/iOS): uses the NexoraLan Capacitor plugin.
- * - On web: returns empty maps (local-first requires native UDP).
- *
- * Devices are marked "stale" and removed after ~10s without ANNOUNCE/PONG.
+ * Local-first discovery requires native UDP, which is provided by the Tauri
+ * app (app/). On the web build there are never any local devices, so this is a
+ * stub that preserves the native hook's shape (empty map, no state updates).
  */
-export function useLocalDevices(userId: string | undefined, mqttSecret: string | undefined) {
-  const [devices, setDevices] = useState<Map<string, LanDevice>>(new Map());
-  const [stateUpdates, setStateUpdates] = useState<{ deviceId: string; entries: Record<string, string> } | null>(null);
-
-  // Keep refs so event handlers always see current state without re-registering
-  const devicesRef = useRef(devices);
-  devicesRef.current = devices;
+export function useLocalDevices(_userId: string | undefined, _mqttSecret: string | undefined) {
+  const [devices] = useState<Map<string, LanDevice>>(new Map());
+  const [stateUpdates] = useState<StateUpdate | null>(null);
 
   const isLocalAvailable = useCallback(
     (deviceId: string) => devices.has(deviceId),
-    [devices]
+    [devices],
   );
-
-  useEffect(() => {
-    if (!IS_NATIVE || !userId || !mqttSecret) return;
-
-    let mounted = true;
-
-    // Start discovery
-    NexoraLan.startDiscovery({ userId, mqttSecret }).catch((e) => {
-      console.warn('[useLocalDevices] startDiscovery failed:', e);
-    });
-
-    // Listeners
-    const foundPromise = NexoraLan.addListener('deviceFound', (d: LanDevice) => {
-      if (!mounted) return;
-      setDevices((prev) => {
-        const next = new Map(prev);
-        next.set(d.deviceId, d);
-        return next;
-      });
-    });
-
-    const lostPromise = NexoraLan.addListener('deviceLost', ({ deviceId }: { deviceId: string }) => {
-      if (!mounted) return;
-      setDevices((prev) => {
-        if (!prev.has(deviceId)) return prev;
-        const next = new Map(prev);
-        next.delete(deviceId);
-        return next;
-      });
-    });
-
-    const statePromise = NexoraLan.addListener('stateUpdate', (s: StateUpdate) => {
-      if (!mounted) return;
-      setStateUpdates(s);
-    });
-
-    return () => {
-      mounted = false;
-      NexoraLan.stopDiscovery().catch(() => {});
-      // On mobile, addListener returns Promise<PluginListenerHandle>.
-      // We normalise with Promise.resolve and guard remove.
-      const cleanup = (p: unknown) => {
-        Promise.resolve(p).then((h: any) => {
-          if (h && typeof h.remove === 'function') h.remove();
-        }).catch(() => {});
-      };
-      cleanup(foundPromise);
-      cleanup(lostPromise);
-      cleanup(statePromise);
-    };
-  }, [userId, mqttSecret]);
 
   return { localDevices: devices, isLocalAvailable, stateUpdates };
 }

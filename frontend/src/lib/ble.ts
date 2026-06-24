@@ -1,8 +1,5 @@
-// Unified BLE provisioning — works on web (Web Bluetooth) and native (Capacitor).
-// Install @capacitor-community/bluetooth-le for native support.
-
-import { isNative } from './mobileSession';
-import { Preferences } from '@capacitor/preferences';
+// BLE provisioning over Web Bluetooth (web build). Native BLE lives in the
+// Tauri app (app/); this module is web-only.
 
 // ── UUIDs — must match NexoraBLEProv.h ────────────────────────────────────────
 
@@ -30,37 +27,21 @@ export interface BleSession {
 // ── Public entry point ────────────────────────────────────────────────────────
 
 export async function bleConnect(): Promise<BleSession> {
-  if (isNative()) return connectNative();
   return connectWeb();
 }
 
 export function isBleAvailable(): boolean {
-  if (isNative()) return true;
   return typeof navigator !== 'undefined' && 'bluetooth' in navigator;
 }
 
-// ── WiFi credential storage (persists across sessions on native) ──────────────
+// ── WiFi credential storage ───────────────────────────────────────────────────
 
 export async function saveProvWifi(ssid: string, pass: string): Promise<void> {
-  if (isNative()) {
-    await Promise.all([
-      Preferences.set({ key: 'prov_wifi_ssid', value: ssid }),
-      Preferences.set({ key: 'prov_wifi_pass', value: pass }),
-    ]);
-  } else {
-    try { localStorage.setItem('nexora_ota_wifi', JSON.stringify({ wifiSsid: ssid, wifiPass: pass })); }
-    catch { /* ignore */ }
-  }
+  try { localStorage.setItem('nexora_ota_wifi', JSON.stringify({ wifiSsid: ssid, wifiPass: pass })); }
+  catch { /* ignore */ }
 }
 
 export async function loadProvWifi(): Promise<{ ssid: string; pass: string }> {
-  if (isNative()) {
-    const [s, p] = await Promise.all([
-      Preferences.get({ key: 'prov_wifi_ssid' }),
-      Preferences.get({ key: 'prov_wifi_pass' }),
-    ]);
-    return { ssid: s.value ?? '', pass: p.value ?? '' };
-  }
   try {
     const raw = localStorage.getItem('nexora_ota_wifi');
     if (raw) {
@@ -94,35 +75,6 @@ async function connectWeb(): Promise<BleSession> {
     },
     async disconnect() {
       try { device.gatt.disconnect(); } catch { /* ignore */ }
-    },
-  };
-}
-
-// ── Native BLE (Capacitor — requires @capacitor-community/bluetooth-le) ───────
-
-async function connectNative(): Promise<BleSession> {
-  // Dynamic import so the web build doesn't hard-fail if the package isn't present.
-  const { BleClient } = await import('@capacitor-community/bluetooth-le');
-  await BleClient.initialize({ androidNeverForLocation: true });
-
-  const device = await BleClient.requestDevice({ services: [PROV_SVC] });
-  await BleClient.connect(device.deviceId);
-
-  const enc = new TextEncoder();
-  return {
-    deviceName: device.name ?? 'Nexora device',
-    async write(charUUID, value, required = false) {
-      try {
-        const buf = enc.encode(value);
-        await BleClient.write(device.deviceId, PROV_SVC, charUUID, new DataView(buf.buffer));
-      } catch (e) {
-        const msg = (e as Error).message ?? '';
-        if (!required && (msg.toLowerCase().includes('not found') || msg.toLowerCase().includes('gatt'))) return;
-        throw e;
-      }
-    },
-    async disconnect() {
-      try { await BleClient.disconnect(device.deviceId); } catch { /* ignore */ }
     },
   };
 }

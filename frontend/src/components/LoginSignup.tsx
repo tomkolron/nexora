@@ -1,8 +1,6 @@
 'use client';
 
 import { useState } from 'react';
-import { Capacitor } from '@capacitor/core';
-import { Browser } from '@capacitor/browser';
 import NexoraLogo from '@/components/NexoraLogo';
 import styles from './LoginSignup.module.css';
 
@@ -20,14 +18,9 @@ const GoogleIcon = ({ className }: { className?: string }) => (
 export default function LoginSignup() {
   const [waiting, setWaiting] = useState(false);
 
-  const handleGoogleLogin = async () => {
-    const mobileUrl = `${API_BASE_URL}/auth/google/login?mobile=true`;
-    if (Capacitor.isNativePlatform()) {
-      setWaiting(true);
-      await Browser.open({ url: mobileUrl });
-    } else {
-      window.location.href = `${API_BASE_URL}/auth/google/login`;
-    }
+  const handleGoogleLogin = () => {
+    setWaiting(true);
+    window.location.href = `${API_BASE_URL}/auth/google/login`;
   };
 
   return (

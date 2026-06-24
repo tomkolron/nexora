@@ -1,9 +1,8 @@
-import { NexoraLan } from '@nexora/nexora-lan';
 import type { MqttPublish } from '@/hooks/useMqtt';
-import type { LanDevice } from '@nexora/nexora-lan';
+import type { LanDevice } from '@/lib/lanTypes';
 
 export interface TransportContext {
-  /** Map of deviceId -> LanDevice for locally-discovered devices. */
+  /** Map of deviceId -> LanDevice for locally-discovered devices (empty on web). */
   localDevices: Map<string, LanDevice>;
   /** Fallback MQTT publish function (same signature as useMqtt.publish). */
   publish: MqttPublish;
@@ -12,10 +11,9 @@ export interface TransportContext {
 }
 
 /**
- * Send a device command, preferring the LAN path when available,
- * falling back to cloud MQTT transparently.
- *
- * This is the core abstraction for local-first control.
+ * Send a device command. The web build has no LAN transport (local-first
+ * control is native-only, in the Tauri app), so commands always go over
+ * cloud MQTT.
  */
 export async function sendDeviceCommand(
   deviceId: string,
@@ -23,51 +21,17 @@ export async function sendDeviceCommand(
   value: string,
   ctx: TransportContext,
 ): Promise<void> {
-  const local = ctx.localDevices.get(deviceId);
-
-  if (local) {
-    try {
-      const result = await NexoraLan.sendCommand({
-        deviceId,
-        ip: local.ip,
-        port: local.port,
-        key: cmdSuffix,
-        payload: value,
-      });
-      if (result.ok) {
-        // LAN success — no need to publish to MQTT.
-        return;
-      }
-    } catch (e) {
-      console.warn('[transport] LAN command failed, falling back to MQTT:', e);
-    }
-  }
-
-  // Fallback: cloud MQTT
   const topic = `home/${ctx.userId}/devices/${deviceId}/${cmdSuffix}`;
   ctx.publish(topic, value);
 }
 
 /**
- * Send a ping to determine device liveness. Prefers local PING/PONG when
- * the device is known on the LAN; otherwise falls back to the existing
- * MQTT ping mechanism (handled externally).
+ * Local PING/PONG liveness check — native-only. On web there are no local
+ * devices, so this always resolves to null (callers fall back to MQTT ping).
  */
 export async function sendLocalPing(
-  deviceId: string,
-  ctx: TransportContext,
+  _deviceId: string,
+  _ctx: TransportContext,
 ): Promise<{ rttMs: number; fw: string; uptime: number } | null> {
-  const local = ctx.localDevices.get(deviceId);
-  if (!local) return null;
-
-  try {
-    return await NexoraLan.ping({
-      deviceId,
-      ip: local.ip,
-      port: local.port,
-    });
-  } catch (e) {
-    console.warn('[transport] local ping failed:', e);
-    return null;
-  }
+  return null;
 }
