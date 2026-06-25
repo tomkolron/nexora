@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import NexoraLogo from '@/components/NexoraLogo';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { invoke } from '@tauri-apps/api/core';
@@ -29,6 +29,12 @@ const GoogleIcon = ({ className }: { className?: string }) => (
 
 export default function LoginSignup() {
   const [waiting, setWaiting] = useState(false);
+
+  useEffect(() => {
+    const reset = () => setWaiting(false);
+    window.addEventListener('nexora:oauth-failed', reset);
+    return () => window.removeEventListener('nexora:oauth-failed', reset);
+  }, []);
 
   const handleGoogleLogin = async () => {
     if (waiting) return;

@@ -1,6 +1,8 @@
 stages:
   - test
   - deploy
+  - build-release
+  - publish-release
 
 # ── Test ──────────────────────────────────────────────────────────────────────
 # Catches type errors on every push before anything reaches the server.
@@ -59,3 +61,317 @@ deploy:production:
     - if: $CI_COMMIT_BRANCH == "main"
   environment:
     name: production
+
+# ── Release builds ─────────────────────────────────────────────────────────────
+# Triggered by version tags (v1.2.3) or manually via CI/CD → Pipelines → Run pipeline.
+# For manual runs, set VERSION = v1.2.3 in the pipeline variable input.
+#
+# Required CI/CD variables (Settings → CI/CD → Variables):
+#   TAURI_SIGNING_PRIVATE_KEY          — from: cd app && npm run tauri -- signer generate
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD — password chosen during signer generate
+#   ANDROID_KEYSTORE_BASE64            — base64 of nexora-release.jks
+#   ANDROID_KEY_ALIAS                  — alias used in keytool (e.g. nexora)
+#   ANDROID_KEY_PASSWORD               — key password
+#   ANDROID_STORE_PASSWORD             — keystore password
+#   CF_R2_ACCOUNT_ID                   — Cloudflare account ID
+#   CF_R2_ACCESS_KEY_ID                — R2 API token access key
+#   CF_R2_SECRET_ACCESS_KEY            — R2 API token secret
+#   CF_R2_BUCKET_NAME                  — e.g. nexora-releases
+#   CF_R2_PUBLIC_URL                   — e.g. https://releases.nexora.app (no trailing slash)
+# Optional:
+#   APPLE_CERTIFICATE                  — base64 Developer ID .p12 (macOS signing)
+#   APPLE_CERTIFICATE_PASSWORD         — .p12 export password
+#   APPLE_SIGNING_IDENTITY             — "Developer ID Application: Name (TEAMID)"
+#   APPLE_ID                           — Apple ID email
+#   APPLE_PASSWORD                     — app-specific password from appleid.apple.com
+#   APPLE_TEAM_ID                      — 10-char team ID from developer.apple.com/account
+#   WINDOWS_CERTIFICATE                — base64 .pfx file (Windows Authenticode signing)
+#   WINDOWS_CERTIFICATE_PASSWORD       — .pfx password
+
+# Only run release stage jobs on version tags or manual web triggers.
+.release-rules: &release-rules
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
+    - if: $CI_PIPELINE_SOURCE == "web"
+      when: always
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Linux x86_64 — AppImage + .deb
+# ─────────────────────────────────────────────────────────────────────────────
+release:build:linux:
+  stage: build-release
+  image: ubuntu:22.04
+  tags: [saas-linux-small-amd64]
+  <<: *release-rules
+  variables:
+    DEBIAN_FRONTEND: noninteractive
+    CARGO_HOME: $CI_PROJECT_DIR/.cargo
+  cache:
+    - key: cargo-registry-v1
+      paths: [.cargo/registry, .cargo/git]
+    - key: npm-app-$CI_COMMIT_REF_SLUG
+      paths: [app/node_modules]
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y --no-install-recommends
+        curl ca-certificates build-essential pkg-config
+        libwebkit2gtk-4.1-dev libgtk-3-dev
+        libayatana-appindicator3-dev librsvg2-dev patchelf
+    - curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+    - apt-get install -y nodejs
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
+    - source "$HOME/.cargo/env"
+    - rustup target add x86_64-unknown-linux-gnu
+  script:
+    - source "$HOME/.cargo/env"
+    - cd app && npm ci
+    - npm run tauri build -- --target x86_64-unknown-linux-gnu
+  artifacts:
+    name: linux-x86_64
+    paths:
+      - app/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
+      - app/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
+    expire_in: 1 day
+
+# ─────────────────────────────────────────────────────────────────────────────
+# macOS universal (arm64 + x86_64) — .dmg
+# Requires a GitLab SaaS macOS runner (paid plan) or self-hosted macOS runner.
+# Runner tag: saas-macos-medium-m1 (Sonoma, Apple Silicon)
+# ─────────────────────────────────────────────────────────────────────────────
+release:build:macos:
+  stage: build-release
+  tags: [saas-macos-medium-m1]
+  <<: *release-rules
+  variables:
+    HOMEBREW_NO_AUTO_UPDATE: "1"
+    CARGO_HOME: $CI_PROJECT_DIR/.cargo
+  cache:
+    - key: cargo-registry-v1
+      paths: [.cargo/registry, .cargo/git]
+    - key: npm-app-$CI_COMMIT_REF_SLUG
+      paths: [app/node_modules]
+  before_script:
+    - brew install node@20 2>/dev/null || true
+    - export PATH="/opt/homebrew/opt/node@20/bin:$PATH"
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
+    - source "$HOME/.cargo/env"
+    - rustup target add x86_64-apple-darwin aarch64-apple-darwin
+    # Import Developer ID certificate into a temporary keychain (skipped if secret not set)
+    - |
+      if [ -n "$APPLE_CERTIFICATE" ]; then
+        echo "$APPLE_CERTIFICATE" | base64 --decode > /tmp/cert.p12
+        security create-keychain -p "ci-build" ci-build.keychain
+        security default-keychain -s ci-build.keychain
+        security unlock-keychain -p "ci-build" ci-build.keychain
+        security import /tmp/cert.p12 -k ci-build.keychain \
+          -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+        security set-key-partition-list -S apple-tool:,apple: -s -k "ci-build" ci-build.keychain
+        rm /tmp/cert.p12
+      fi
+  script:
+    - export PATH="/opt/homebrew/opt/node@20/bin:$HOME/.cargo/bin:$PATH"
+    - cd app && npm ci
+    - npm run tauri build -- --target universal-apple-darwin
+  after_script:
+    - security delete-keychain ci-build.keychain 2>/dev/null || true
+  artifacts:
+    name: macos-universal
+    paths:
+      - app/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+      - app/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
+    expire_in: 1 day
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Windows x64 — .msi + NSIS .exe
+# Requires GitLab SaaS Windows runner (saas-windows-amd64-2, beta as of 2025)
+# or a self-hosted Windows runner with Visual Studio 2022 installed.
+# ─────────────────────────────────────────────────────────────────────────────
+release:build:windows:
+  stage: build-release
+  tags: [saas-windows-amd64-2]
+  <<: *release-rules
+  variables:
+    CARGO_HOME: $CI_PROJECT_DIR\.cargo
+  cache:
+    - key: cargo-registry-v1
+      paths: ['.cargo\registry', '.cargo\git']
+    - key: npm-app-windows-$CI_COMMIT_REF_SLUG
+      paths: ['app\node_modules']
+  before_script:
+    - choco install nodejs-lts --version=20.19.0 -y --no-progress
+    - $env:PATH = "C:\Program Files\nodejs;$env:PATH"
+    - Invoke-WebRequest "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe" -OutFile rustup-init.exe
+    - .\rustup-init.exe -y --no-modify-path
+    - $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+    - rustup target add x86_64-pc-windows-msvc
+  script:
+    - $env:PATH = "C:\Program Files\nodejs;$env:USERPROFILE\.cargo\bin;$env:PATH"
+    - Set-Location app; npm ci
+    - npm run tauri build -- --target x86_64-pc-windows-msvc
+    # Sign if WINDOWS_CERTIFICATE secret is set
+    - |
+      if ($env:WINDOWS_CERTIFICATE) {
+        $pfxBytes = [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE)
+        $pfxPath  = "$env:TEMP\cert.pfx"
+        [IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
+        $signtool = Get-Item "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+                    Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+        $bundles  = "src-tauri\target\x86_64-pc-windows-msvc\release\bundle"
+        Get-ChildItem -Path $bundles -Recurse -Include "*.msi","*.exe" | ForEach-Object {
+          & $signtool sign /fd SHA256 /p $env:WINDOWS_CERTIFICATE_PASSWORD `
+            /f $pfxPath /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+        }
+        Remove-Item $pfxPath
+      }
+  artifacts:
+    name: windows-x64
+    paths:
+      - app/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+      - app/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+    expire_in: 1 day
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Android arm64 — signed release APK
+# ─────────────────────────────────────────────────────────────────────────────
+release:build:android:
+  stage: build-release
+  image: eclipse-temurin:17-jdk-jammy
+  tags: [saas-linux-small-amd64]
+  <<: *release-rules
+  variables:
+    DEBIAN_FRONTEND: noninteractive
+    ANDROID_HOME: /opt/android-sdk
+    NDK_VERSION: "27.0.12077973"
+    CARGO_HOME: $CI_PROJECT_DIR/.cargo
+  cache:
+    - key: cargo-registry-v1
+      paths: [.cargo/registry, .cargo/git]
+    - key: android-sdk-ndk-27
+      paths:
+        - /opt/android-sdk/ndk/27.0.12077973
+        - /opt/android-sdk/build-tools/35.0.0
+        - /opt/android-sdk/platforms/android-36
+        - /opt/android-sdk/cmdline-tools
+    - key: npm-app-$CI_COMMIT_REF_SLUG
+      paths: [app/node_modules]
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y --no-install-recommends curl ca-certificates build-essential unzip
+    - curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+    - apt-get install -y nodejs
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
+    - source "$HOME/.cargo/env"
+    - rustup target add aarch64-linux-android
+    # Android SDK (cached after first run)
+    - |
+      if [ ! -f "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+        mkdir -p $ANDROID_HOME/cmdline-tools
+        curl -o /tmp/cmdline-tools.zip \
+          "https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip"
+        unzip -q /tmp/cmdline-tools.zip -d $ANDROID_HOME/cmdline-tools
+        mv $ANDROID_HOME/cmdline-tools/cmdline-tools $ANDROID_HOME/cmdline-tools/latest
+        rm /tmp/cmdline-tools.zip
+      fi
+    - export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+    - yes | sdkmanager --licenses > /dev/null
+    - sdkmanager "ndk;$NDK_VERSION" "build-tools;35.0.0" "platforms;android-36"
+    # Decode release keystore from CI variable
+    - echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.jks
+  script:
+    - source "$HOME/.cargo/env"
+    - export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+    - export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+    - export KEYSTORE_PATH=/tmp/release.jks
+    - cd app && npm ci
+    - npm run tauri -- android build --target aarch64
+    # Rename APK to include version
+    - |
+      VER="${VERSION:-$CI_COMMIT_TAG}"
+      VER="${VER#v}"
+      cp "src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk" \
+         "../nexora-${VER}-android-arm64.apk"
+  artifacts:
+    name: android-arm64
+    paths:
+      - nexora-*-android-arm64.apk
+    expire_in: 1 day
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Publish: upload all artifacts to Cloudflare R2, write latest.json
+# ─────────────────────────────────────────────────────────────────────────────
+release:publish:
+  stage: publish-release
+  image: debian:bookworm-slim
+  <<: *release-rules
+  needs:
+    - job: release:build:linux
+      artifacts: true
+    - job: release:build:macos
+      artifacts: true
+    - job: release:build:windows
+      artifacts: true
+    - job: release:build:android
+      artifacts: true
+  before_script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends awscli
+  script:
+    - VER="${VERSION:-$CI_COMMIT_TAG}"
+    - VER="${VER#v}"
+    - BASE="${CF_R2_PUBLIC_URL}/releases/v${VER}"
+    - ENDPOINT="https://${CF_R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+    # Configure AWS CLI for R2
+    - aws configure set aws_access_key_id "$CF_R2_ACCESS_KEY_ID"
+    - aws configure set aws_secret_access_key "$CF_R2_SECRET_ACCESS_KEY"
+    - aws configure set region auto
+    # Flatten all artifacts into dist/
+    - mkdir -p dist
+    - >
+      find app/src-tauri/target -type f
+      \( -name "*.AppImage" -o -name "*.deb" -o -name "*.dmg"
+         -o -name "*.app.tar.gz" -o -name "*.msi" -o -name "*-setup.exe" \)
+      -exec cp {} dist/ \; 2>/dev/null || true
+    - find . -maxdepth 1 -name "nexora-*.apk" -exec cp {} dist/ \; 2>/dev/null || true
+    - echo "=== Files to publish ===" && ls -lh dist/
+    # Upload all binaries (immutable by version path)
+    - |
+      for f in dist/*; do
+        aws s3 cp "$f" "s3://${CF_R2_BUCKET_NAME}/releases/v${VER}/$(basename "$f")" \
+          --endpoint-url "$ENDPOINT" \
+          --cache-control "public, max-age=31536000, immutable"
+      done
+    # Generate and upload latest.json manifest
+    - |
+      DMG=$(ls dist/*.dmg 2>/dev/null | head -1 | xargs -I{} basename {} 2>/dev/null || echo "")
+      MSI=$(ls dist/*.msi 2>/dev/null | head -1 | xargs -I{} basename {} 2>/dev/null || echo "")
+      NSIS=$(ls dist/*-setup.exe 2>/dev/null | head -1 | xargs -I{} basename {} 2>/dev/null || echo "")
+      APPIMAGE=$(ls dist/*.AppImage 2>/dev/null | head -1 | xargs -I{} basename {} 2>/dev/null || echo "")
+      DEB=$(ls dist/*.deb 2>/dev/null | head -1 | xargs -I{} basename {} 2>/dev/null || echo "")
+      APK=$(ls dist/*.apk 2>/dev/null | head -1 | xargs -I{} basename {} 2>/dev/null || echo "")
+      DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+      url_or_null() { [ -n "$1" ] && echo "\"${BASE}/$1\"" || echo "null"; }
+
+      cat > latest.json <<EOF
+      {
+        "version": "${VER}",
+        "publishedAt": "${DATE}",
+        "downloads": {
+          "macos-universal":       $(url_or_null "$DMG"),
+          "windows-x64-msi":       $(url_or_null "$MSI"),
+          "windows-x64-setup":     $(url_or_null "$NSIS"),
+          "linux-x86_64-appimage": $(url_or_null "$APPIMAGE"),
+          "linux-x86_64-deb":      $(url_or_null "$DEB"),
+          "android-arm64":         $(url_or_null "$APK")
+        }
+      }
+      EOF
+
+      aws s3 cp latest.json "s3://${CF_R2_BUCKET_NAME}/releases/v${VER}/latest.json" \
+        --endpoint-url "$ENDPOINT" --content-type application/json \
+        --cache-control "public, max-age=60"
+      aws s3 cp latest.json "s3://${CF_R2_BUCKET_NAME}/releases/latest.json" \
+        --endpoint-url "$ENDPOINT" --content-type application/json \
+        --cache-control "public, max-age=60"
+
+      echo ""
+      echo "==> Published: ${CF_R2_PUBLIC_URL}/releases/latest.json"
