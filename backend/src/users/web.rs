@@ -262,30 +262,41 @@ pub async fn google_auth_callback(
             ))
             .finish()
     } else if is_tauri {
-        // Tauri Android: Chrome won't follow a 302 redirect to a custom scheme
-        // (com.nexora.app://) — it silently fails. Instead serve an HTML page
-        // that uses window.location to trigger the intent, which Chrome does fire.
-        // The intent-filter in AndroidManifest.xml intercepts com.nexora.app://
-        // and hands the URL to the app's deep-link handler in layout.tsx.
+        // Tauri Android: Chrome blocks JS navigation (window.location.replace) to
+        // custom URL schemes without a user gesture, and also ignores 302 redirects
+        // to them. The reliable fix is the Android Intent URL scheme — Chrome DOES
+        // follow 302 redirects to intent:// and opens the target app directly.
+        // Chrome maps  intent://callback?code=X#Intent;scheme=com.nexora.app;...
+        // to the intent data URI  com.nexora.app://callback?code=X  which Tauri's
+        // deep-link plugin delivers to onOpenUrl / getCurrent.
         let code = uuid::Uuid::new_v4().to_string();
         codes.insert(code.clone(), token).await;
+
+        // Primary redirect: intent:// URL that Chrome follows without a user gesture.
+        let intent_url = format!(
+            "intent://callback?code={code}#Intent;scheme=com.nexora.app;package=com.nexora.app;S.browser_fallback_url=https%3A%2F%2Fnexora.app;end"
+        );
+        // Fallback deep-link for non-Chrome browsers (Firefox, etc.) or manual tap.
         let deep_link = format!("com.nexora.app://callback?code={code}");
         let body = format!(
             r#"<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
-  <title>Signing in…</title>
-  <meta http-equiv="refresh" content="0;url={deep_link}">
+  <title>Signing in to Nexora…</title>
+  <meta http-equiv="refresh" content="0;url={intent_url_html}">
 </head>
-<body>
-  <script>window.location.replace("{deep_link_js}");</script>
-  <p>Redirecting back to Nexora…
-     <a href="{deep_link}">Tap here if not redirected</a></p>
+<body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#0e0f13;color:#9aa1ad">
+  <script>window.location.replace("{intent_url_js}");</script>
+  <div style="text-align:center">
+    <p style="margin-bottom:1.5em">Signing you in to Nexora…</p>
+    <a href="{deep_link_html}" style="color:#7549ff;font-weight:600">Tap here if the app didn't open</a>
+  </div>
 </body>
 </html>"#,
-            deep_link = html_escape(&deep_link),
-            deep_link_js = js_string_escape(&deep_link)
+            intent_url_html = html_escape(&intent_url),
+            intent_url_js = js_string_escape(&intent_url),
+            deep_link_html = html_escape(&deep_link),
         );
         HttpResponse::Ok()
             .content_type("text/html; charset=utf-8")

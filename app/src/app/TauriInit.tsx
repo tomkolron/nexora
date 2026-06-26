@@ -3,7 +3,7 @@
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { listen } from '@tauri-apps/api/event';
-import { onOpenUrl } from '@tauri-apps/plugin-deep-link';
+import { getCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link';
 import { storeSessionToken } from '@/lib/mobileSession';
 
 /**
@@ -63,19 +63,30 @@ export default function TauriInit() {
       if (lastError) {
         console.error('[auth] all exchange attempts failed', lastError);
       }
+      // Notify the login page so it can re-enable the button.
+      window.dispatchEvent(new CustomEvent('nexora:oauth-failed'));
       router.replace('/login');
     }
 
-    // Desktop dev: local HTTP callback server emits this event.
-    const unlistenOAuth = listen<string>('oauth://callback', (e) => handleCode(e.payload));
-
-    // Production / mobile: OS delivers the com.nexora.app:// deep link.
-    const unlistenDeepLink = onOpenUrl((urls) => {
+    function handleDeepLinkUrls(urls: string[]) {
       const url = urls.find((u) => u.startsWith('com.nexora.app://callback'));
       if (!url) return;
       const code = new URL(url).searchParams.get('code');
       if (code) handleCode(code);
-    });
+    }
+
+    // Mobile cold start: app was launched by the deep link intent — onOpenUrl
+    // does not fire for this case; getCurrent() reads the launch intent directly.
+    getCurrent().then((urls) => {
+      if (urls) handleDeepLinkUrls(urls);
+    }).catch(() => {});
+
+    // Desktop dev: local HTTP callback server emits this event.
+    const unlistenOAuth = listen<string>('oauth://callback', (e) => handleCode(e.payload));
+
+    // Mobile warm start: app was already running; OS delivers the deep link via
+    // onNewIntent (Android) / openURL (iOS), which emits deep-link://new-url.
+    const unlistenDeepLink = onOpenUrl(handleDeepLinkUrls);
 
     return () => {
       unlistenOAuth.then((fn) => fn());
