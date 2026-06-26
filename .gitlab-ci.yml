@@ -291,7 +291,7 @@ release:build:android:
     - |
       VER="${VERSION:-$CI_COMMIT_TAG}"
       VER="${VER#v}"
-      cp "src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk" \
+      cp "src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk" \
          "../nexora-${VER}-android-arm64.apk"
   artifacts:
     name: android-arm64
