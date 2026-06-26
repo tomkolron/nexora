@@ -34,7 +34,7 @@ export default function TauriInit() {
       let lastError: unknown = null;
       for (const base of baseCandidates) {
         try {
-          const url = new URL(`/exchange?code=${encodeURIComponent(code)}`, base).toString();
+          const url = `${base.replace(/\/$/, '')}/exchange?code=${encodeURIComponent(code)}`;
           const res = await fetch(url);
           if (res.ok) {
             const { token } = await res.json();

@@ -376,7 +376,7 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
     match require_auth(&req, conn) {
         Ok(user) => {
             let broker = std::env::var("NEXORA_DEVICE_BROKER")
-                .unwrap_or_else(|_| "iot.trackbudget.app".to_string());
+                .unwrap_or_else(|_| "mqtt.trackbudget.app".to_string());
             let port: u16 = std::env::var("NEXORA_DEVICE_MQTT_PORT")
                 .ok()
                 .and_then(|v| v.parse().ok())
