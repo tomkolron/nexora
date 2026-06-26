@@ -324,12 +324,13 @@ release:publish:
     - aws configure set region auto
     # Flatten all artifacts into dist/
     - mkdir -p dist
-    - >
-      find app/src-tauri/target -type f
-      \( -name "*.AppImage" -o -name "*.deb" -o -name "*.dmg"
-         -o -name "*.app.tar.gz" -o -name "*.msi" -o -name "*-setup.exe" \)
-      -exec cp {} dist/ \; 2>/dev/null || true
-    - find . -maxdepth 1 -name "nexora-*.apk" -exec cp {} dist/ \; 2>/dev/null || true
+    - find app/src-tauri/target -type f -name "*.deb"        -exec cp {} dist/ \; 2>/dev/null || true
+    - find app/src-tauri/target -type f -name "*.AppImage"   -exec cp {} dist/ \; 2>/dev/null || true
+    - find app/src-tauri/target -type f -name "*.dmg"        -exec cp {} dist/ \; 2>/dev/null || true
+    - find app/src-tauri/target -type f -name "*.app.tar.gz" -exec cp {} dist/ \; 2>/dev/null || true
+    - find app/src-tauri/target -type f -name "*.msi"        -exec cp {} dist/ \; 2>/dev/null || true
+    - find app/src-tauri/target -type f -name "*-setup.exe"  -exec cp {} dist/ \; 2>/dev/null || true
+    - find . -maxdepth 1 -name "nexora-*.apk"                -exec cp {} dist/ \; 2>/dev/null || true
     - echo "=== Files to publish ===" && ls -lh dist/
     # Upload all binaries (immutable by version path)
     - |
