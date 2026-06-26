@@ -126,11 +126,10 @@ release:build:linux:
   script:
     - source "$CARGO_HOME/env"
     - cd app && npm ci
-    - npm run tauri build -- --target x86_64-unknown-linux-gnu
+    - npm run tauri build -- --target x86_64-unknown-linux-gnu --bundles deb
   artifacts:
     name: linux-x86_64
     paths:
-      - app/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
       - app/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
     expire_in: 1 day
 
