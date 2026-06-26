@@ -402,7 +402,20 @@ release:build:android:
     - export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
     - export KEYSTORE_PATH=/tmp/release.jks
     - cd app && npm ci
+    # Build the Next.js static export explicitly so `out/` exists before Tauri
+    # bundles it. beforeBuildCommand runs it again inside tauri android build,
+    # but it has been unreliable in CI (silent failure leaves out/ missing).
+    - npm run build:export
     - npm run tauri -- android init
+    # `android init` creates gen/android from a template that includes default Tauri
+    # icons. Copy our committed icons over them so the APK uses the Nexora branding.
+    - |
+      for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+        cp src-tauri/icons/android/mipmap-${density}/*.png \
+           src-tauri/gen/android/app/src/main/res/mipmap-${density}/
+      done
+      cp src-tauri/icons/android/values/ic_launcher_background.xml \
+         src-tauri/gen/android/app/src/main/res/values/
     - npm run tauri -- android build --target aarch64
     # Zipalign then sign APK
     - |
