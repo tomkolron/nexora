@@ -601,5 +601,6 @@ Every 30 seconds (background Tokio task):
 
 ### CI/CD (GitLab)
 
-- **Test stage**: TypeScript type-check (`npx tsc --noEmit`) on frontend changes
-- **Deploy stage**: SSH to production, `git pull`, `docker compose up --build -d` (main branch only)
+- **Test stage**: TypeScript type-check (`npm run typecheck`) for frontend changes.
+- **Build stage**: Docker builds for `backend`, `frontend`, `integration_runner` pushed to `registry.gitlab.com/tomkolron/nexora/<service>`. Tags: `<commit-sha>` + `production`.
+- **Deploy stage**: SSH to production, `git fetch --prune`, `docker login`, `docker compose --env-file .env.production pull`, `docker compose up -d --wait --remove-orphans`. No rebuilds on the VPS.

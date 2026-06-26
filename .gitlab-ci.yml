@@ -1,8 +1,117 @@
 stages:
   - test
+  - build
   - deploy
   - build-release
   - publish-release
+
+.docker-build-job: &docker-build-job
+  image: docker:27.1.1
+  services:
+    - name: docker:27.1.1-dind
+      command: ["--tls=false"]
+  variables:
+    DOCKER_DRIVER: overlay2
+    DOCKER_TLS_CERTDIR: ""
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_BUILDKIT: "1"
+  before_script:
+    - docker info
+    - echo "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
+
+build:backend:
+  stage: build
+  extends: [.docker-build-job]
+  rules:
+    - if: '$CI_COMMIT_BRANCH'
+      changes:
+        - backend/**/*
+        - docker-compose.yml
+        - docker-compose.dev.yml
+        - .gitlab-ci.yml
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+  script:
+    - IMAGE="$CI_REGISTRY_IMAGE/backend"
+    - TAG="$CI_COMMIT_SHA"
+    - docker build --pull \
+        --label "org.opencontainers.image.source=$CI_PROJECT_URL" \
+        --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" \
+        --label "nexora.managed=true" \
+        -t "$IMAGE:$TAG" backend
+    - docker push "$IMAGE:$TAG"
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
+        docker tag "$IMAGE:$TAG" "$IMAGE:production"
+        docker push "$IMAGE:production"
+      fi
+
+build:frontend:
+  stage: build
+  extends: [.docker-build-job]
+  rules:
+    - if: '$CI_COMMIT_BRANCH'
+      changes:
+        - frontend/**/*
+        - shared/ui/**/*
+        - docker-compose.yml
+        - docker-compose.dev.yml
+        - .gitlab-ci.yml
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+  script:
+    - set -a
+    - . frontend/.env.production
+    - set +a
+    - IMAGE="$CI_REGISTRY_IMAGE/frontend"
+    - TAG="$CI_COMMIT_SHA"
+    - docker build --pull \
+        --label "org.opencontainers.image.source=$CI_PROJECT_URL" \
+        --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" \
+        --label "nexora.managed=true" \
+        --build-arg NEXT_PUBLIC_API_URL="$NEXT_PUBLIC_API_URL" \
+        --build-arg NEXT_PUBLIC_MQTT_URL="$NEXT_PUBLIC_MQTT_URL" \
+        --build-arg NEXT_PUBLIC_GOOGLE_CLIENT_ID="$NEXT_PUBLIC_GOOGLE_CLIENT_ID" \
+        --build-arg NEXT_PUBLIC_REDIRECT_SIGN_IN="$NEXT_PUBLIC_REDIRECT_SIGN_IN" \
+        --build-arg NEXT_PUBLIC_REDIRECT_SIGN_OUT="$NEXT_PUBLIC_REDIRECT_SIGN_OUT" \
+        --build-arg NEXT_PUBLIC_FORCE_CONNECTED="${NEXT_PUBLIC_FORCE_CONNECTED:-false}" \
+        --build-arg NEXT_PUBLIC_DEVICE_MQTT_PORT="${NEXT_PUBLIC_DEVICE_MQTT_PORT:-1883}" \
+        --build-arg NEXT_PUBLIC_DEVICE_MQTT_BROKER="${NEXT_PUBLIC_DEVICE_MQTT_BROKER:-}" \
+        -f frontend/Dockerfile \
+        -t "$IMAGE:$TAG" .
+    - docker push "$IMAGE:$TAG"
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
+        docker tag "$IMAGE:$TAG" "$IMAGE:production"
+        docker push "$IMAGE:production"
+      fi
+
+build:integration-runner:
+  stage: build
+  extends: [.docker-build-job]
+  rules:
+    - if: '$CI_COMMIT_BRANCH'
+      changes:
+        - backend/integration_runner/**/*
+        - docker-compose.yml
+        - docker-compose.dev.yml
+        - .gitlab-ci.yml
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+  script:
+    - IMAGE="$CI_REGISTRY_IMAGE/integration-runner"
+    - TAG="$CI_COMMIT_SHA"
+    - docker build --pull \
+        --label "org.opencontainers.image.source=$CI_PROJECT_URL" \
+        --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" \
+        --label "nexora.managed=true" \
+        -t "$IMAGE:$TAG" backend/integration_runner
+    - docker push "$IMAGE:$TAG"
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
+        docker tag "$IMAGE:$TAG" "$IMAGE:production"
+        docker push "$IMAGE:production"
+      fi
 
 # ── Test ──────────────────────────────────────────────────────────────────────
 # Catches type errors on every push before anything reaches the server.
@@ -41,6 +150,10 @@ frontend:typecheck:
 deploy:production:
   stage: deploy
   image: alpine:3.20
+  needs:
+    - build:backend
+    - build:frontend
+    - build:integration-runner
   before_script:
     - apk add --no-cache openssh-client
     - eval $(ssh-agent -s)
@@ -48,15 +161,27 @@ deploy:production:
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
   script:
-    - ssh "$DEPLOY_USER@$DEPLOY_HOST"
-        "set -e &&
-        cd $DEPLOY_PATH &&
-        git pull origin main &&
-        docker compose --env-file .env.production down &&
-        sh $DEPLOY_PATH/scripts/cleanup &&
-        docker compose --env-file .env.production build &&
-        docker compose --env-file .env.production up -d --remove-orphans &&
-        echo '==> Done.'"
+    - |
+      BACKEND_IMAGE="$CI_REGISTRY_IMAGE/backend:${CI_COMMIT_SHA}"
+      FRONTEND_IMAGE="$CI_REGISTRY_IMAGE/frontend:${CI_COMMIT_SHA}"
+      INTEGRATION_RUNNER_IMAGE="$CI_REGISTRY_IMAGE/integration-runner:${CI_COMMIT_SHA}"
+      ssh "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'EOF'
+      set -euo pipefail
+      cd "$DEPLOY_PATH"
+      git fetch --prune origin
+      git reset --hard origin/main
+      printf '%s' "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
+      BACKEND_IMAGE="$BACKEND_IMAGE" \
+        FRONTEND_IMAGE="$FRONTEND_IMAGE" \
+        INTEGRATION_RUNNER_IMAGE="$INTEGRATION_RUNNER_IMAGE" \
+        docker compose --env-file .env.production pull backend frontend integration_runner
+      BACKEND_IMAGE="$BACKEND_IMAGE" \
+        FRONTEND_IMAGE="$FRONTEND_IMAGE" \
+        INTEGRATION_RUNNER_IMAGE="$INTEGRATION_RUNNER_IMAGE" \
+        docker compose --env-file .env.production up -d --wait --remove-orphans
+      docker image prune -f --filter "label=nexora.managed=true" --filter "until=168h" || true
+      echo '==> Done.'
+      EOF
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
   environment:
@@ -285,7 +410,20 @@ release:build:android:
     - export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
     - export KEYSTORE_PATH=/tmp/release.jks
     - cd app && npm ci
+    # Build the Next.js static export explicitly so `out/` exists before Tauri
+    # bundles it. beforeBuildCommand runs it again inside tauri android build,
+    # but it has been unreliable in CI (silent failure leaves out/ missing).
+    - npm run build:export
     - npm run tauri -- android init
+    # `android init` creates gen/android from a template that includes default Tauri
+    # icons. Copy our committed icons over them so the APK uses the Nexora branding.
+    - |
+      for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+        cp src-tauri/icons/android/mipmap-${density}/*.png \
+           src-tauri/gen/android/app/src/main/res/mipmap-${density}/
+      done
+      cp src-tauri/icons/android/values/ic_launcher_background.xml \
+         src-tauri/gen/android/app/src/main/res/values/
     - npm run tauri -- android build --target aarch64
     # Zipalign then sign APK
     - |

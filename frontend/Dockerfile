@@ -41,6 +41,8 @@ RUN cd frontend && npm run build
 FROM node:24-alpine
 WORKDIR /app
 
+RUN apk add --no-cache curl
+
 COPY --from=builder /app/frontend/.next/standalone ./
 COPY --from=builder /app/frontend/.next/static ./.next/static
 COPY --from=builder /app/frontend/public ./public
