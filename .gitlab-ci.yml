@@ -120,10 +120,10 @@ release:build:linux:
     - curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
     - apt-get install -y nodejs
     - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
-    - source "$HOME/.cargo/env"
+    - source "$CARGO_HOME/env"
     - rustup target add x86_64-unknown-linux-gnu
   script:
-    - source "$HOME/.cargo/env"
+    - source "$CARGO_HOME/env"
     - cd app && npm ci
     - npm run tauri build -- --target x86_64-unknown-linux-gnu
   artifacts:
@@ -141,7 +141,8 @@ release:build:linux:
 release:build:macos:
   stage: build-release
   tags: [saas-macos-medium-m1]
-  <<: *release-rules
+  rules:
+    - when: never
   variables:
     HOMEBREW_NO_AUTO_UPDATE: "1"
     CARGO_HOME: $CI_PROJECT_DIR/.cargo
@@ -154,7 +155,7 @@ release:build:macos:
     - brew install node@20 2>/dev/null || true
     - export PATH="/opt/homebrew/opt/node@20/bin:$PATH"
     - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
-    - source "$HOME/.cargo/env"
+    - source "$CARGO_HOME/env"
     - rustup target add x86_64-apple-darwin aarch64-apple-darwin
     # Import Developer ID certificate into a temporary keychain (skipped if secret not set)
     - |
@@ -189,7 +190,8 @@ release:build:macos:
 release:build:windows:
   stage: build-release
   tags: [saas-windows-amd64-2]
-  <<: *release-rules
+  rules:
+    - when: never
   variables:
     CARGO_HOME: $CI_PROJECT_DIR\.cargo
   cache:
@@ -260,7 +262,7 @@ release:build:android:
     - curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
     - apt-get install -y nodejs
     - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
-    - source "$HOME/.cargo/env"
+    - source "$CARGO_HOME/env"
     - rustup target add aarch64-linux-android
     # Android SDK (cached after first run)
     - |
@@ -278,7 +280,7 @@ release:build:android:
     # Decode release keystore from CI variable
     - echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.jks
   script:
-    - source "$HOME/.cargo/env"
+    - source "$CARGO_HOME/env"
     - export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
     - export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
     - export KEYSTORE_PATH=/tmp/release.jks
@@ -305,10 +307,6 @@ release:publish:
   <<: *release-rules
   needs:
     - job: release:build:linux
-      artifacts: true
-    - job: release:build:macos
-      artifacts: true
-    - job: release:build:windows
       artifacts: true
     - job: release:build:android
       artifacts: true
