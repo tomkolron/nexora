@@ -287,12 +287,19 @@ release:build:android:
     - cd app && npm ci
     - npm run tauri -- android init
     - npm run tauri -- android build --target aarch64
-    # Rename APK to include version
+    # Sign and rename APK
     - |
       VER="${VERSION:-$CI_COMMIT_TAG}"
       VER="${VER#v}"
-      cp "src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk" \
-         "../nexora-${VER}-android-arm64.apk"
+      UNSIGNED="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
+      SIGNED="../nexora-${VER}-android-arm64.apk"
+      "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+        --ks /tmp/release.jks \
+        --ks-key-alias "$ANDROID_KEY_ALIAS" \
+        --ks-pass "pass:$ANDROID_STORE_PASSWORD" \
+        --key-pass "pass:$ANDROID_KEY_PASSWORD" \
+        --out "$SIGNED" \
+        "$UNSIGNED"
   artifacts:
     name: android-arm64
     paths:
