@@ -275,7 +275,7 @@ release:build:android:
         rm /tmp/cmdline-tools.zip
       fi
     - export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
-    - yes | sdkmanager --licenses > /dev/null
+    - yes | sdkmanager --licenses > /dev/null 2>&1 || true
     - sdkmanager "ndk;$NDK_VERSION" "build-tools;35.0.0" "platforms;android-36"
     # Decode release keystore from CI variable
     - echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.jks
