@@ -154,20 +154,20 @@ deploy:production:
       BACKEND_IMAGE="$CI_REGISTRY_IMAGE/backend:${CI_COMMIT_SHA}"
       FRONTEND_IMAGE="$CI_REGISTRY_IMAGE/frontend:${CI_COMMIT_SHA}"
       INTEGRATION_RUNNER_IMAGE="$CI_REGISTRY_IMAGE/integration-runner:${CI_COMMIT_SHA}"
-      ssh "$DEPLOY_USER@$DEPLOY_HOST" 'sh -s' <<'EOF'
+      DEPLOY_DIR="$DEPLOY_PATH"
+      ssh "$DEPLOY_USER@$DEPLOY_HOST" \
+        BACKEND_IMAGE="$BACKEND_IMAGE" \
+        FRONTEND_IMAGE="$FRONTEND_IMAGE" \
+        INTEGRATION_RUNNER_IMAGE="$INTEGRATION_RUNNER_IMAGE" \
+        DEPLOY_DIR="$DEPLOY_DIR" \
+        'sh -s' <<'EOF'
       set -eu
-      cd "$DEPLOY_PATH"
+      cd "$DEPLOY_DIR"
       git fetch --prune origin
       git reset --hard origin/main
       printf '%s' "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
-      BACKEND_IMAGE="$BACKEND_IMAGE" \
-        FRONTEND_IMAGE="$FRONTEND_IMAGE" \
-        INTEGRATION_RUNNER_IMAGE="$INTEGRATION_RUNNER_IMAGE" \
-        docker compose --env-file .env.production pull backend frontend integration_runner
-      BACKEND_IMAGE="$BACKEND_IMAGE" \
-        FRONTEND_IMAGE="$FRONTEND_IMAGE" \
-        INTEGRATION_RUNNER_IMAGE="$INTEGRATION_RUNNER_IMAGE" \
-        docker compose --env-file .env.production up -d --wait --remove-orphans
+      docker compose --env-file .env.production pull backend frontend integration_runner
+      docker compose --env-file .env.production up -d --wait --remove-orphans
       docker image prune -f --filter "label=nexora.managed=true" --filter "until=168h" || true
       echo '==> Done.'
       EOF
