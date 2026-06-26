@@ -54,6 +54,7 @@ pub async fn mqtt_connect(
     }
 
     let (host, port, tls) = parse_broker_url(&url);
+    log::info!("[MQTT] connecting → {url} (host={host} port={port} tls={tls})");
     let client_id = format!(
         "nexora-app-{}-{}",
         &user_id[..8.min(user_id.len())],

@@ -384,9 +384,11 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
             let tls = std::env::var("NEXORA_DEVICE_MQTT_TLS")
                 .unwrap_or_else(|_| "true".to_string())
                 != "false";
-            // Full WebSocket URL for native clients (port 8883 is blocked through Cloudflare).
+            // Direct MQTTS URL for native clients — iot.trackbudget.app is DNS-only
+            // (not Cloudflare-proxied) so port 8883 is directly reachable.
+            // The web frontend ignores this field and uses NEXT_PUBLIC_MQTT_URL instead.
             let mqtt_url = std::env::var("NEXORA_MQTT_URL")
-                .unwrap_or_else(|_| "wss://mqtt.trackbudget.app/mqtt".to_string());
+                .unwrap_or_else(|_| "mqtts://iot.trackbudget.app:8883".to_string());
             HttpResponse::Ok().json(json!({
                 "id": user.id,
                 "name": user.name,

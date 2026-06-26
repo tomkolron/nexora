@@ -31,6 +31,7 @@ export function useMqtt(
       ?? (brokerHost
         ? `${brokerTls ? 'mqtts' : 'mqtt'}://${brokerHost}:${brokerPort ?? 1883}`
         : (process.env.NEXT_PUBLIC_MQTT_URL ?? 'mqtt://localhost:1883'));
+    console.log('[MQTT] connecting to', brokerUrl);
     let mounted = true;
     const fns: UnlistenFn[] = [];
 
@@ -61,7 +62,7 @@ export function useMqtt(
       invoke('mqtt_disconnect').catch(() => {});
       setConnected(false);
     };
-  }, [userId, mqttSecret, brokerHost, brokerPort, brokerTls]);
+  }, [userId, mqttSecret, brokerHost, brokerPort, brokerTls, mqttUrl]);
 
   const publish = useCallback<MqttPublish>((topic, message) => {
     invoke('mqtt_publish', { topic, payload: message }).catch((e) =>
