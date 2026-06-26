@@ -34,11 +34,8 @@ build:backend:
   script:
     - IMAGE="$CI_REGISTRY_IMAGE/backend"
     - TAG="$CI_COMMIT_SHA"
-    - docker build --pull \
-        --label "org.opencontainers.image.source=$CI_PROJECT_URL" \
-        --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" \
-        --label "nexora.managed=true" \
-        -t "$IMAGE:$TAG" backend
+    - LABEL_ARGS="--label org.opencontainers.image.source=$CI_PROJECT_URL --label org.opencontainers.image.revision=$CI_COMMIT_SHA --label nexora.managed=true"
+    - docker build --pull $LABEL_ARGS -t "$IMAGE:$TAG" backend
     - docker push "$IMAGE:$TAG"
     - |
       if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
@@ -49,6 +46,15 @@ build:backend:
 build:frontend:
   stage: build
   extends: [.docker-build-job]
+  variables:
+    NEXT_PUBLIC_API_URL: https://mqtt.trackbudget.app/api
+    NEXT_PUBLIC_MQTT_URL: wss://mqtt.trackbudget.app/mqtt
+    NEXT_PUBLIC_GOOGLE_CLIENT_ID: 535091647501-8gegu5psed7rd67jepokok7dqmvmair6.apps.googleusercontent.com
+    NEXT_PUBLIC_REDIRECT_SIGN_IN: https://mqtt.trackbudget.app
+    NEXT_PUBLIC_REDIRECT_SIGN_OUT: https://mqtt.trackbudget.app
+    NEXT_PUBLIC_FORCE_CONNECTED: "false"
+    NEXT_PUBLIC_DEVICE_MQTT_PORT: "1883"
+    NEXT_PUBLIC_DEVICE_MQTT_BROKER: ""
   rules:
     - if: '$CI_COMMIT_BRANCH'
       changes:
@@ -60,25 +66,11 @@ build:frontend:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_COMMIT_TAG'
   script:
-    - set -a
-    - . frontend/.env.production
-    - set +a
     - IMAGE="$CI_REGISTRY_IMAGE/frontend"
     - TAG="$CI_COMMIT_SHA"
-    - docker build --pull \
-        --label "org.opencontainers.image.source=$CI_PROJECT_URL" \
-        --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" \
-        --label "nexora.managed=true" \
-        --build-arg NEXT_PUBLIC_API_URL="$NEXT_PUBLIC_API_URL" \
-        --build-arg NEXT_PUBLIC_MQTT_URL="$NEXT_PUBLIC_MQTT_URL" \
-        --build-arg NEXT_PUBLIC_GOOGLE_CLIENT_ID="$NEXT_PUBLIC_GOOGLE_CLIENT_ID" \
-        --build-arg NEXT_PUBLIC_REDIRECT_SIGN_IN="$NEXT_PUBLIC_REDIRECT_SIGN_IN" \
-        --build-arg NEXT_PUBLIC_REDIRECT_SIGN_OUT="$NEXT_PUBLIC_REDIRECT_SIGN_OUT" \
-        --build-arg NEXT_PUBLIC_FORCE_CONNECTED="${NEXT_PUBLIC_FORCE_CONNECTED:-false}" \
-        --build-arg NEXT_PUBLIC_DEVICE_MQTT_PORT="${NEXT_PUBLIC_DEVICE_MQTT_PORT:-1883}" \
-        --build-arg NEXT_PUBLIC_DEVICE_MQTT_BROKER="${NEXT_PUBLIC_DEVICE_MQTT_BROKER:-}" \
-        -f frontend/Dockerfile \
-        -t "$IMAGE:$TAG" .
+    - LABEL_ARGS="--label org.opencontainers.image.source=$CI_PROJECT_URL --label org.opencontainers.image.revision=$CI_COMMIT_SHA --label nexora.managed=true"
+    - BUILD_ARGS="--build-arg NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL --build-arg NEXT_PUBLIC_MQTT_URL=$NEXT_PUBLIC_MQTT_URL --build-arg NEXT_PUBLIC_GOOGLE_CLIENT_ID=$NEXT_PUBLIC_GOOGLE_CLIENT_ID --build-arg NEXT_PUBLIC_REDIRECT_SIGN_IN=$NEXT_PUBLIC_REDIRECT_SIGN_IN --build-arg NEXT_PUBLIC_REDIRECT_SIGN_OUT=$NEXT_PUBLIC_REDIRECT_SIGN_OUT --build-arg NEXT_PUBLIC_FORCE_CONNECTED=$NEXT_PUBLIC_FORCE_CONNECTED --build-arg NEXT_PUBLIC_DEVICE_MQTT_PORT=$NEXT_PUBLIC_DEVICE_MQTT_PORT --build-arg NEXT_PUBLIC_DEVICE_MQTT_BROKER=$NEXT_PUBLIC_DEVICE_MQTT_BROKER"
+    - docker build --pull $LABEL_ARGS $BUILD_ARGS -f frontend/Dockerfile -t "$IMAGE:$TAG" .
     - docker push "$IMAGE:$TAG"
     - |
       if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
@@ -101,11 +93,8 @@ build:integration-runner:
   script:
     - IMAGE="$CI_REGISTRY_IMAGE/integration-runner"
     - TAG="$CI_COMMIT_SHA"
-    - docker build --pull \
-        --label "org.opencontainers.image.source=$CI_PROJECT_URL" \
-        --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" \
-        --label "nexora.managed=true" \
-        -t "$IMAGE:$TAG" backend/integration_runner
+    - LABEL_ARGS="--label org.opencontainers.image.source=$CI_PROJECT_URL --label org.opencontainers.image.revision=$CI_COMMIT_SHA --label nexora.managed=true"
+    - docker build --pull $LABEL_ARGS -t "$IMAGE:$TAG" backend/integration_runner
     - docker push "$IMAGE:$TAG"
     - |
       if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
