@@ -449,7 +449,7 @@ function RoomPageContent() {
   const id = searchParams.get('id') ?? '';
   const router = useRouter();
   const { user } = useGetUser();
-  const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls);
+  const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
   const { localDevices, stateUpdates } = useLocalDevices(user?.id, user?.mqtt_secret);
   const [lanMessages, setLanMessages] = useState<Record<string, string>>({});
   const [, setTick] = useState(0);

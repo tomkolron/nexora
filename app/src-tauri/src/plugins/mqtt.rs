@@ -1,15 +1,13 @@
 use nexora_types::MqttMessage;
-use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
+use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, TlsConfiguration, Transport};
 use std::sync::Arc;
+extern crate rustls;
 use tauri::{AppHandle, Emitter, State};
 use tokio::{sync::Mutex, task::AbortHandle};
 use url::Url;
 
 pub struct MqttState {
     client: Arc<Mutex<Option<AsyncClient>>>,
-    /// AbortHandle for the background event-loop task.
-    /// Stored so we can cancel it on reconnect or explicit disconnect, preventing
-    /// leaked tasks that spin in a 5-second error-sleep loop indefinitely.
     task: Arc<Mutex<Option<AbortHandle>>>,
 }
 
@@ -22,22 +20,14 @@ impl Default for MqttState {
     }
 }
 
-/// Parse an MQTT broker URL into (host, port, tls).
-///
-/// Supports `mqtt://`, `mqtts://`, `ws://`, and `wss://` schemes.
-/// For `mqtt`/`mqtts` the port is taken verbatim from the URL (or defaulted to
-/// 1883/8883). For WebSocket schemes the port is also taken verbatim — no
-/// heuristic remapping is applied.
-fn ws_to_tcp(url: &str) -> (String, u16, bool) {
+fn parse_broker_url(url: &str) -> (String, u16, bool) {
     if let Ok(u) = Url::parse(url) {
         let host = u.host_str().unwrap_or("localhost").to_string();
         match u.scheme() {
-            "mqtt" => return (host, u.port().unwrap_or(1883), false),
+            "mqtt"  => return (host, u.port().unwrap_or(1883), false),
             "mqtts" => return (host, u.port().unwrap_or(8883), true),
-            // WebSocket MQTT: pass the port through to the TCP broker directly.
-            // The broker must be reachable on the same port via plain TCP.
-            "ws" => return (host, u.port().unwrap_or(1883), false),
-            "wss" => return (host, u.port().unwrap_or(8883), true),
+            "ws"    => return (host, u.port().unwrap_or(1883), false),
+            "wss"   => return (host, u.port().unwrap_or(8883), true),
             _ => {}
         }
     }
@@ -53,12 +43,9 @@ pub async fn mqtt_connect(
     app: AppHandle,
     state: State<'_, MqttState>,
 ) -> Result<(), String> {
-    // Abort any existing event-loop task before disconnecting the old client,
-    // so the task doesn't keep the error-sleep loop running after we drop the client.
     if let Some(handle) = state.task.lock().await.take() {
         handle.abort();
     }
-
     {
         let mut guard = state.client.lock().await;
         if let Some(old) = guard.take() {
@@ -66,7 +53,7 @@ pub async fn mqtt_connect(
         }
     }
 
-    let (host, port, tls) = ws_to_tcp(&url);
+    let (host, port, tls) = parse_broker_url(&url);
     let client_id = format!(
         "nexora-app-{}-{}",
         &user_id[..8.min(user_id.len())],
@@ -79,7 +66,12 @@ pub async fn mqtt_connect(
     mqtt_opts.set_clean_session(true);
 
     if tls {
-        mqtt_opts.set_transport(rumqttc::Transport::tls_with_default_config());
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        mqtt_opts.set_transport(Transport::Tls(TlsConfiguration::Rustls(Arc::new(config))));
     }
 
     let (client, mut event_loop) = AsyncClient::new(mqtt_opts, 64);
@@ -140,7 +132,6 @@ pub async fn mqtt_publish(
 
 #[tauri::command]
 pub async fn mqtt_disconnect(state: State<'_, MqttState>) -> Result<(), String> {
-    // Abort the event-loop task first so it stops polling immediately.
     if let Some(handle) = state.task.lock().await.take() {
         handle.abort();
     }

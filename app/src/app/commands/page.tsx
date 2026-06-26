@@ -16,7 +16,7 @@ import {
 
 export default function CommandsPage() {
   const { user, isLoading } = useGetUser();
-  const { messages, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls);
+  const { messages, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
 
   const [rooms, setRooms] = useState<Template[]>([]);
   const [dashboards, setDashboards] = useState<Record<string, DeviceDashboard>>({});

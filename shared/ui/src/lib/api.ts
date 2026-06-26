@@ -34,6 +34,7 @@ export type User = {
   mqtt_broker: string;
   mqtt_port: number;
   mqtt_tls: boolean;
+  mqtt_url?: string;
 };
 
 export const useGetUser = () => {

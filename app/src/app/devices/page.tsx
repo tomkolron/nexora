@@ -28,7 +28,7 @@ type ProvPhase = 'idle' | 'scanning' | 'connected' | 'sending' | 'done' | 'error
 
 export default function DevicesPage() {
   const { user } = useGetUser();
-  const { messages, timestamps, connected, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls);
+  const { messages, timestamps, connected, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
 
   const [devices, setDevices] = useState<ManagedDevice[]>([]);
   const [rooms, setRooms] = useState<Template[]>([]);

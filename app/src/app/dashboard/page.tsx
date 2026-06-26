@@ -25,7 +25,7 @@ import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } fr
 
 export default function DashboardPage() {
   const { user, isLoading } = useGetUser();
-  const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls);
+  const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
   const { localDevices, stateUpdates } = useLocalDevices(user?.id, user?.mqtt_secret);
   const [, setTick] = useState(0);
   useEffect(() => {

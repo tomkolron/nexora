@@ -376,7 +376,7 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
     match require_auth(&req, conn) {
         Ok(user) => {
             let broker = std::env::var("NEXORA_DEVICE_BROKER")
-                .unwrap_or_else(|_| "mqtt.trackbudget.app".to_string());
+                .unwrap_or_else(|_| "iot.trackbudget.app".to_string());
             let port: u16 = std::env::var("NEXORA_DEVICE_MQTT_PORT")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -384,6 +384,9 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
             let tls = std::env::var("NEXORA_DEVICE_MQTT_TLS")
                 .unwrap_or_else(|_| "true".to_string())
                 != "false";
+            // Full WebSocket URL for native clients (port 8883 is blocked through Cloudflare).
+            let mqtt_url = std::env::var("NEXORA_MQTT_URL")
+                .unwrap_or_else(|_| "wss://mqtt.trackbudget.app/mqtt".to_string());
             HttpResponse::Ok().json(json!({
                 "id": user.id,
                 "name": user.name,
@@ -394,6 +397,7 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
                 "mqtt_broker": broker,
                 "mqtt_port": port,
                 "mqtt_tls": tls,
+                "mqtt_url": mqtt_url,
             }))
         }
         Err(r) => r,

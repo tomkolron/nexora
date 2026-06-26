@@ -3526,6 +3526,7 @@ dependencies = [
  "nexora-types",
  "reqwest 0.12.28",
  "rumqttc",
+ "rustls 0.22.4",
  "serde",
  "serde_json",
  "sha2",
@@ -3540,6 +3541,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

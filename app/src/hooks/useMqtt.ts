@@ -17,6 +17,7 @@ export function useMqtt(
   brokerHost?: string,
   brokerPort?: number,
   brokerTls?: boolean,
+  mqttUrl?: string,
 ) {
   const [connected, setConnected] = useState(false);
   const [messages, setMessages] = useState<Messages>({});
@@ -26,9 +27,10 @@ export function useMqtt(
   useEffect(() => {
     if (!userId || !mqttSecret) return;
 
-    const brokerUrl = brokerHost
-      ? `${brokerTls ? 'mqtts' : 'mqtt'}://${brokerHost}:${brokerPort ?? 1883}`
-      : (process.env.NEXT_PUBLIC_MQTT_URL ?? 'mqtt://localhost:1883');
+    const brokerUrl = mqttUrl
+      ?? (brokerHost
+        ? `${brokerTls ? 'mqtts' : 'mqtt'}://${brokerHost}:${brokerPort ?? 1883}`
+        : (process.env.NEXT_PUBLIC_MQTT_URL ?? 'mqtt://localhost:1883'));
     let mounted = true;
     const fns: UnlistenFn[] = [];
 
