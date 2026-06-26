@@ -54,7 +54,7 @@
 ### Phase 3 – Compose & Repository Updates
 - Update `docker-compose.yml` so services use `image:` references (`BACKEND_IMAGE`, `FRONTEND_IMAGE`, `INTEGRATION_RUNNER_IMAGE`) with defaults pointing to `registry.gitlab.com/tomkolron/nexora/...:production`.
 - Keep the standalone `docker-compose.dev.yml` for local builds; production relies solely on pulled images.
-- Add a `frontend` healthcheck (`curl -sf http://localhost:3000/api/health`) so `docker compose up --wait` blocks until Next.js is ready.
+- Add a `frontend` healthcheck (`curl -sf http://localhost:3000/`) so `docker compose up --wait` blocks until Next.js is ready.
 
 ### Phase 4 – Deployment Validation
 - Dry-run the new pipeline against a staging VPS (or temporary namespace) to verify registry auth, image pulls, and compose behavior.
