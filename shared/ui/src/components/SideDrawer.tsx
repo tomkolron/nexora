@@ -63,7 +63,7 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
         transition: 'transform 0.22s cubic-bezier(0.4,0,0.2,1)',
       }}>
         <div style={{
-          padding: '17px 18px 14px',
+          padding: 'calc(17px + env(safe-area-inset-top, 0px)) 18px 14px',
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           borderBottom: '2px solid #21242c', flexShrink: 0,
         }}>
@@ -101,7 +101,7 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
             type="button"
             onClick={handleSignOut}
             style={{
-              margin: 'auto 12px 12px',
+              margin: 'auto 12px calc(12px + env(safe-area-inset-bottom, 0px))',
               padding: '12px 0',
               borderRadius: 10,
               border: '2px solid rgba(239,122,110,0.45)',
