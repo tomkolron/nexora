@@ -287,19 +287,21 @@ release:build:android:
     - cd app && npm ci
     - npm run tauri -- android init
     - npm run tauri -- android build --target aarch64
-    # Sign and rename APK
+    # Zipalign then sign APK
     - |
       VER="${VERSION:-$CI_COMMIT_TAG}"
       VER="${VER#v}"
       UNSIGNED="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
+      ALIGNED="/tmp/nexora-aligned.apk"
       SIGNED="../nexora-${VER}-android-arm64.apk"
+      "$ANDROID_HOME/build-tools/35.0.0/zipalign" -f -v 4 "$UNSIGNED" "$ALIGNED"
       "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
         --ks /tmp/release.jks \
         --ks-key-alias "$ANDROID_KEY_ALIAS" \
         --ks-pass "pass:$ANDROID_STORE_PASSWORD" \
         --key-pass "pass:$ANDROID_KEY_PASSWORD" \
         --out "$SIGNED" \
-        "$UNSIGNED"
+        "$ALIGNED"
   artifacts:
     name: android-arm64
     paths:
