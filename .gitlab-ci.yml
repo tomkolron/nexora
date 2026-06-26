@@ -154,8 +154,8 @@ deploy:production:
       BACKEND_IMAGE="$CI_REGISTRY_IMAGE/backend:${CI_COMMIT_SHA}"
       FRONTEND_IMAGE="$CI_REGISTRY_IMAGE/frontend:${CI_COMMIT_SHA}"
       INTEGRATION_RUNNER_IMAGE="$CI_REGISTRY_IMAGE/integration-runner:${CI_COMMIT_SHA}"
-      ssh "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'EOF'
-      set -euo pipefail
+      ssh "$DEPLOY_USER@$DEPLOY_HOST" 'sh -s' <<'EOF'
+      set -eu
       cd "$DEPLOY_PATH"
       git fetch --prune origin
       git reset --hard origin/main
