@@ -285,6 +285,7 @@ release:build:android:
     - export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
     - export KEYSTORE_PATH=/tmp/release.jks
     - cd app && npm ci
+    - npm run tauri -- android init
     - npm run tauri -- android build --target aarch64
     # Rename APK to include version
     - |
