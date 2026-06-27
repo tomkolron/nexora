@@ -364,6 +364,11 @@ release:build:android:
     ANDROID_HOME: /opt/android-sdk
     NDK_VERSION: "27.0.12077973"
     CARGO_HOME: $CI_PROJECT_DIR/.cargo
+    NEXT_PUBLIC_API_URL: https://mqtt.trackbudget.app/api
+    NEXT_PUBLIC_MQTT_URL: wss://mqtt.trackbudget.app/mqtt
+    NEXT_PUBLIC_ENV: production
+    NEXT_PUBLIC_FORCE_CONNECTED: "false"
+    NEXT_PUBLIC_OAUTH_COMPLETE_URL: https://nexora.app/auth/oauth-complete
   cache:
     - key: cargo-registry-v1
       paths: [.cargo/registry, .cargo/git]
@@ -405,9 +410,6 @@ release:build:android:
     - export KEYSTORE_PATH=/tmp/release.jks
     - cd app
     - npm ci
-    - set -a
-    - . ./.env.production
-    - set +a
     # Build the Next.js static export explicitly so `out/` exists before Tauri
     # bundles it. beforeBuildCommand runs it again inside tauri android build,
     # but it has been unreliable in CI (silent failure leaves out/ missing).
