@@ -406,7 +406,7 @@ release:build:android:
     - cd app
     - npm ci
     - set -a
-    - . .env.production
+    - . ./.env.production
     - set +a
     # Build the Next.js static export explicitly so `out/` exists before Tauri
     # bundles it. beforeBuildCommand runs it again inside tauri android build,
