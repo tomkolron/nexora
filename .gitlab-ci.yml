@@ -403,7 +403,11 @@ release:build:android:
     - export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
     - export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
     - export KEYSTORE_PATH=/tmp/release.jks
-    - cd app && npm ci
+    - cd app
+    - npm ci
+    - set -a
+    - . .env.production
+    - set +a
     # Build the Next.js static export explicitly so `out/` exists before Tauri
     # bundles it. beforeBuildCommand runs it again inside tauri android build,
     # but it has been unreliable in CI (silent failure leaves out/ missing).
