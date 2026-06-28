@@ -10,6 +10,7 @@ const links = [
   { href: '/rooms', label: 'Rooms' },
   { href: '/devices', label: 'Devices' },
   { href: '/integrations', label: 'Integrations' },
+  { href: '/download', label: 'Download' },
 ];
 
 export default function NavBar() {
