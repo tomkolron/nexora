@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { href: '/rooms', label: 'Rooms' },
   { href: '/devices', label: 'Devices' },
   { href: '/integrations', label: 'Integrations' },
+  { href: '/download', label: 'Download' },
 ];
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
