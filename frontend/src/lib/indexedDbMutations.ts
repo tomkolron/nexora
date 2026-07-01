@@ -6,22 +6,73 @@ import type { CreateComponentInput, ManagedDevice, Template, TemplateComponent }
 
 const DB_NAME = 'nexora-local-first';
 const DB_VERSION = 1;
+const LAST_SYNC_KEY = 'nexora:lastSyncedAt';
 const SYNC_COMPLETE_EVENT = 'nexora:sync-complete';
 
-type StoreName = 'templates' | 'components' | 'devices' | 'commands' | 'dirty';
-type DirtyKind = 'templates' | 'components' | 'devices' | 'commands';
+const DATA_STORES = ['templates', 'components', 'devices', 'commands'] as const;
+const ALL_STORES = [...DATA_STORES, 'dirty'] as const;
 
-type DirtyRecord = { id: string; kind: DirtyKind };
-type SnapshotCommand = Omit<CommandRecord, 'actions'> & { actions: string | Record<string, unknown>; created_at?: string };
-type Snapshot = {
+type DataStoreName = typeof DATA_STORES[number];
+type StoreName = typeof ALL_STORES[number];
+type DirtyKind = DataStoreName;
+
+type DirtyRecord = {
+  id: string;
+  kind: DirtyKind;
+  entityId: string;
+  deleted?: boolean;
+};
+
+type SnapshotCommand = Omit<CommandRecord, 'actions'> & {
+  actions: string | Record<string, unknown>;
+  created_at?: string;
+};
+
+type SyncResponse = {
   server_time: string;
   templates: Template[];
   components: TemplateComponent[];
   devices: ManagedDevice[];
   commands: SnapshotCommand[];
+  tombstones?: Array<{ kind: string; entity_id: string }>;
+};
+
+type PushPayload = {
+  templates: Array<{ id: string; name: string; position: number }>;
+  components: Array<{
+    id: string;
+    template_id: string;
+    component_type: TemplateComponent['component_type'];
+    label: string;
+    topic_suffix: string;
+    cmd_suffix: string | null;
+    config: string;
+    grid_x: number;
+    grid_y: number;
+    grid_w: number;
+    grid_h: number;
+  }>;
+  devices: Array<{ id: string; name: string; template_id: string | null }>;
+  commands: Array<{
+    id: string;
+    name: string;
+    icon: string;
+    color: string;
+    actions: string;
+    show_on_home: boolean;
+  }>;
+  deletes: Array<{ kind: DirtyKind; id: string }>;
 };
 
 const now = () => new Date().toISOString();
+
+function dirtyKey(kind: DirtyKind, entityId: string) {
+  return `${kind}:${entityId}`;
+}
+
+function isDataStore(value: string): value is DataStoreName {
+  return DATA_STORES.includes(value as DataStoreName);
+}
 
 function parseActions(actions: string | Record<string, unknown>): Record<string, unknown> {
   if (typeof actions !== 'string') return actions;
@@ -51,43 +102,71 @@ let dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
+
   dbPromise = new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
+
     request.onupgradeneeded = () => {
       const db = request.result;
-      for (const store of ['templates', 'components', 'devices', 'commands', 'dirty'] as StoreName[]) {
-        if (!db.objectStoreNames.contains(store)) db.createObjectStore(store, { keyPath: 'id' });
+      for (const store of ALL_STORES) {
+        if (!db.objectStoreNames.contains(store)) {
+          db.createObjectStore(store, { keyPath: 'id' });
+        }
       }
     };
+
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
+
   return dbPromise;
 }
 
 async function getAll<T>(storeName: StoreName): Promise<T[]> {
   const db = await openDb();
-  return requestToPromise<T[]>(db.transaction(storeName, 'readonly').objectStore(storeName).getAll());
+  const store = db.transaction(storeName, 'readonly').objectStore(storeName);
+  return requestToPromise<T[]>(store.getAll());
 }
 
 async function getOne<T>(storeName: StoreName, id: string): Promise<T | undefined> {
   const db = await openDb();
-  return requestToPromise<T | undefined>(db.transaction(storeName, 'readonly').objectStore(storeName).get(id));
+  const store = db.transaction(storeName, 'readonly').objectStore(storeName);
+  return requestToPromise<T | undefined>(store.get(id));
 }
 
-async function putLocal<T extends { id: string }>(storeName: StoreName, record: T, dirtyKind?: DirtyKind): Promise<void> {
+async function putRecord<T extends { id: string }>(storeName: DataStoreName, record: T, dirtyKind?: DirtyKind) {
   const db = await openDb();
   const stores: StoreName[] = dirtyKind ? [storeName, 'dirty'] : [storeName];
   const tx = db.transaction(stores, 'readwrite');
+
   tx.objectStore(storeName).put(record);
-  if (dirtyKind) tx.objectStore('dirty').put({ id: `${dirtyKind}:${record.id}`, kind: dirtyKind });
+  if (dirtyKind) {
+    tx.objectStore('dirty').put({ id: dirtyKey(dirtyKind, record.id), kind: dirtyKind, entityId: record.id });
+  }
+
   await txDone(tx);
 }
 
-async function deleteLocal(storeName: StoreName, id: string): Promise<void> {
+async function deleteRecord(storeName: DataStoreName, id: string, dirtyKind?: DirtyKind) {
   const db = await openDb();
-  const tx = db.transaction(storeName, 'readwrite');
+  const stores: StoreName[] = dirtyKind ? [storeName, 'dirty'] : [storeName];
+  const tx = db.transaction(stores, 'readwrite');
+
   tx.objectStore(storeName).delete(id);
+  if (dirtyKind) {
+    tx.objectStore('dirty').put({ id: dirtyKey(dirtyKind, id), kind: dirtyKind, entityId: id, deleted: true });
+  }
+
+  await txDone(tx);
+}
+
+async function removeDirtyRecords(records: DirtyRecord[]) {
+  const db = await openDb();
+  const tx = db.transaction('dirty', 'readwrite');
+  const dirtyStore = tx.objectStore('dirty');
+
+  for (const record of records) dirtyStore.delete(record.id);
+
   await txDone(tx);
 }
 
@@ -97,194 +176,297 @@ async function currentUserId(): Promise<string> {
   return res.data.id as string;
 }
 
-async function pushDirty(): Promise<void> {
+function toPushTemplate(template: Template): PushPayload['templates'][number] {
+  return { id: template.id, name: template.name, position: template.position };
+}
+
+function toPushComponent(component: TemplateComponent): PushPayload['components'][number] {
+  return {
+    id: component.id,
+    template_id: component.template_id,
+    component_type: component.component_type,
+    label: component.label,
+    topic_suffix: component.topic_suffix,
+    cmd_suffix: component.cmd_suffix,
+    config: component.config,
+    grid_x: component.grid_x,
+    grid_y: component.grid_y,
+    grid_w: component.grid_w,
+    grid_h: component.grid_h,
+  };
+}
+
+function toPushDevice(device: ManagedDevice): PushPayload['devices'][number] {
+  return { id: device.id, name: device.name, template_id: device.template_id };
+}
+
+function toPushCommand(command: CommandRecord): PushPayload['commands'][number] {
+  return {
+    id: command.id,
+    name: command.name,
+    icon: command.icon,
+    color: command.color,
+    actions: JSON.stringify(command.actions),
+    show_on_home: command.show_on_home,
+  };
+}
+
+async function recordsForPush<T>(dirty: DirtyRecord[], kind: DirtyKind, store: DataStoreName): Promise<T[]> {
+  const records = await Promise.all(
+    dirty
+      .filter(record => record.kind === kind && !record.deleted)
+      .map(record => getOne<T>(store, record.entityId))
+  );
+
+  const present: T[] = [];
+  for (const record of records) {
+    if (record) present.push(record);
+  }
+  return present;
+}
+
+async function buildPushPayload(dirty: DirtyRecord[]): Promise<PushPayload> {
+  const [templates, components, devices, commands] = await Promise.all([
+    recordsForPush<Template>(dirty, 'templates', 'templates'),
+    recordsForPush<TemplateComponent>(dirty, 'components', 'components'),
+    recordsForPush<ManagedDevice>(dirty, 'devices', 'devices'),
+    recordsForPush<CommandRecord>(dirty, 'commands', 'commands'),
+  ]);
+
+  return {
+    templates: templates.map(toPushTemplate),
+    components: components.map(toPushComponent),
+    devices: devices.map(toPushDevice),
+    commands: commands.map(toPushCommand),
+    deletes: dirty
+      .filter(record => record.deleted)
+      .map(record => ({ kind: record.kind, id: record.entityId })),
+  };
+}
+
+async function pushDirty() {
   const dirty = await getAll<DirtyRecord>('dirty');
   if (dirty.length === 0) return;
 
-  const [templates, components, devices, commands] = await Promise.all([
-    Promise.all(dirty.filter(d => d.kind === 'templates').map(d => getOne<Template>('templates', d.id.split(':')[1]))),
-    Promise.all(dirty.filter(d => d.kind === 'components').map(d => getOne<TemplateComponent>('components', d.id.split(':')[1]))),
-    Promise.all(dirty.filter(d => d.kind === 'devices').map(d => getOne<ManagedDevice>('devices', d.id.split(':')[1]))),
-    Promise.all(dirty.filter(d => d.kind === 'commands').map(d => getOne<CommandRecord>('commands', d.id.split(':')[1]))),
-  ]);
-
+  const payload = await buildPushPayload(dirty);
   const { api } = await import('@nexora/ui/lib/api');
-  await api.post('/sync/push', {
-    templates: templates.filter(Boolean).map(t => ({ id: t!.id, name: t!.name, position: t!.position })),
-    components: components.filter(Boolean).map(c => ({
-      id: c!.id,
-      template_id: c!.template_id,
-      component_type: c!.component_type,
-      label: c!.label,
-      topic_suffix: c!.topic_suffix,
-      cmd_suffix: c!.cmd_suffix,
-      config: c!.config,
-      grid_x: c!.grid_x,
-      grid_y: c!.grid_y,
-      grid_w: c!.grid_w,
-      grid_h: c!.grid_h,
-    })),
-    devices: devices.filter(Boolean).map(d => ({ id: d!.id, name: d!.name, template_id: d!.template_id })),
-    commands: commands.filter(Boolean).map(c => ({
-      id: c!.id,
-      name: c!.name,
-      icon: c!.icon,
-      color: c!.color,
-      actions: JSON.stringify(c!.actions),
-      show_on_home: c!.show_on_home,
-    })),
-  });
+  await api.post('/sync/push', payload);
+  await removeDirtyRecords(dirty);
+}
+
+async function fetchChangesOrSnapshot(): Promise<{ data: SyncResponse; wasSnapshot: boolean }> {
+  const { api } = await import('@nexora/ui/lib/api');
+  const since = window.localStorage.getItem(LAST_SYNC_KEY);
+
+  if (!since) {
+    const res = await api.get('/sync/snapshot');
+    return { data: res.data as SyncResponse, wasSnapshot: true };
+  }
+
+  const res = await api.get('/sync/changes', { params: { since } });
+  return { data: res.data as SyncResponse, wasSnapshot: false };
+}
+
+async function applySyncResponse(sync: SyncResponse, wasSnapshot: boolean) {
+  const dirty = await getAll<DirtyRecord>('dirty');
+  if (dirty.length > 0) return;
 
   const db = await openDb();
-  const tx = db.transaction('dirty', 'readwrite');
-  tx.objectStore('dirty').clear();
+  const tx = db.transaction(DATA_STORES, 'readwrite');
+
+  if (wasSnapshot) {
+    for (const storeName of DATA_STORES) tx.objectStore(storeName).clear();
+  }
+
+  for (const template of sync.templates) tx.objectStore('templates').put(template);
+  for (const component of sync.components) tx.objectStore('components').put({ ...component, config: component.config ?? '{}' });
+  for (const device of sync.devices) tx.objectStore('devices').put(device);
+  for (const command of sync.commands) tx.objectStore('commands').put({ ...command, actions: parseActions(command.actions) });
+
+  for (const tombstone of sync.tombstones ?? []) {
+    if (isDataStore(tombstone.kind)) {
+      tx.objectStore(tombstone.kind).delete(tombstone.entity_id);
+    }
+  }
+
   await txDone(tx);
+  window.localStorage.setItem(LAST_SYNC_KEY, sync.server_time);
+  window.dispatchEvent(new CustomEvent(SYNC_COMPLETE_EVENT));
 }
 
 export async function syncIndexedDbNow(): Promise<void> {
-  await pushDirty().catch(e => console.warn('[web-sync] push failed, continuing with pull:', e));
-  const { api } = await import('@nexora/ui/lib/api');
-  const res = await api.get('/sync/snapshot');
-  const snap = res.data as Snapshot;
-  const db = await openDb();
-  const tx = db.transaction(['templates', 'components', 'devices', 'commands'], 'readwrite');
-  for (const storeName of ['templates', 'components', 'devices', 'commands'] as const) tx.objectStore(storeName).clear();
-  snap.templates.forEach(t => tx.objectStore('templates').put(t));
-  snap.components.forEach(c => tx.objectStore('components').put({ ...c, config: c.config ?? '{}' }));
-  snap.devices.forEach(d => tx.objectStore('devices').put(d));
-  snap.commands.forEach(c => tx.objectStore('commands').put({ ...c, actions: parseActions(c.actions) }));
-  await txDone(tx);
-  window.dispatchEvent(new CustomEvent(SYNC_COMPLETE_EVENT));
+  try {
+    await pushDirty();
+  } catch (e) {
+    console.warn('[web-sync] push failed, skipping pull:', e);
+    return;
+  }
+
+  const { data, wasSnapshot } = await fetchChangesOrSnapshot();
+  await applySyncResponse(data, wasSnapshot);
 }
 
 function pushDirtyBg() {
   pushDirty().catch(e => console.warn('[web-sync] push_dirty failed:', e));
 }
 
+async function listTemplates() {
+  return (await getAll<Template>('templates')).sort((a, b) => a.position - b.position);
+}
+
+async function getTemplate(id: string) {
+  const template = await getOne<Template>('templates', id);
+  if (!template) throw new Error(`Template not found: ${id}`);
+
+  const components = (await getAll<TemplateComponent>('components'))
+    .filter(component => component.template_id === id);
+
+  return { template, components };
+}
+
+async function createTemplate(name: string) {
+  const rooms = await listTemplates();
+  const position = rooms.length > 0 ? Math.max(...rooms.map(room => room.position)) + 1 : 0;
+  const template = { id: crypto.randomUUID(), user_id: await currentUserId(), name, created_at: now(), position };
+
+  await putRecord('templates', template, 'templates');
+  pushDirtyBg();
+  return template;
+}
+
+async function updateTemplate(id: string, name: string) {
+  const template = await getOne<Template>('templates', id);
+  if (!template) return;
+
+  await putRecord('templates', { ...template, name }, 'templates');
+  pushDirtyBg();
+}
+
+async function reorderHome(ids: string[]) {
+  const roomIds = ids.filter(id => id !== 'commands');
+  const rooms = await getAll<Template>('templates');
+
+  await Promise.all(roomIds.map((id, position) => {
+    const room = rooms.find(candidate => candidate.id === id);
+    return room ? putRecord('templates', { ...room, position }, 'templates') : Promise.resolve();
+  }));
+
+  const { api } = await import('@nexora/ui/lib/api');
+  api.put('/templates/reorder', { ids }).catch(() => {});
+  pushDirtyBg();
+}
+
+async function createComponent(templateId: string, input: CreateComponentInput) {
+  const component: TemplateComponent = {
+    id: crypto.randomUUID(),
+    template_id: templateId,
+    component_type: input.component_type,
+    label: input.label,
+    topic_suffix: input.topic_suffix,
+    cmd_suffix: input.cmd_suffix ?? null,
+    config: input.config ?? '{}',
+    grid_x: input.grid_x ?? 0,
+    grid_y: input.grid_y ?? 0,
+    grid_w: input.grid_w ?? 2,
+    grid_h: input.grid_h ?? 2,
+    created_at: now(),
+  };
+
+  await putRecord('components', component, 'components');
+  pushDirtyBg();
+  return component;
+}
+
+async function updateComponent(id: string, input: CreateComponentInput) {
+  const component = await getOne<TemplateComponent>('components', id);
+  if (!component) return;
+
+  await putRecord('components', {
+    ...component,
+    ...input,
+    cmd_suffix: input.cmd_suffix ?? null,
+    config: input.config ?? '{}',
+  }, 'components');
+  pushDirtyBg();
+}
+
+async function createDevice(name: string, templateId?: string | null) {
+  const device = {
+    id: crypto.randomUUID(),
+    user_id: await currentUserId(),
+    name,
+    template_id: templateId ?? null,
+    created_at: now(),
+  };
+
+  await putRecord('devices', device, 'devices');
+  pushDirtyBg();
+  return device;
+}
+
+async function updateDevice(id: string, name: string, templateId?: string | null) {
+  const device = await getOne<ManagedDevice>('devices', id);
+  if (!device) return;
+
+  await putRecord('devices', { ...device, name, template_id: templateId ?? null }, 'devices');
+  pushDirtyBg();
+}
+
+async function decommissionDevice(id: string) {
+  const device = await getOne<ManagedDevice>('devices', id);
+  if (!device) return;
+
+  await putRecord('devices', { ...device, template_id: null }, 'devices');
+  pushDirtyBg();
+}
+
+async function listCommands() {
+  return (await getAll<CommandRecord>('commands')).sort((a, b) =>
+    (a.created_at ?? '').localeCompare(b.created_at ?? '') || a.id.localeCompare(b.id)
+  );
+}
+
+async function createCommand(input: CommandInput) {
+  const command = { id: crypto.randomUUID(), user_id: await currentUserId(), created_at: now(), ...input };
+
+  await putRecord('commands', command, 'commands');
+  pushDirtyBg();
+  return command;
+}
+
+async function updateCommand(id: string, input: CommandInput) {
+  const command = await getOne<CommandRecord>('commands', id);
+  if (!command) return;
+
+  await putRecord('commands', { ...command, ...input }, 'commands');
+  pushDirtyBg();
+}
+
+async function deleteAndPush(storeName: DataStoreName, id: string) {
+  await deleteRecord(storeName, id, storeName);
+  pushDirtyBg();
+  window.dispatchEvent(new CustomEvent(SYNC_COMPLETE_EVENT));
+}
+
 const indexedDbAdapter: LocalMutationsAdapter = {
-  async listTemplates() {
-    return (await getAll<Template>('templates')).sort((a, b) => a.position - b.position);
-  },
-  async getTemplate(id) {
-    const template = await getOne<Template>('templates', id);
-    if (!template) throw new Error(`Template not found: ${id}`);
-    const components = (await getAll<TemplateComponent>('components')).filter(c => c.template_id === id);
-    return { template, components };
-  },
-  async createTemplate(name) {
-    const id = crypto.randomUUID();
-    const user_id = await currentUserId();
-    const rooms = await this.listTemplates();
-    const position = rooms.length > 0 ? Math.max(...rooms.map(r => r.position)) + 1 : 0;
-    const template = { id, user_id, name, created_at: now(), position };
-    await putLocal('templates', template, 'templates');
-    pushDirtyBg();
-    return template;
-  },
-  async updateTemplate(id, name) {
-    const template = await getOne<Template>('templates', id);
-    if (!template) return;
-    await putLocal('templates', { ...template, name }, 'templates');
-    pushDirtyBg();
-  },
-  async deleteTemplate(id) {
-    const { api } = await import('@nexora/ui/lib/api');
-    await api.delete(`/templates/${id}`);
-    await deleteLocal('templates', id);
-    window.dispatchEvent(new CustomEvent(SYNC_COMPLETE_EVENT));
-  },
-  async reorderHome(ids) {
-    const roomIds = ids.filter(id => id !== 'commands');
-    const rooms = await getAll<Template>('templates');
-    await Promise.all(roomIds.map((id, position) => {
-      const room = rooms.find(r => r.id === id);
-      return room ? putLocal('templates', { ...room, position }, 'templates') : Promise.resolve();
-    }));
-    const { api } = await import('@nexora/ui/lib/api');
-    api.put('/templates/reorder', { ids }).catch(() => {});
-    pushDirtyBg();
-  },
-  async createComponent(templateId, input) {
-    const component: TemplateComponent = {
-      id: crypto.randomUUID(),
-      template_id: templateId,
-      component_type: input.component_type,
-      label: input.label,
-      topic_suffix: input.topic_suffix,
-      cmd_suffix: input.cmd_suffix ?? null,
-      config: input.config ?? '{}',
-      grid_x: input.grid_x ?? 0,
-      grid_y: input.grid_y ?? 0,
-      grid_w: input.grid_w ?? 2,
-      grid_h: input.grid_h ?? 2,
-      created_at: now(),
-    };
-    await putLocal('components', component, 'components');
-    pushDirtyBg();
-    return component;
-  },
-  async updateComponent(id, input: CreateComponentInput) {
-    const component = await getOne<TemplateComponent>('components', id);
-    if (!component) return;
-    await putLocal('components', { ...component, ...input, cmd_suffix: input.cmd_suffix ?? null, config: input.config ?? '{}' }, 'components');
-    pushDirtyBg();
-  },
-  async deleteComponent(id) {
-    const { api } = await import('@nexora/ui/lib/api');
-    await api.delete(`/components/${id}`);
-    await deleteLocal('components', id);
-    window.dispatchEvent(new CustomEvent(SYNC_COMPLETE_EVENT));
-  },
-  async listDevices() {
-    return getAll<ManagedDevice>('devices');
-  },
-  async createDevice(name, templateId) {
-    const device = { id: crypto.randomUUID(), user_id: await currentUserId(), name, template_id: templateId ?? null, created_at: now() };
-    await putLocal('devices', device, 'devices');
-    pushDirtyBg();
-    return device;
-  },
-  async updateDevice(id, name, templateId) {
-    const device = await getOne<ManagedDevice>('devices', id);
-    if (!device) return;
-    await putLocal('devices', { ...device, name, template_id: templateId ?? null }, 'devices');
-    pushDirtyBg();
-  },
-  async deleteDevice(id) {
-    const { api } = await import('@nexora/ui/lib/api');
-    await api.delete(`/devices/${id}`);
-    await deleteLocal('devices', id);
-    window.dispatchEvent(new CustomEvent(SYNC_COMPLETE_EVENT));
-  },
-  async decommissionDevice(id) {
-    const device = await getOne<ManagedDevice>('devices', id);
-    if (!device) return;
-    await putLocal('devices', { ...device, template_id: null }, 'devices');
-    pushDirtyBg();
-  },
-  async listCommands() {
-    return (await getAll<CommandRecord>('commands')).sort((a, b) =>
-      (a.created_at ?? '').localeCompare(b.created_at ?? '') || a.id.localeCompare(b.id)
-    );
-  },
-  async createCommand(input: CommandInput) {
-    const command = { id: crypto.randomUUID(), user_id: await currentUserId(), created_at: now(), ...input };
-    await putLocal('commands', command, 'commands');
-    pushDirtyBg();
-    return command;
-  },
-  async updateCommand(id, input) {
-    const command = await getOne<CommandRecord>('commands', id);
-    if (!command) return;
-    await putLocal('commands', { ...command, ...input }, 'commands');
-    pushDirtyBg();
-  },
-  async deleteCommand(id) {
-    const { api } = await import('@nexora/ui/lib/api');
-    await api.delete(`/commands/${id}`);
-    await deleteLocal('commands', id);
-    window.dispatchEvent(new CustomEvent(SYNC_COMPLETE_EVENT));
-  },
+  listTemplates,
+  getTemplate,
+  createTemplate,
+  updateTemplate,
+  deleteTemplate: id => deleteAndPush('templates', id),
+  reorderHome,
+  createComponent,
+  updateComponent,
+  deleteComponent: id => deleteAndPush('components', id),
+  listDevices: () => getAll<ManagedDevice>('devices'),
+  createDevice,
+  updateDevice,
+  deleteDevice: id => deleteAndPush('devices', id),
+  decommissionDevice,
+  listCommands,
+  createCommand,
+  updateCommand,
+  deleteCommand: id => deleteAndPush('commands', id),
 };
 
 export function setupIndexedDbMutations() {

@@ -2,7 +2,7 @@ use chrono::NaiveDateTime;
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 
-use crate::schema::{commands, device_states, managed_devices, template_components, templates};
+use crate::schema::{commands, device_states, managed_devices, sync_tombstones, template_components, templates};
 use crate::templates::models::{ManagedDevice, Template, TemplateComponent};
 use crate::commands::models::Command;
 use crate::devices::models::DeviceState;
@@ -38,18 +38,14 @@ pub fn snapshot(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Snaps
         .order(commands::created_at.asc())
         .load::<Command>(conn)?;
 
-    let device_ids: Vec<String> = devices.iter().map(|d| format!("{}/", d.id)).collect();
-    let mut device_states = Vec::new();
-    for prefix in &device_ids {
-        let rows = device_states::table
-            .filter(
-                device_states::user_id
-                    .eq(user_id)
-                    .and(device_states::device_id.like(format!("{}%", prefix))),
-            )
-            .load::<DeviceState>(conn)?;
-        device_states.extend(rows);
-    }
+    let device_ids: Vec<&str> = devices.iter().map(|d| d.id.as_str()).collect();
+    let device_states = device_states::table
+        .filter(
+            device_states::user_id
+                .eq(user_id)
+                .and(device_states::device_id.eq_any(device_ids)),
+        )
+        .load::<DeviceState>(conn)?;
 
     Ok(Snapshot {
         templates,
@@ -66,6 +62,35 @@ pub struct Changes {
     pub devices: Vec<ManagedDevice>,
     pub commands: Vec<Command>,
     pub device_states: Vec<DeviceState>,
+    pub tombstones: Vec<Tombstone>,
+}
+
+#[derive(Queryable, serde::Serialize)]
+pub struct Tombstone {
+    pub kind: String,
+    pub entity_id: String,
+    pub deleted_at: NaiveDateTime,
+}
+
+pub fn record_tombstone(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    kind: &str,
+    entity_id: &str,
+    deleted_at: NaiveDateTime,
+) -> QueryResult<()> {
+    diesel::sql_query(
+        "INSERT INTO sync_tombstones (id, user_id, kind, entity_id, deleted_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET deleted_at = excluded.deleted_at",
+    )
+    .bind::<diesel::sql_types::Text, _>(format!("{kind}:{entity_id}"))
+    .bind::<diesel::sql_types::Text, _>(user_id)
+    .bind::<diesel::sql_types::Text, _>(kind)
+    .bind::<diesel::sql_types::Text, _>(entity_id)
+    .bind::<diesel::sql_types::Timestamp, _>(deleted_at)
+    .execute(conn)?;
+    Ok(())
 }
 
 pub fn changes_since(
@@ -121,12 +146,23 @@ pub fn changes_since(
         .order(device_states::updated_at.asc())
         .load::<DeviceState>(conn)?;
 
+    let tombstones = sync_tombstones::table
+        .filter(
+            sync_tombstones::user_id
+                .eq(user_id)
+                .and(sync_tombstones::deleted_at.gt(since)),
+        )
+        .select((sync_tombstones::kind, sync_tombstones::entity_id, sync_tombstones::deleted_at))
+        .order(sync_tombstones::deleted_at.asc())
+        .load::<Tombstone>(conn)?;
+
     Ok(Changes {
         templates,
         components,
         devices,
         commands,
         device_states,
+        tombstones,
     })
 }
 
@@ -138,6 +174,13 @@ pub struct PushPayload {
     pub components: Vec<PushComponent>,
     pub devices: Vec<PushDevice>,
     pub commands: Vec<PushCommand>,
+    pub deletes: Vec<PushDelete>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct PushDelete {
+    pub kind: String,
+    pub id: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -207,6 +250,13 @@ pub fn push(
         }
 
         for c in &payload.components {
+            let owner_count = templates::table
+                .filter(templates::id.eq(&c.template_id).and(templates::user_id.eq(user_id)))
+                .count()
+                .get_result::<i64>(conn)?;
+            if owner_count == 0 {
+                continue;
+            }
             diesel::sql_query(
                 "INSERT INTO template_components
                    (id, template_id, component_type, label, topic_suffix, cmd_suffix,
@@ -284,6 +334,36 @@ pub fn push(
             .bind::<diesel::sql_types::Timestamp, _>(now)
             .bind::<diesel::sql_types::Text, _>(user_id)
             .execute(conn)?;
+        }
+
+        for delete in &payload.deletes {
+            match delete.kind.as_str() {
+                "template" | "templates" => {
+                    diesel::delete(templates::table.filter(templates::id.eq(&delete.id).and(templates::user_id.eq(user_id)))).execute(conn)?;
+                    record_tombstone(conn, user_id, "templates", &delete.id, now)?;
+                }
+                "component" | "components" => {
+                    let owned = template_components::table
+                        .inner_join(templates::table.on(template_components::template_id.eq(templates::id)))
+                        .filter(template_components::id.eq(&delete.id).and(templates::user_id.eq(user_id)))
+                        .select(template_components::id)
+                        .first::<String>(conn)
+                        .optional()?;
+                    if owned.is_some() {
+                        diesel::delete(template_components::table.find(&delete.id)).execute(conn)?;
+                        record_tombstone(conn, user_id, "components", &delete.id, now)?;
+                    }
+                }
+                "device" | "devices" => {
+                    diesel::delete(managed_devices::table.filter(managed_devices::id.eq(&delete.id).and(managed_devices::user_id.eq(user_id)))).execute(conn)?;
+                    record_tombstone(conn, user_id, "devices", &delete.id, now)?;
+                }
+                "command" | "commands" => {
+                    diesel::delete(commands::table.filter(commands::id.eq(&delete.id).and(commands::user_id.eq(user_id)))).execute(conn)?;
+                    record_tombstone(conn, user_id, "commands", &delete.id, now)?;
+                }
+                _ => {}
+            }
         }
 
         Ok(())

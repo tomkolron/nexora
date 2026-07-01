@@ -77,6 +77,14 @@ struct SnapshotResponse {
     components: Vec<ApiComponent>,
     devices: Vec<ApiDevice>,
     commands: Vec<ApiCommand>,
+    #[serde(default)]
+    tombstones: Vec<ApiTombstone>,
+}
+
+#[derive(Deserialize)]
+struct ApiTombstone {
+    kind: String,
+    entity_id: String,
 }
 
 /// Body for POST /sync/push
@@ -86,6 +94,7 @@ struct PushRequest<'a> {
     components: &'a [db::DirtyComponent],
     devices: &'a [db::DirtyDevice],
     commands: &'a [db::DirtyCommand],
+    deletes: &'a [db::DirtyDelete],
 }
 
 // ── Tauri commands ────────────────────────────────────────────────────────────
@@ -123,9 +132,12 @@ pub async fn sync_now(
     // overwrite anything with the pull.
     if let Err(e) = push_dirty_to_backend(&client, &api_base, &token, &pool).await {
         log::warn!("[sync] push failed (continuing with pull): {e}");
+        *sync_state.status.lock().await = SyncStatus::Offline;
+        return Ok(SyncStatus::Offline);
     }
 
-    let result = pull_snapshot_from_backend(&client, &api_base, &token, &pool).await;
+    let since = db::get_meta(&pool, "last_synced_at").await;
+    let result = pull_from_backend(&client, &api_base, &token, &pool, since.as_deref()).await;
 
     let status = match result {
         Ok(server_time) => {
@@ -172,8 +184,9 @@ async fn push_dirty_to_backend(
     let components = db::get_dirty_components(pool).await.map_err(|e| e.to_string())?;
     let devices = db::get_dirty_devices(pool).await.map_err(|e| e.to_string())?;
     let commands = db::get_dirty_commands(pool).await.map_err(|e| e.to_string())?;
+    let deletes = db::get_dirty_deletes(pool).await.map_err(|e| e.to_string())?;
 
-    let total = rooms.len() + components.len() + devices.len() + commands.len();
+    let total = rooms.len() + components.len() + devices.len() + commands.len() + deletes.len();
     if total == 0 {
         return Ok(());
     }
@@ -188,6 +201,7 @@ async fn push_dirty_to_backend(
         components: &components,
         devices: &devices,
         commands: &commands,
+        deletes: &deletes,
     };
 
     let res = client
@@ -202,7 +216,9 @@ async fn push_dirty_to_backend(
         return Err(format!("push returned {}", res.status()));
     }
 
-    db::clear_dirty(pool).await.map_err(|e| e.to_string())?;
+    db::clear_pushed_dirty(pool, &rooms, &components, &devices, &commands, &deletes)
+        .await
+        .map_err(|e| e.to_string())?;
     log::info!("[sync] push complete, dirty cleared");
     Ok(())
 }
@@ -211,14 +227,19 @@ async fn push_dirty_to_backend(
 
 /// Pull a full snapshot from GET /sync/snapshot and upsert into local SQLite.
 /// Returns the server_time string from the response to use as last_synced_at.
-async fn pull_snapshot_from_backend(
+async fn pull_from_backend(
     client: &Client,
     api_base: &str,
     token: &str,
     pool: &sqlx::Pool<sqlx::Sqlite>,
+    since: Option<&str>,
 ) -> Result<String, String> {
-    let snap: SnapshotResponse = client
-        .get(format!("{api_base}/sync/snapshot"))
+    let request = if let Some(since) = since {
+        client.get(format!("{api_base}/sync/changes")).query(&[("since", since)])
+    } else {
+        client.get(format!("{api_base}/sync/snapshot"))
+    };
+    let snap: SnapshotResponse = request
         .header("Authorization", format!("Bearer {token}"))
         .send()
         .await
@@ -236,9 +257,11 @@ async fn pull_snapshot_from_backend(
             .await
             .map_err(|e| e.to_string())?;
     }
-    db::delete_stale_rooms(pool, &remote_room_ids)
-        .await
-        .map_err(|e| e.to_string())?;
+    if since.is_none() {
+        db::delete_stale_rooms(pool, &remote_room_ids)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
 
     // ── Components ────────────────────────────────────────────────────────────
 
@@ -261,9 +284,11 @@ async fn pull_snapshot_from_backend(
         .await
         .map_err(|e| e.to_string())?;
     }
-    db::delete_stale_room_components(pool, &remote_component_ids)
-        .await
-        .map_err(|e| e.to_string())?;
+    if since.is_none() {
+        db::delete_stale_room_components(pool, &remote_component_ids)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
 
     // ── Devices ───────────────────────────────────────────────────────────────
 
@@ -274,9 +299,11 @@ async fn pull_snapshot_from_backend(
             .await
             .map_err(|e| e.to_string())?;
     }
-    db::delete_stale_devices(pool, &remote_device_ids)
-        .await
-        .map_err(|e| e.to_string())?;
+    if since.is_none() {
+        db::delete_stale_devices(pool, &remote_device_ids)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
 
     // ── Commands ──────────────────────────────────────────────────────────────
 
@@ -295,9 +322,17 @@ async fn pull_snapshot_from_backend(
         .await
         .map_err(|e| e.to_string())?;
     }
-    db::delete_stale_commands(pool, &remote_command_ids)
-        .await
-        .map_err(|e| e.to_string())?;
+    if since.is_none() {
+        db::delete_stale_commands(pool, &remote_command_ids)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    for tombstone in &snap.tombstones {
+        db::apply_tombstone(pool, &tombstone.kind, &tombstone.entity_id)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
 
     Ok(snap.server_time)
 }

@@ -1,12 +1,14 @@
 'use client';
 
-import { useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { useEffect, useRef, type MutableRefObject } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link';
 import { storeSessionToken, getSessionToken } from '@/lib/mobileSession';
 import { setupTauriMutations } from '@/lib/localMutations';
+import { useGetUser } from '@/lib/api';
+import { useMqtt } from '@/hooks/useMqtt';
 
 // Wire up local-first mutation adapter once at module load.
 setupTauriMutations();
@@ -21,27 +23,39 @@ const SYNC_COMPLETE_EVENT = 'nexora:sync-complete';
  */
 export default function TauriInit() {
   const router = useRouter();
+  const pathname = usePathname();
+  const runSyncRef = useRef<((label: string, base?: string) => void) | null>(null);
 
   useEffect(() => {
     const apiBase = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/$/, '');
     let syncing = false;
+    let syncAgain = false;
 
     const runSync = async (label: string, base = apiBase) => {
-      if (!base || syncing) return;
+      if (!base) return;
+      if (syncing) {
+        syncAgain = true;
+        return;
+      }
       const token = await getSessionToken();
       if (!token) return;
       syncing = true;
       try {
-        const status = await invoke<string>('sync_now', { apiBase: base, token });
-        if (status !== 'Offline') {
-          window.dispatchEvent(new CustomEvent(SYNC_COMPLETE_EVENT));
-        }
+        do {
+          syncAgain = false;
+          const status = await invoke<string>('sync_now', { apiBase: base, token });
+          if (status !== 'Offline') {
+            window.dispatchEvent(new CustomEvent(SYNC_COMPLETE_EVENT));
+          }
+        } while (syncAgain);
       } catch (e) {
         console.warn(`[sync] ${label} sync failed:`, e);
       } finally {
         syncing = false;
       }
     };
+
+    runSyncRef.current = runSync;
 
     // On cold start, sync if we already have a session token.
     runSync('cold-start');
@@ -123,10 +137,30 @@ export default function TauriInit() {
 
     return () => {
       window.clearInterval(syncTimer);
+      runSyncRef.current = null;
       unlistenOAuth.then((fn) => fn());
       unlistenDeepLink.then((fn) => fn());
     };
   }, [router]);
+
+  const isPublicRoute = pathname === '/login' || pathname === '/signup';
+  return isPublicRoute ? null : <TauriSyncEventListener runSyncRef={runSyncRef} />;
+}
+
+function TauriSyncEventListener({ runSyncRef }: { runSyncRef: MutableRefObject<((label: string, base?: string) => void) | null> }) {
+  const { user } = useGetUser();
+  const { timestamps } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
+  const lastSyncEventRef = useRef(0);
+
+  useEffect(() => {
+    if (!user) return;
+    const eventTs = timestamps[`home/${user.id}/sync`];
+    if (!eventTs || eventTs === lastSyncEventRef.current) return;
+    lastSyncEventRef.current = eventTs;
+
+    const timer = window.setTimeout(() => runSyncRef.current?.('mqtt-sync-event'), 300);
+    return () => window.clearTimeout(timer);
+  }, [timestamps, user?.id, runSyncRef]);
 
   return null;
 }

@@ -82,6 +82,10 @@ pub fn run() {
             db::local_upsert_component,
             db::local_upsert_device,
             db::local_upsert_command,
+            db::local_delete_room,
+            db::local_delete_component,
+            db::local_delete_device,
+            db::local_delete_command,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {

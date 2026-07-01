@@ -85,9 +85,8 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async deleteTemplate(id): Promise<void> {
-    // Deletes require connectivity — use the REST API directly.
-    const { api } = await import('@nexora/ui/lib/api');
-    await api.delete(`/templates/${id}`);
+    await invoke('local_delete_room', { id });
+    pushDirtyBg();
   },
 
   async reorderHome(ids): Promise<void> {
@@ -147,8 +146,8 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async deleteComponent(id): Promise<void> {
-    const { api } = await import('@nexora/ui/lib/api');
-    await api.delete(`/components/${id}`);
+    await invoke('local_delete_component', { id });
+    pushDirtyBg();
   },
 
   // ── Devices ───────────────────────────────────────────────────────────────
@@ -182,8 +181,8 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async deleteDevice(id): Promise<void> {
-    const { api } = await import('@nexora/ui/lib/api');
-    await api.delete(`/devices/${id}`);
+    await invoke('local_delete_device', { id });
+    pushDirtyBg();
   },
 
   async decommissionDevice(id): Promise<void> {
@@ -234,8 +233,8 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async deleteCommand(id): Promise<void> {
-    const { api } = await import('@nexora/ui/lib/api');
-    await api.delete(`/commands/${id}`);
+    await invoke('local_delete_command', { id });
+    pushDirtyBg();
   },
 };
 

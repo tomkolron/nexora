@@ -8,6 +8,7 @@ use super::models::{
     ManagedDevice, NewManagedDevice, NewTemplate, NewTemplateComponent, Template, TemplateComponent,
 };
 use crate::schema::{managed_devices, template_components, templates, users};
+use crate::sync::db::record_tombstone;
 
 // ── Templates ─────────────────────────────────────────────────────────────────
 
@@ -96,10 +97,16 @@ pub fn update_template(
 }
 
 pub fn delete_template(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<usize> {
-    diesel::delete(
-        templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))),
-    )
-    .execute(conn)
+    conn.transaction(|conn| {
+        let deleted = diesel::delete(
+            templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))),
+        )
+        .execute(conn)?;
+        if deleted > 0 {
+            record_tombstone(conn, user_id, "templates", id, Utc::now().naive_utc())?;
+        }
+        Ok(deleted)
+    })
 }
 
 // ── Components ────────────────────────────────────────────────────────────────
@@ -290,12 +297,18 @@ pub fn delete_managed_device(
     id: &str,
     user_id: &str,
 ) -> QueryResult<usize> {
-    diesel::delete(
-        managed_devices::table.filter(
-            managed_devices::id
-                .eq(id)
-                .and(managed_devices::user_id.eq(user_id)),
-        ),
-    )
-    .execute(conn)
+    conn.transaction(|conn| {
+        let deleted = diesel::delete(
+            managed_devices::table.filter(
+                managed_devices::id
+                    .eq(id)
+                    .and(managed_devices::user_id.eq(user_id)),
+            ),
+        )
+        .execute(conn)?;
+        if deleted > 0 {
+            record_tombstone(conn, user_id, "devices", id, Utc::now().naive_utc())?;
+        }
+        Ok(deleted)
+    })
 }

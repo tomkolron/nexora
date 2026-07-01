@@ -1,8 +1,10 @@
 use actix_web::{HttpRequest, HttpResponse, web};
 use chrono::Utc;
+use rumqttc::AsyncClient;
 use serde::{Deserialize, Serialize};
 
-use super::db::{self, PushCommand, PushComponent, PushDevice, PushPayload, PushTemplate};
+use super::db::{self, PushCommand, PushComponent, PushDelete, PushDevice, PushPayload, PushTemplate};
+use super::notify::publish_sync_available;
 use crate::db::DbPool;
 use crate::users::require_auth;
 
@@ -75,6 +77,7 @@ pub async fn changes_api(
             "devices": changes.devices,
             "commands": changes.commands,
             "device_states": changes.device_states,
+            "tombstones": changes.tombstones,
         })),
         Err(e) => {
             log::error!("sync changes: {e}");
@@ -95,10 +98,13 @@ pub struct PushRequest {
     pub devices: Vec<PushDevice>,
     #[serde(default)]
     pub commands: Vec<PushCommand>,
+    #[serde(default)]
+    pub deletes: Vec<PushDelete>,
 }
 
 pub async fn push_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
     req: HttpRequest,
     body: web::Json<PushRequest>,
 ) -> HttpResponse {
@@ -113,11 +119,15 @@ pub async fn push_api(
         components: body.0.components,
         devices: body.0.devices,
         commands: body.0.commands,
+        deletes: body.0.deletes,
     };
     match db::push(conn, &user.id, payload, now) {
-        Ok(()) => HttpResponse::Ok().json(serde_json::json!({
-            "server_time": Utc::now().to_rfc3339(),
-        })),
+        Ok(()) => {
+            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            HttpResponse::Ok().json(serde_json::json!({
+                "server_time": Utc::now().to_rfc3339(),
+            }))
+        }
         Err(e) => {
             log::error!("sync push: {e}");
             HttpResponse::InternalServerError().finish()
