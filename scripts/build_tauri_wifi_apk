@@ -55,6 +55,9 @@ echo "--- Starting dev stack ---"
 export NEXORA_DEVICE_BROKER="$LAN_IP"
 export REDIRECT_URI="http://$LAN_IP:8080/auth/google/callback"
 export FRONTEND_URL="http://$LAN_IP:1420"
+# Tell the backend to return the LAN broker URL so the native MQTT plugin
+# connects directly over WiFi (no adb reverse needed for this script).
+export NEXORA_MQTT_URL="mqtt://$LAN_IP:1883"
 
 cd "$ROOT"
 docker compose --env-file .env.development -f docker-compose.dev.yml up -d --build
@@ -69,8 +72,6 @@ NEXT_PUBLIC_API_URL=http://$LAN_IP:8080
 NEXT_PUBLIC_MQTT_URL=ws://$LAN_IP:9001
 NEXT_PUBLIC_ENV=development
 NEXT_PUBLIC_FORCE_CONNECTED=false
-NEXT_PUBLIC_DEVICE_MQTT_PORT=1883
-NEXT_PUBLIC_DEVICE_MQTT_BROKER=$LAN_IP
 EOF
 
 cleanup() {

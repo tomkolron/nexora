@@ -49,6 +49,9 @@ services:
       NEXORA_DEVICE_BROKER: ${NEXORA_DEVICE_BROKER:-192.168.1.38}
       NEXORA_DEVICE_MQTT_PORT: 1883
       NEXORA_DEVICE_MQTT_TLS: "false"
+      # Native MQTT URL returned to the Tauri app. Build scripts override this
+      # to point at the local broker so the APK uses the same broker as the web app.
+      NEXORA_MQTT_URL: ${NEXORA_MQTT_URL:-mqtts://iot.trackbudget.app:8883}
     volumes:
       - db_data_dev:/data
       - ./firmware:/firmware                     # library + build script + generated sketch

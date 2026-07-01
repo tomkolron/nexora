@@ -21,8 +21,7 @@ import {
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
 import SideDrawer, { HamburgerIcon } from '@/components/SideDrawer';
 import { useMqtt } from '@/hooks/useMqtt';
-import { useLocalDevices } from '@/hooks/useLocalDevices';
-import { sendDeviceCommand } from '@/lib/transport';
+import { useDeviceTransport } from '@/lib/transport';
 import { AC_CMD_SUFFIX, acCommandPayload, acStateEntries, readAcState } from '@/lib/ac';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 import { useIsWide } from '@/hooks/useIsWide';
@@ -450,7 +449,7 @@ function RoomPageContent() {
   const router = useRouter();
   const { user } = useGetUser();
   const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
-  const { localDevices, stateUpdates } = useLocalDevices(user?.id, user?.mqtt_secret);
+  const { localDevices, stateUpdates, sendCommand } = useDeviceTransport(user?.id, user?.mqtt_secret, publish);
   const [lanMessages, setLanMessages] = useState<Record<string, string>>({});
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -703,11 +702,7 @@ function RoomPageContent() {
 
   const handleCommand = (cmdSuffix: string, value: string) => {
     if (!user || !device) return;
-    sendDeviceCommand(device.id, cmdSuffix, value, {
-      localDevices,
-      publish,
-      userId: user.id,
-    });
+    sendCommand(device.id, cmdSuffix, value);
     // AC sends its whole state as one JSON ac_cmd — expand it into the individual
     // state topics so the UI reflects every field immediately.
     if (cmdSuffix.endsWith(`/${AC_CMD_SUFFIX}`)) {
@@ -722,12 +717,13 @@ function RoomPageContent() {
   const deviceStatus: 'online' | 'offline' = (() => {
     if (FORCE_CONNECTED) return 'online';
     if (!device || !user) return 'offline';
+    if (localDevices.has(device.id)) return 'online';
     const pongTs = timestamps[`home/${user.id}/devices/${device.id}/pong`];
     if (!pongTs) return 'offline';
     return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
   })();
   const deviceOnline = deviceStatus === 'online';
-  const controlEnabled = FORCE_CONNECTED || (connected && deviceOnline);
+  const controlEnabled = FORCE_CONNECTED || (device ? localDevices.has(device.id) : false) || (connected && deviceOnline);
 
   // Append incoming log messages to the debug panel (keep last 100).
   const logTopic = user && device ? `home/${user.id}/devices/${device.id}/log` : '';

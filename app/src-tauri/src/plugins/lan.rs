@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use sha2::Sha256;
 use std::{
     collections::HashMap,
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -61,9 +61,9 @@ type HmacSha256 = Hmac<Sha256>;
 const PORT: u16 = 51999;
 const DISCOVER_INTERVAL: Duration = Duration::from_secs(5);
 const DEVICE_TIMEOUT: Duration = Duration::from_secs(10);
-const RETRY_COUNT: usize = 3;
-const RETRY_DELAY: Duration = Duration::from_millis(150);
-const REPLY_TIMEOUT: Duration = Duration::from_millis(500);
+const RETRY_COUNT: usize = 2;
+const RETRY_DELAY: Duration = Duration::from_millis(100);
+const REPLY_TIMEOUT: Duration = Duration::from_millis(300);
 
 // ── HKDF-SHA256 key derivation ────────────────────────────────────────────────
 //
@@ -287,6 +287,32 @@ async fn discovery_loop(inner: Arc<LanInner>, app: AppHandle) {
     }
 }
 
+/// Returns all subnet-directed broadcast addresses for non-loopback IPv4 interfaces.
+/// Falls back to the limited broadcast (255.255.255.255) if none are found.
+/// On Android, 255.255.255.255 is often silently dropped by the WiFi stack; using
+/// the directed broadcast (e.g. 192.168.1.255) travels reliably on WiFi interfaces.
+fn broadcast_addrs() -> Vec<Ipv4Addr> {
+    let mut out: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| !i.is_loopback())
+        .filter_map(|i| {
+            if let if_addrs::IfAddr::V4(v4) = i.addr {
+                let ip = u32::from(v4.ip);
+                let mask = u32::from(v4.netmask);
+                Some(Ipv4Addr::from(ip | !mask))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if out.is_empty() {
+        out.push(Ipv4Addr::new(255, 255, 255, 255));
+    }
+    out
+}
+
 async fn send_discover(inner: &LanInner) {
     let id = short_id();
     let ts = unix_ts();
@@ -295,8 +321,10 @@ async fn send_discover(inner: &LanInner) {
         "uid": inner.user_id, "id": id, "ts": ts, "body": {}
     });
     let data = serde_json::to_vec(&msg).unwrap_or_default();
-    let addr: SocketAddr = format!("255.255.255.255:{PORT}").parse().unwrap();
-    let _ = inner.socket.send_to(&data, addr).await;
+    for bcast in broadcast_addrs() {
+        let addr = SocketAddr::new(bcast.into(), PORT);
+        let _ = inner.socket.send_to(&data, addr).await;
+    }
 }
 
 async fn expire_devices(inner: &LanInner, app: &AppHandle) {

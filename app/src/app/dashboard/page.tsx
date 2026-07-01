@@ -18,15 +18,14 @@ import {
 } from '@/lib/commands';
 import { AC_CMD_SUFFIX, acStateEntries } from '@/lib/ac';
 import { useMqtt } from '@/hooks/useMqtt';
-import { useLocalDevices } from '@/hooks/useLocalDevices';
 import { useIsWide } from '@/hooks/useIsWide';
-import { sendDeviceCommand, TransportContext } from '@/lib/transport';
+import { useDeviceTransport } from '@/lib/transport';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 
 export default function DashboardPage() {
   const { user, isLoading } = useGetUser();
   const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
-  const { localDevices, stateUpdates } = useLocalDevices(user?.id, user?.mqtt_secret);
+  const { localDevices, stateUpdates, sendCommand } = useDeviceTransport(user?.id, user?.mqtt_secret, publish);
   const [, setTick] = useState(0);
   useEffect(() => {
     const id = setInterval(() => setTick(t => t + 1), STATUS_TICK_MS);
@@ -110,6 +109,7 @@ export default function DashboardPage() {
 
   const getDeviceStatus = (deviceId: string): 'online' | 'offline' => {
     if (FORCE_CONNECTED) return 'online';
+    if (localDevices.has(deviceId)) return 'online';
     const pongTs = timestamps[`home/${user?.id}/devices/${deviceId}/pong`];
     if (!pongTs) return 'offline';
     return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
@@ -131,11 +131,7 @@ export default function DashboardPage() {
 
   const handleCommand = (deviceId: string, cmdSuffix: string, value: string) => {
     if (!user) return;
-    sendDeviceCommand(deviceId, cmdSuffix, value, {
-      localDevices,
-      publish,
-      userId: user.id,
-    });
+    sendCommand(deviceId, cmdSuffix, value);
     // AC sends its whole state as one JSON ac_cmd — expand it into the individual
     // state topics so the UI reflects every field immediately.
     if (cmdSuffix.endsWith(`/${AC_CMD_SUFFIX}`)) {
@@ -224,6 +220,7 @@ export default function DashboardPage() {
         <HomeCommands key="commands" commands={homeCommands} layout={layout} appliedId={appliedCmdId} onRun={runCommand} />
       ) : (() => {
         const devOnline = it.board ? (FORCE_CONNECTED || getDeviceStatus(it.board.device.id) === 'online') : false;
+        const devLan = it.board ? localDevices.has(it.board.device.id) : false;
         return (
           <DraggableRoom
             key={it.room.id}
@@ -233,7 +230,7 @@ export default function DashboardPage() {
             intDevices={intDevicesByRoom[it.room.id]}
             layout={layout}
             online={devOnline}
-            connected={FORCE_CONNECTED || (connected && devOnline)}
+            connected={FORCE_CONNECTED || devLan || (connected && devOnline)}
             getState={getState}
             onCommand={handleCommand}
             onRoomAction={runRoomAction}

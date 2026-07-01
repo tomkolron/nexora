@@ -16,6 +16,7 @@ import {
 } from '@/lib/api';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
 import { useMqtt } from '@/hooks/useMqtt';
+import { useLocalDevices } from '@/hooks/useLocalDevices';
 import { PONG_TIMEOUT_MS, PING_INTERVAL_MS, FORCE_CONNECTED } from '@/lib/deviceConstants';
 import {
   bleConnect, loadProvWifi, saveProvWifi, isBleAvailable, BleSession,
@@ -29,6 +30,7 @@ type ProvPhase = 'idle' | 'scanning' | 'connected' | 'sending' | 'done' | 'error
 export default function DevicesPage() {
   const { user } = useGetUser();
   const { messages, timestamps, connected, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
+  const { localDevices } = useLocalDevices(user?.id, user?.mqtt_secret);
 
   const [devices, setDevices] = useState<ManagedDevice[]>([]);
   const [rooms, setRooms] = useState<Template[]>([]);
@@ -130,6 +132,7 @@ export default function DevicesPage() {
   const isOnline = (deviceId: string) => {
     if (FORCE_CONNECTED) return true;
     if (!user) return false;
+    if (localDevices.has(deviceId)) return true;
     const pongTs = timestamps[`home/${user.id}/devices/${deviceId}/pong`];
     if (!pongTs) return false;
     return Date.now() - pongTs < PONG_TIMEOUT_MS;
