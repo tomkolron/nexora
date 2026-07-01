@@ -1,3 +1,4 @@
+use chrono::Utc;
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 use uuid::Uuid;
@@ -53,6 +54,7 @@ pub fn update_command(
             commands::color.eq(color),
             commands::actions.eq(actions),
             commands::show_on_home.eq(show_on_home),
+            commands::updated_at.eq(Utc::now().naive_utc()),
         ))
         .execute(conn)
 }

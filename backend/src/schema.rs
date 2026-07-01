@@ -10,6 +10,7 @@ diesel::table! {
         actions -> Text,
         created_at -> Timestamp,
         show_on_home -> Bool,
+        updated_at -> Timestamp,
     }
 }
 
@@ -29,6 +30,7 @@ diesel::table! {
         template_id -> Nullable<Text>,
         name -> Text,
         created_at -> Timestamp,
+        updated_at -> Timestamp,
     }
 }
 
@@ -46,6 +48,7 @@ diesel::table! {
         grid_w -> Integer,
         grid_h -> Integer,
         created_at -> Timestamp,
+        updated_at -> Timestamp,
     }
 }
 
@@ -56,6 +59,7 @@ diesel::table! {
         name -> Text,
         created_at -> Timestamp,
         position -> Integer,
+        updated_at -> Timestamp,
     }
 }
 

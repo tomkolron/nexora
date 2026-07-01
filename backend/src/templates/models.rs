@@ -10,6 +10,7 @@ pub struct Template {
     pub name: String,
     pub created_at: NaiveDateTime,
     pub position: i32,
+    pub updated_at: NaiveDateTime,
 }
 
 #[derive(Insertable)]
@@ -36,6 +37,7 @@ pub struct TemplateComponent {
     pub grid_w: i32,
     pub grid_h: i32,
     pub created_at: NaiveDateTime,
+    pub updated_at: NaiveDateTime,
 }
 
 #[derive(Insertable)]
@@ -62,6 +64,7 @@ pub struct ManagedDevice {
     pub template_id: Option<String>,
     pub name: String,
     pub created_at: NaiveDateTime,
+    pub updated_at: NaiveDateTime,
 }
 
 #[derive(Insertable)]

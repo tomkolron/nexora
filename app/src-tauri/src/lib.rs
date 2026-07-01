@@ -69,6 +69,7 @@ pub fn run() {
             oauth::start_oauth_and_open,
             // Sync + local DB reads
             sync::sync_now,
+            sync::push_dirty,
             sync::get_sync_status,
             db::get_rooms,
             db::get_room_with_components,

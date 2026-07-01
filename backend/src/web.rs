@@ -27,6 +27,7 @@ use crate::templates::{
     list_devices_api, list_templates_api, reorder_templates_api, update_component_api,
     update_device_api, update_template_api,
 };
+use crate::sync::web::{changes_api, push_api, snapshot_api};
 use crate::users::{exchange_code, get_user_api, google_auth_callback, google_auth_start, signout};
 
 async fn health(pool: web::Data<DbPool>) -> HttpResponse {
@@ -349,6 +350,10 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                 "/rooms/{room_id}/integration-devices/order",
                 web::put().to(reorder_room_integration_devices_api),
             )
+            // Sync (local-first clients)
+            .route("/sync/snapshot", web::get().to(snapshot_api))
+            .route("/sync/changes", web::get().to(changes_api))
+            .route("/sync/push", web::post().to(push_api))
             // MQTT auth (internal — called by mosquitto-go-auth)
             .route("/mqtt/auth", web::post().to(mqtt_auth_api))
             .route("/mqtt/superuser", web::post().to(mqtt_superuser_api))

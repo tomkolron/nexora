@@ -374,6 +374,143 @@ pub async fn set_meta(pool: &Pool<Sqlite>, key: &str, value: &str) -> Result<(),
     Ok(())
 }
 
+// ── Dirty-record helpers (push-back sync) ────────────────────────────────────
+
+#[derive(serde::Serialize)]
+pub struct DirtyRoom {
+    pub id: String,
+    pub name: String,
+    pub position: i32,
+}
+
+#[derive(serde::Serialize)]
+pub struct DirtyComponent {
+    pub id: String,
+    pub template_id: String,
+    pub component_type: String,
+    pub label: String,
+    pub topic_suffix: String,
+    pub cmd_suffix: Option<String>,
+    pub config: String,
+    pub grid_x: i32,
+    pub grid_y: i32,
+    pub grid_w: i32,
+    pub grid_h: i32,
+}
+
+#[derive(serde::Serialize)]
+pub struct DirtyDevice {
+    pub id: String,
+    pub name: String,
+    pub template_id: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct DirtyCommand {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    pub actions: String,
+    pub show_on_home: bool,
+}
+
+pub async fn get_dirty_rooms(pool: &Pool<Sqlite>) -> Result<Vec<DirtyRoom>, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query("SELECT id, name, position FROM rooms WHERE dirty = 1")
+        .fetch_all(pool)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| DirtyRoom {
+            id: r.get("id"),
+            name: r.get("name"),
+            position: r.get("position"),
+        })
+        .collect())
+}
+
+pub async fn get_dirty_components(pool: &Pool<Sqlite>) -> Result<Vec<DirtyComponent>, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT id, room_id, component_type, label, topic_suffix, cmd_suffix,
+                config, grid_x, grid_y, grid_w, grid_h
+         FROM room_components WHERE dirty = 1",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| DirtyComponent {
+            id: r.get("id"),
+            template_id: r.get("room_id"),
+            component_type: r.get("component_type"),
+            label: r.get("label"),
+            topic_suffix: r.get("topic_suffix"),
+            cmd_suffix: r.get("cmd_suffix"),
+            config: r.get("config"),
+            grid_x: r.get("grid_x"),
+            grid_y: r.get("grid_y"),
+            grid_w: r.get("grid_w"),
+            grid_h: r.get("grid_h"),
+        })
+        .collect())
+}
+
+pub async fn get_dirty_devices(pool: &Pool<Sqlite>) -> Result<Vec<DirtyDevice>, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query("SELECT id, name, room_id FROM devices WHERE dirty = 1")
+        .fetch_all(pool)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| DirtyDevice {
+            id: r.get("id"),
+            name: r.get("name"),
+            template_id: r.get("room_id"),
+        })
+        .collect())
+}
+
+pub async fn get_dirty_commands(pool: &Pool<Sqlite>) -> Result<Vec<DirtyCommand>, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT id, name, icon, color, actions, show_on_home FROM commands WHERE dirty = 1",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let show: i64 = r.get("show_on_home");
+            DirtyCommand {
+                id: r.get("id"),
+                name: r.get("name"),
+                icon: r.get("icon"),
+                color: r.get("color"),
+                actions: r.get("actions"),
+                show_on_home: show != 0,
+            }
+        })
+        .collect())
+}
+
+pub async fn clear_dirty(pool: &Pool<Sqlite>) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE rooms SET dirty = 0 WHERE dirty = 1")
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE room_components SET dirty = 0 WHERE dirty = 1")
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE devices SET dirty = 0 WHERE dirty = 1")
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE commands SET dirty = 0 WHERE dirty = 1")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 // ── Stale-record deletion helpers (called by sync engine after a full pull) ───
 //
 // SQLx doesn't support binding a dynamic list directly into NOT IN (?,...), so

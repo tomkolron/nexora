@@ -14,6 +14,7 @@ pub struct Command {
     pub actions: String,
     pub created_at: NaiveDateTime,
     pub show_on_home: bool,
+    pub updated_at: NaiveDateTime,
 }
 
 #[derive(Insertable)]
