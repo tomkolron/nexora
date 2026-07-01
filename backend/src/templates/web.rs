@@ -12,7 +12,10 @@ use super::db::{
 };
 use crate::db::DbPool;
 use crate::devices::db::get_device_states_for_device;
+use crate::sync::notify::publish_sync_available;
 use crate::users::require_auth;
+use crate::sync::db::record_tombstone;
+use chrono::Utc;
 
 // ── Request bodies ────────────────────────────────────────────────────────────
 
@@ -96,6 +99,7 @@ pub async fn list_templates_api(pool: web::Data<DbPool>, req: HttpRequest) -> Ht
 
 pub async fn create_template_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
     req: HttpRequest,
     body: web::Json<CreateTemplateBody>,
 ) -> HttpResponse {
@@ -105,7 +109,10 @@ pub async fn create_template_api(
         Err(r) => return r,
     };
     match create_template(conn, &user.id, &body.name) {
-        Ok(t) => HttpResponse::Created().json(t),
+        Ok(t) => {
+            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            HttpResponse::Created().json(t)
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -115,6 +122,7 @@ pub async fn create_template_api(
 
 pub async fn reorder_templates_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
     req: HttpRequest,
     body: web::Json<ReorderTemplatesBody>,
 ) -> HttpResponse {
@@ -124,7 +132,10 @@ pub async fn reorder_templates_api(
         Err(r) => return r,
     };
     match reorder_home(conn, &user.id, &body.ids) {
-        Ok(()) => HttpResponse::NoContent().finish(),
+        Ok(()) => {
+            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            HttpResponse::NoContent().finish()
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -158,6 +169,7 @@ pub async fn get_template_api(
 
 pub async fn update_template_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
     req: HttpRequest,
     path: web::Path<String>,
     body: web::Json<CreateTemplateBody>,
@@ -169,7 +181,10 @@ pub async fn update_template_api(
     };
     match update_template(conn, &path.into_inner(), &user.id, &body.name) {
         Ok(0) => HttpResponse::NotFound().finish(),
-        Ok(_) => HttpResponse::NoContent().finish(),
+        Ok(_) => {
+            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            HttpResponse::NoContent().finish()
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -179,6 +194,7 @@ pub async fn update_template_api(
 
 pub async fn delete_template_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
@@ -192,7 +208,10 @@ pub async fn delete_template_api(
     crate::integrations::db::unassign_integration_devices_from_room(conn, &template_id).ok();
     match delete_template(conn, &template_id, &user.id) {
         Ok(0) => HttpResponse::NotFound().finish(),
-        Ok(_) => HttpResponse::NoContent().finish(),
+        Ok(_) => {
+            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            HttpResponse::NoContent().finish()
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -204,6 +223,7 @@ pub async fn delete_template_api(
 
 pub async fn create_component_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
     req: HttpRequest,
     path: web::Path<String>,
     body: web::Json<CreateComponentBody>,
@@ -237,7 +257,10 @@ pub async fn create_component_api(
         b.grid_w,
         b.grid_h,
     ) {
-        Ok(c) => HttpResponse::Created().json(c),
+        Ok(c) => {
+            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            HttpResponse::Created().json(c)
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -247,6 +270,7 @@ pub async fn create_component_api(
 
 pub async fn update_component_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
     req: HttpRequest,
     path: web::Path<String>,
     body: web::Json<UpdateComponentBody>,
@@ -281,7 +305,10 @@ pub async fn update_component_api(
         b.grid_h,
     ) {
         Ok(0) => HttpResponse::NotFound().finish(),
-        Ok(_) => HttpResponse::NoContent().finish(),
+        Ok(_) => {
+            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            HttpResponse::NoContent().finish()
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -291,6 +318,7 @@ pub async fn update_component_api(
 
 pub async fn delete_component_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
@@ -311,7 +339,14 @@ pub async fn delete_component_api(
     }
     match delete_component(conn, &component_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
-        Ok(_) => HttpResponse::NoContent().finish(),
+        Ok(_) => {
+            if let Err(e) = record_tombstone(conn, &user.id, "components", &component_id, Utc::now().naive_utc()) {
+                log::error!("{e}");
+                return HttpResponse::InternalServerError().finish();
+            }
+            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            HttpResponse::NoContent().finish()
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -338,6 +373,7 @@ pub async fn list_devices_api(pool: web::Data<DbPool>, req: HttpRequest) -> Http
 
 pub async fn create_device_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
     req: HttpRequest,
     body: web::Json<CreateDeviceBody>,
 ) -> HttpResponse {
@@ -347,7 +383,10 @@ pub async fn create_device_api(
         Err(r) => return r,
     };
     match create_managed_device(conn, &user.id, body.template_id.as_deref(), &body.name) {
-        Ok(d) => HttpResponse::Created().json(d),
+        Ok(d) => {
+            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            HttpResponse::Created().json(d)
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -404,6 +443,7 @@ pub async fn get_device_api(
 
 pub async fn update_device_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
     req: HttpRequest,
     path: web::Path<String>,
     body: web::Json<UpdateDeviceBody>,
@@ -421,7 +461,10 @@ pub async fn update_device_api(
         body.template_id.as_deref(),
     ) {
         Ok(0) => HttpResponse::NotFound().finish(),
-        Ok(_) => HttpResponse::NoContent().finish(),
+        Ok(_) => {
+            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            HttpResponse::NoContent().finish()
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -457,7 +500,10 @@ pub async fn decommission_device_api(
         .ok();
     match decommission_managed_device(conn, &device_id_str, &user.id) {
         Ok(0) => HttpResponse::NotFound().finish(),
-        Ok(_) => HttpResponse::NoContent().finish(),
+        Ok(_) => {
+            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            HttpResponse::NoContent().finish()
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -467,6 +513,7 @@ pub async fn decommission_device_api(
 
 pub async fn delete_device_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
@@ -477,7 +524,10 @@ pub async fn delete_device_api(
     };
     match delete_managed_device(conn, &path.into_inner(), &user.id) {
         Ok(0) => HttpResponse::NotFound().finish(),
-        Ok(_) => HttpResponse::NoContent().finish(),
+        Ok(_) => {
+            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            HttpResponse::NoContent().finish()
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()

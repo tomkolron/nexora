@@ -5,6 +5,23 @@ stages:
   - build-release
   - publish-release
 
+.notify-ntfy:
+  script: &notify-ntfy |
+    notify_phone() {
+      if [ -z "$NTFY_TOPIC" ]; then
+        echo "NTFY_TOPIC is not set; skipping phone notification."
+        return 0
+      fi
+
+      NTFY_BASE_URL="${NTFY_BASE_URL:-https://ntfy.sh}"
+      curl -fsS \
+        -H "Title: $1" \
+        -H "Priority: ${3:-default}" \
+        -H "Tags: ${4:-rocket}" \
+        -d "$2" \
+        "${NTFY_BASE_URL%/}/${NTFY_TOPIC}"
+    }
+
 .docker-build-job: &docker-build-job
   image: docker:27.1.1
   services:
@@ -134,6 +151,9 @@ frontend:typecheck:
 #   DEPLOY_HOST       — server hostname or IP
 #   DEPLOY_USER       — SSH user on the server (e.g. ubuntu)
 #   DEPLOY_PATH       — absolute path to the repo on the server (e.g. /home/ubuntu/nexora)
+#   NTFY_TOPIC        — ntfy topic subscribed to on your phone
+# Optional:
+#   NTFY_BASE_URL     — ntfy server URL, defaults to https://ntfy.sh
 #
 # The server must have Docker + Docker Compose installed and an .env.production
 # file at $DEPLOY_PATH before the first deploy.
@@ -146,12 +166,13 @@ deploy:production:
     - build:frontend
     - build:integration-runner
   before_script:
-    - apk add --no-cache openssh-client
+    - apk add --no-cache curl openssh-client
     - eval $(ssh-agent -s)
     - echo "$SSH_PRIVATE_KEY" | base64 -d | tr -d '\r' | ssh-add -
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
   script:
+    - *notify-ntfy
     - |
       BACKEND_IMAGE="$CI_REGISTRY_IMAGE/backend:${CI_COMMIT_SHA}"
       FRONTEND_IMAGE="$CI_REGISTRY_IMAGE/frontend:${CI_COMMIT_SHA}"
@@ -178,6 +199,16 @@ deploy:production:
       docker image prune -f --filter "label=nexora.managed=true" --filter "until=168h" || true
       echo '==> Done.'
       EOF
+    - |
+      notify_phone \
+        "Nexora prod deploy" \
+        "Production deploy succeeded.
+      Ref: ${CI_COMMIT_REF_NAME}
+      Commit: ${CI_COMMIT_SHORT_SHA}
+        By: ${GITLAB_USER_LOGIN:-$CI_COMMIT_AUTHOR}
+        Pipeline: ${CI_PIPELINE_URL}" \
+        "high" \
+        "rocket" || echo "Phone notification failed; continuing."
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
   environment:
@@ -199,7 +230,9 @@ deploy:production:
 #   CF_R2_SECRET_ACCESS_KEY            — R2 API token secret
 #   CF_R2_BUCKET_NAME                  — e.g. nexora-releases
 #   CF_R2_PUBLIC_URL                   — e.g. https://releases.nexora.app (no trailing slash)
+#   NTFY_TOPIC                         — ntfy topic subscribed to on your phone
 # Optional:
+#   NTFY_BASE_URL                      — ntfy server URL, defaults to https://ntfy.sh
 #   APPLE_CERTIFICATE                  — base64 Developer ID .p12 (macOS signing)
 #   APPLE_CERTIFICATE_PASSWORD         — .p12 export password
 #   APPLE_SIGNING_IDENTITY             — "Developer ID Application: Name (TEAMID)"
@@ -461,8 +494,9 @@ release:publish:
     - job: release:build:android
       artifacts: true
   before_script:
-    - apt-get update -qq && apt-get install -y --no-install-recommends awscli
+    - apt-get update -qq && apt-get install -y --no-install-recommends awscli curl
   script:
+    - *notify-ntfy
     - VER="${VERSION:-$CI_COMMIT_TAG}"
     - VER="${VER#v}"
     - BASE="${CF_R2_PUBLIC_URL}/releases/v${VER}"
@@ -524,3 +558,15 @@ release:publish:
 
       echo ""
       echo "==> Published: ${CF_R2_PUBLIC_URL}/releases/latest.json"
+    - |
+      if [ -n "$CI_COMMIT_TAG" ] && ls dist/*.apk >/dev/null 2>&1; then
+        APK="$(ls dist/*.apk | head -1 | xargs -I{} basename {})"
+        notify_phone \
+          "Nexora APK release" \
+          "Tagged APK release published.
+        Version: v${VER}
+        APK: ${BASE}/${APK}
+        Pipeline: ${CI_PIPELINE_URL}" \
+          "high" \
+          "package" || echo "Phone notification failed; continuing."
+      fi

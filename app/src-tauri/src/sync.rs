@@ -1,7 +1,7 @@
 use crate::db::{self, DbPool};
 use nexora_types::{Command, Device, Room, RoomComponent, SyncStatus};
 use reqwest::Client;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::State;
@@ -50,13 +50,6 @@ fn default_config() -> String {
 }
 
 #[derive(Deserialize)]
-struct ApiTemplateWithComponents {
-    #[allow(dead_code)]
-    template: ApiTemplate,
-    components: Vec<ApiComponent>,
-}
-
-#[derive(Deserialize)]
 struct ApiDevice {
     id: String,
     user_id: String,
@@ -73,6 +66,35 @@ struct ApiCommand {
     color: String,
     actions: String,
     show_on_home: bool,
+    created_at: Option<String>,
+}
+
+/// Response from GET /sync/snapshot
+#[derive(Deserialize)]
+struct SnapshotResponse {
+    server_time: String,
+    templates: Vec<ApiTemplate>,
+    components: Vec<ApiComponent>,
+    devices: Vec<ApiDevice>,
+    commands: Vec<ApiCommand>,
+    #[serde(default)]
+    tombstones: Vec<ApiTombstone>,
+}
+
+#[derive(Deserialize)]
+struct ApiTombstone {
+    kind: String,
+    entity_id: String,
+}
+
+/// Body for POST /sync/push
+#[derive(Serialize)]
+struct PushRequest<'a> {
+    templates: &'a [db::DirtyRoom],
+    components: &'a [db::DirtyComponent],
+    devices: &'a [db::DirtyDevice],
+    commands: &'a [db::DirtyCommand],
+    deletes: &'a [db::DirtyDelete],
 }
 
 // ── Tauri commands ────────────────────────────────────────────────────────────
@@ -82,9 +104,8 @@ pub async fn get_sync_status(state: State<'_, SyncState>) -> Result<SyncStatus, 
     Ok(state.status.lock().await.clone())
 }
 
-/// Pull data from the backend API and upsert into local SQLite.
-/// `api_base` — e.g. "http://localhost:8080"
-/// `token`    — Bearer session token from the store
+/// Push locally-dirty records to the backend, then pull a fresh snapshot.
+/// This is the main sync entry point — call it on launch and on reconnect.
 #[tauri::command]
 pub async fn sync_now(
     api_base: String,
@@ -94,9 +115,8 @@ pub async fn sync_now(
 ) -> Result<SyncStatus, String> {
     let pool = pool.0.clone();
 
-    // Online check
     let client = Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -108,10 +128,22 @@ pub async fn sync_now(
 
     *sync_state.status.lock().await = SyncStatus::Syncing;
 
-    let result = pull_from_backend(&client, &api_base, &token, &pool).await;
+    // Push dirty records first so the server has our local changes before we
+    // overwrite anything with the pull.
+    if let Err(e) = push_dirty_to_backend(&client, &api_base, &token, &pool).await {
+        log::warn!("[sync] push failed (continuing with pull): {e}");
+        *sync_state.status.lock().await = SyncStatus::Offline;
+        return Ok(SyncStatus::Offline);
+    }
+
+    let since = db::get_meta(&pool, "last_synced_at").await;
+    let result = pull_from_backend(&client, &api_base, &token, &pool, since.as_deref()).await;
 
     let status = match result {
-        Ok(()) => SyncStatus::Online,
+        Ok(server_time) => {
+            let _ = db::set_meta(&pool, "last_synced_at", &server_time).await;
+            SyncStatus::Online
+        }
         Err(e) => {
             log::warn!("[sync] pull failed: {e}");
             SyncStatus::Offline
@@ -119,32 +151,96 @@ pub async fn sync_now(
     };
 
     *sync_state.status.lock().await = status.clone();
-
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        .to_string();
-    let _ = db::set_meta(&pool, "last_synced_at", &ts).await;
-
     Ok(status)
 }
 
-// ── Internal pull logic ───────────────────────────────────────────────────────
+/// Push locally-dirty records to the backend without doing a pull.
+/// Useful for low-latency writes: mutate local → push → continue.
+#[tauri::command]
+pub async fn push_dirty(
+    api_base: String,
+    token: String,
+    pool: State<'_, DbPool>,
+) -> Result<(), String> {
+    let pool = pool.0.clone();
+    let client = Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    push_dirty_to_backend(&client, &api_base, &token, &pool)
+        .await
+        .map_err(|e| e.to_string())
+}
 
-async fn pull_from_backend(
+// ── Internal push logic ───────────────────────────────────────────────────────
+
+async fn push_dirty_to_backend(
     client: &Client,
     api_base: &str,
     token: &str,
     pool: &sqlx::Pool<sqlx::Sqlite>,
 ) -> Result<(), String> {
-    let auth = format!("Bearer {token}");
+    let rooms = db::get_dirty_rooms(pool).await.map_err(|e| e.to_string())?;
+    let components = db::get_dirty_components(pool).await.map_err(|e| e.to_string())?;
+    let devices = db::get_dirty_devices(pool).await.map_err(|e| e.to_string())?;
+    let commands = db::get_dirty_commands(pool).await.map_err(|e| e.to_string())?;
+    let deletes = db::get_dirty_deletes(pool).await.map_err(|e| e.to_string())?;
 
-    // ── Rooms (templates) ─────────────────────────────────────────────────────
+    let total = rooms.len() + components.len() + devices.len() + commands.len() + deletes.len();
+    if total == 0 {
+        return Ok(());
+    }
 
-    let templates: Vec<ApiTemplate> = client
-        .get(format!("{api_base}/templates"))
-        .header("Authorization", &auth)
+    log::info!(
+        "[sync] pushing {total} dirty records (rooms={}, components={}, devices={}, commands={})",
+        rooms.len(), components.len(), devices.len(), commands.len()
+    );
+
+    let body = PushRequest {
+        templates: &rooms,
+        components: &components,
+        devices: &devices,
+        commands: &commands,
+        deletes: &deletes,
+    };
+
+    let res = client
+        .post(format!("{api_base}/sync/push"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !res.status().is_success() {
+        return Err(format!("push returned {}", res.status()));
+    }
+
+    db::clear_pushed_dirty(pool, &rooms, &components, &devices, &commands, &deletes)
+        .await
+        .map_err(|e| e.to_string())?;
+    log::info!("[sync] push complete, dirty cleared");
+    Ok(())
+}
+
+// ── Internal pull logic ───────────────────────────────────────────────────────
+
+/// Pull a full snapshot from GET /sync/snapshot and upsert into local SQLite.
+/// Returns the server_time string from the response to use as last_synced_at.
+async fn pull_from_backend(
+    client: &Client,
+    api_base: &str,
+    token: &str,
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    since: Option<&str>,
+) -> Result<String, String> {
+    let request = if let Some(since) = since {
+        client.get(format!("{api_base}/sync/changes")).query(&[("since", since)])
+    } else {
+        client.get(format!("{api_base}/sync/snapshot"))
+    };
+    let snap: SnapshotResponse = request
+        .header("Authorization", format!("Bearer {token}"))
         .send()
         .await
         .map_err(|e| e.to_string())?
@@ -152,128 +248,91 @@ async fn pull_from_backend(
         .await
         .map_err(|e| e.to_string())?;
 
-    // Collect all remote room IDs so we can purge stale local records below.
-    let mut remote_room_ids: Vec<String> = Vec::with_capacity(templates.len());
-    // All remote component IDs across every room.
-    let mut remote_component_ids: Vec<String> = Vec::new();
+    // ── Rooms ─────────────────────────────────────────────────────────────────
 
-    for t in &templates {
+    let mut remote_room_ids: Vec<String> = Vec::with_capacity(snap.templates.len());
+    for t in &snap.templates {
         remote_room_ids.push(t.id.clone());
-
-        let room = Room {
-            id: t.id.clone(),
-            user_id: t.user_id.clone(),
-            name: t.name.clone(),
-            position: t.position,
-        };
-        db::upsert_room(pool, &room, &t.user_id)
+        db::upsert_room(pool, &Room { id: t.id.clone(), user_id: t.user_id.clone(), name: t.name.clone(), position: t.position }, &t.user_id)
             .await
             .map_err(|e| e.to_string())?;
-
-        // Fetch components for each template
-        let detail: ApiTemplateWithComponents = client
-            .get(format!("{api_base}/templates/{}", t.id))
-            .header("Authorization", &auth)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?
-            .json()
+    }
+    if since.is_none() {
+        db::delete_stale_rooms(pool, &remote_room_ids)
             .await
             .map_err(|e| e.to_string())?;
-
-        for c in &detail.components {
-            remote_component_ids.push(c.id.clone());
-            let comp = RoomComponent {
-                id: c.id.clone(),
-                room_id: c.template_id.clone(),
-                component_type: c.component_type.clone(),
-                label: c.label.clone(),
-                topic_suffix: c.topic_suffix.clone(),
-                cmd_suffix: c.cmd_suffix.clone(),
-                config: c.config.clone(),
-                grid_x: c.grid_x,
-                grid_y: c.grid_y,
-                grid_w: c.grid_w,
-                grid_h: c.grid_h,
-            };
-            db::upsert_room_component(pool, &comp)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
     }
 
-    // Delete rooms no longer present on the server (cascade removes their components).
-    db::delete_stale_rooms(pool, &remote_room_ids)
+    // ── Components ────────────────────────────────────────────────────────────
+
+    let mut remote_component_ids: Vec<String> = Vec::with_capacity(snap.components.len());
+    for c in &snap.components {
+        remote_component_ids.push(c.id.clone());
+        db::upsert_room_component(pool, &RoomComponent {
+            id: c.id.clone(),
+            room_id: c.template_id.clone(),
+            component_type: c.component_type.clone(),
+            label: c.label.clone(),
+            topic_suffix: c.topic_suffix.clone(),
+            cmd_suffix: c.cmd_suffix.clone(),
+            config: c.config.clone(),
+            grid_x: c.grid_x,
+            grid_y: c.grid_y,
+            grid_w: c.grid_w,
+            grid_h: c.grid_h,
+        })
         .await
         .map_err(|e| e.to_string())?;
-    // Delete components whose parent room still exists but the component was removed.
-    db::delete_stale_room_components(pool, &remote_component_ids)
-        .await
-        .map_err(|e| e.to_string())?;
+    }
+    if since.is_none() {
+        db::delete_stale_room_components(pool, &remote_component_ids)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
 
     // ── Devices ───────────────────────────────────────────────────────────────
 
-    let devices: Vec<ApiDevice> = client
-        .get(format!("{api_base}/devices"))
-        .header("Authorization", &auth)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let remote_device_ids: Vec<String> = devices.iter().map(|d| d.id.clone()).collect();
-
-    for d in &devices {
-        let device = Device {
-            id: d.id.clone(),
-            user_id: d.user_id.clone(),
-            room_id: d.template_id.clone(),
-            name: d.name.clone(),
-        };
-        db::upsert_device(pool, &device)
+    let mut remote_device_ids: Vec<String> = Vec::with_capacity(snap.devices.len());
+    for d in &snap.devices {
+        remote_device_ids.push(d.id.clone());
+        db::upsert_device(pool, &Device { id: d.id.clone(), user_id: d.user_id.clone(), room_id: d.template_id.clone(), name: d.name.clone() })
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    if since.is_none() {
+        db::delete_stale_devices(pool, &remote_device_ids)
             .await
             .map_err(|e| e.to_string())?;
     }
 
-    db::delete_stale_devices(pool, &remote_device_ids)
-        .await
-        .map_err(|e| e.to_string())?;
-
     // ── Commands ──────────────────────────────────────────────────────────────
 
-    let commands: Vec<ApiCommand> = client
-        .get(format!("{api_base}/commands"))
-        .header("Authorization", &auth)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let remote_command_ids: Vec<String> = commands.iter().map(|c| c.id.clone()).collect();
-
-    for c in &commands {
-        let actions = serde_json::from_str(&c.actions).unwrap_or_default();
-        let cmd = Command {
+    let mut remote_command_ids: Vec<String> = Vec::with_capacity(snap.commands.len());
+    for c in &snap.commands {
+        remote_command_ids.push(c.id.clone());
+        db::upsert_command(pool, &Command {
             id: c.id.clone(),
             user_id: c.user_id.clone(),
             name: c.name.clone(),
             icon: c.icon.clone(),
             color: c.color.clone(),
-            actions,
+            actions: serde_json::from_str(&c.actions).unwrap_or_default(),
             show_on_home: c.show_on_home,
-        };
-        db::upsert_command(pool, &cmd)
+        }, c.created_at.as_deref())
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    if since.is_none() {
+        db::delete_stale_commands(pool, &remote_command_ids)
             .await
             .map_err(|e| e.to_string())?;
     }
 
-    db::delete_stale_commands(pool, &remote_command_ids)
-        .await
-        .map_err(|e| e.to_string())?;
+    for tombstone in &snap.tombstones {
+        db::apply_tombstone(pool, &tombstone.kind, &tombstone.entity_id)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
 
-    Ok(())
+    Ok(snap.server_time)
 }

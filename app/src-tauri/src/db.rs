@@ -138,7 +138,7 @@ pub async fn open(path: &Path) -> Result<Pool<Sqlite>, sqlx::Error> {
 #[tauri::command]
 pub async fn get_rooms(pool: State<'_, DbPool>) -> Result<Vec<Room>, String> {
     let rows: Vec<RoomRow> =
-        sqlx::query_as("SELECT id, user_id, name, position FROM rooms ORDER BY position")
+        sqlx::query_as("SELECT id, user_id, name, position FROM rooms WHERE deleted = 0 ORDER BY position")
             .fetch_all(pool.0.as_ref())
             .await
             .map_err(|e| e.to_string())?;
@@ -151,7 +151,7 @@ pub async fn get_room_with_components(
     room_id: String,
     pool: State<'_, DbPool>,
 ) -> Result<(Room, Vec<RoomComponent>), String> {
-    let row: RoomRow = sqlx::query_as("SELECT id, user_id, name, position FROM rooms WHERE id = ?")
+    let row: RoomRow = sqlx::query_as("SELECT id, user_id, name, position FROM rooms WHERE id = ? AND deleted = 0")
         .bind(&room_id)
         .fetch_one(pool.0.as_ref())
         .await
@@ -161,7 +161,7 @@ pub async fn get_room_with_components(
     let comp_rows: Vec<RoomComponentRow> = sqlx::query_as(
         "SELECT id, room_id, component_type, label, topic_suffix, cmd_suffix, config,
                 grid_x, grid_y, grid_w, grid_h
-           FROM room_components WHERE room_id = ?",
+           FROM room_components WHERE room_id = ? AND deleted = 0",
     )
     .bind(&room_id)
     .fetch_all(pool.0.as_ref())
@@ -176,7 +176,7 @@ pub async fn get_room_with_components(
 
 #[tauri::command]
 pub async fn get_devices(pool: State<'_, DbPool>) -> Result<Vec<Device>, String> {
-    let rows: Vec<DeviceRow> = sqlx::query_as("SELECT id, user_id, room_id, name FROM devices")
+    let rows: Vec<DeviceRow> = sqlx::query_as("SELECT id, user_id, room_id, name FROM devices WHERE deleted = 0")
         .fetch_all(pool.0.as_ref())
         .await
         .map_err(|e| e.to_string())?;
@@ -190,7 +190,7 @@ pub async fn get_commands(pool: State<'_, DbPool>) -> Result<Vec<Command>, Strin
     // deserialization from TEXT, which sqlx::FromRow cannot do automatically.
     use sqlx::Row;
     let rows =
-        sqlx::query("SELECT id, user_id, name, icon, color, actions, show_on_home FROM commands")
+        sqlx::query("SELECT id, user_id, name, icon, color, actions, show_on_home FROM commands WHERE deleted = 0 ORDER BY created_at ASC, id ASC")
             .fetch_all(pool.0.as_ref())
             .await
             .map_err(|e| e.to_string())?;
@@ -268,7 +268,7 @@ pub async fn upsert_room(
         "INSERT INTO rooms (id, user_id, name, position, dirty)
          VALUES (?, ?, ?, ?, 0)
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, position = excluded.position,
-             dirty = CASE WHEN dirty = 1 THEN 1 ELSE 0 END",
+             deleted = 0, dirty = 0 WHERE dirty = 0",
     )
     .bind(&room.id)
     .bind(user_id)
@@ -293,8 +293,8 @@ pub async fn upsert_room_component(
              topic_suffix = excluded.topic_suffix, cmd_suffix = excluded.cmd_suffix,
              config = excluded.config,
              grid_x = excluded.grid_x, grid_y = excluded.grid_y,
-             grid_w = excluded.grid_w, grid_h = excluded.grid_h,
-             dirty = CASE WHEN dirty = 1 THEN 1 ELSE 0 END",
+             grid_w = excluded.grid_w, grid_h = excluded.grid_h, deleted = 0,
+             dirty = 0 WHERE dirty = 0",
     )
     .bind(&c.id)
     .bind(&c.room_id)
@@ -317,7 +317,7 @@ pub async fn upsert_device(pool: &Pool<Sqlite>, device: &Device) -> Result<(), s
         "INSERT INTO devices (id, user_id, room_id, name, dirty)
          VALUES (?, ?, ?, ?, 0)
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, room_id = excluded.room_id,
-             dirty = CASE WHEN dirty = 1 THEN 1 ELSE 0 END",
+             deleted = 0, dirty = 0 WHERE dirty = 0",
     )
     .bind(&device.id)
     .bind(&device.user_id)
@@ -328,15 +328,16 @@ pub async fn upsert_device(pool: &Pool<Sqlite>, device: &Device) -> Result<(), s
     Ok(())
 }
 
-pub async fn upsert_command(pool: &Pool<Sqlite>, cmd: &Command) -> Result<(), sqlx::Error> {
+pub async fn upsert_command(pool: &Pool<Sqlite>, cmd: &Command, created_at: Option<&str>) -> Result<(), sqlx::Error> {
     let actions_str = serde_json::to_string(&cmd.actions).unwrap_or_default();
+    let created_at = created_at.unwrap_or("");
     sqlx::query(
-        "INSERT INTO commands (id, user_id, name, icon, color, actions, show_on_home, dirty)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+        "INSERT INTO commands (id, user_id, name, icon, color, actions, show_on_home, created_at, dirty)
+         VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(NULLIF(?, ''), CURRENT_TIMESTAMP), 0)
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, icon = excluded.icon,
              color = excluded.color, actions = excluded.actions,
-             show_on_home = excluded.show_on_home,
-             dirty = CASE WHEN dirty = 1 THEN 1 ELSE 0 END",
+             show_on_home = excluded.show_on_home, created_at = excluded.created_at, deleted = 0,
+             dirty = 0 WHERE dirty = 0",
     )
     .bind(&cmd.id)
     .bind(&cmd.user_id)
@@ -345,6 +346,7 @@ pub async fn upsert_command(pool: &Pool<Sqlite>, cmd: &Command) -> Result<(), sq
     .bind(&cmd.color)
     .bind(&actions_str)
     .bind(cmd.show_on_home as i32)
+    .bind(created_at)
     .execute(pool)
     .await?;
     Ok(())
@@ -374,6 +376,376 @@ pub async fn set_meta(pool: &Pool<Sqlite>, key: &str, value: &str) -> Result<(),
     Ok(())
 }
 
+// ── Local write commands (dirty=1 so push-back sync picks them up) ───────────
+
+#[tauri::command]
+pub async fn local_upsert_room(
+    id: String,
+    user_id: String,
+    name: String,
+    position: i32,
+    pool: State<'_, DbPool>,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO rooms (id, user_id, name, position, dirty)
+         VALUES (?, ?, ?, ?, 1)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, position = excluded.position, dirty = 1",
+    )
+    .bind(&id)
+    .bind(&user_id)
+    .bind(&name)
+    .bind(position)
+    .execute(pool.0.as_ref())
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn local_reorder_rooms(
+    ids: Vec<String>,
+    pool: State<'_, DbPool>,
+) -> Result<(), String> {
+    for (i, id) in ids.iter().enumerate() {
+        sqlx::query("UPDATE rooms SET position = ?, dirty = 1 WHERE id = ?")
+            .bind(i as i32)
+            .bind(id)
+            .execute(pool.0.as_ref())
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn local_upsert_component(
+    id: String,
+    room_id: String,
+    component_type: String,
+    label: String,
+    topic_suffix: String,
+    cmd_suffix: Option<String>,
+    config: String,
+    grid_x: i32,
+    grid_y: i32,
+    grid_w: i32,
+    grid_h: i32,
+    pool: State<'_, DbPool>,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO room_components
+             (id, room_id, component_type, label, topic_suffix, cmd_suffix,
+              config, grid_x, grid_y, grid_w, grid_h, dirty)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+         ON CONFLICT(id) DO UPDATE SET
+             room_id = COALESCE(NULLIF(excluded.room_id, ''), room_id),
+             component_type = excluded.component_type, label = excluded.label,
+             topic_suffix = excluded.topic_suffix, cmd_suffix = excluded.cmd_suffix,
+             config = excluded.config,
+             grid_x = excluded.grid_x, grid_y = excluded.grid_y,
+             grid_w = excluded.grid_w, grid_h = excluded.grid_h, dirty = 1",
+    )
+    .bind(&id)
+    .bind(&room_id)
+    .bind(&component_type)
+    .bind(&label)
+    .bind(&topic_suffix)
+    .bind(&cmd_suffix)
+    .bind(&config)
+    .bind(grid_x)
+    .bind(grid_y)
+    .bind(grid_w)
+    .bind(grid_h)
+    .execute(pool.0.as_ref())
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn local_upsert_device(
+    id: String,
+    user_id: String,
+    name: String,
+    room_id: Option<String>,
+    pool: State<'_, DbPool>,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO devices (id, user_id, name, room_id, dirty)
+         VALUES (?, ?, ?, ?, 1)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, room_id = excluded.room_id, dirty = 1",
+    )
+    .bind(&id)
+    .bind(&user_id)
+    .bind(&name)
+    .bind(&room_id)
+    .execute(pool.0.as_ref())
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn local_upsert_command(
+    id: String,
+    user_id: String,
+    name: String,
+    icon: String,
+    color: String,
+    actions: String,
+    show_on_home: bool,
+    pool: State<'_, DbPool>,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO commands (id, user_id, name, icon, color, actions, show_on_home, created_at, dirty)
+         VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 1)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, icon = excluded.icon,
+             color = excluded.color, actions = excluded.actions,
+             show_on_home = excluded.show_on_home, dirty = 1",
+    )
+    .bind(&id)
+    .bind(&user_id)
+    .bind(&name)
+    .bind(&icon)
+    .bind(&color)
+    .bind(&actions)
+    .bind(show_on_home as i32)
+    .execute(pool.0.as_ref())
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn local_delete_room(id: String, pool: State<'_, DbPool>) -> Result<(), String> {
+    sqlx::query("UPDATE rooms SET deleted = 1, dirty = 1 WHERE id = ?")
+        .bind(&id)
+        .execute(pool.0.as_ref())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn local_delete_component(id: String, pool: State<'_, DbPool>) -> Result<(), String> {
+    sqlx::query("UPDATE room_components SET deleted = 1, dirty = 1 WHERE id = ?")
+        .bind(&id)
+        .execute(pool.0.as_ref())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn local_delete_device(id: String, pool: State<'_, DbPool>) -> Result<(), String> {
+    sqlx::query("UPDATE devices SET deleted = 1, dirty = 1 WHERE id = ?")
+        .bind(&id)
+        .execute(pool.0.as_ref())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn local_delete_command(id: String, pool: State<'_, DbPool>) -> Result<(), String> {
+    sqlx::query("UPDATE commands SET deleted = 1, dirty = 1 WHERE id = ?")
+        .bind(&id)
+        .execute(pool.0.as_ref())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ── Dirty-record helpers (push-back sync) ────────────────────────────────────
+
+#[derive(serde::Serialize)]
+pub struct DirtyRoom {
+    pub id: String,
+    pub name: String,
+    pub position: i32,
+}
+
+#[derive(serde::Serialize)]
+pub struct DirtyComponent {
+    pub id: String,
+    pub template_id: String,
+    pub component_type: String,
+    pub label: String,
+    pub topic_suffix: String,
+    pub cmd_suffix: Option<String>,
+    pub config: String,
+    pub grid_x: i32,
+    pub grid_y: i32,
+    pub grid_w: i32,
+    pub grid_h: i32,
+}
+
+#[derive(serde::Serialize)]
+pub struct DirtyDevice {
+    pub id: String,
+    pub name: String,
+    pub template_id: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct DirtyCommand {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    pub actions: String,
+    pub show_on_home: bool,
+}
+
+#[derive(serde::Serialize)]
+pub struct DirtyDelete {
+    pub kind: String,
+    pub id: String,
+}
+
+pub async fn get_dirty_rooms(pool: &Pool<Sqlite>) -> Result<Vec<DirtyRoom>, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query("SELECT id, name, position FROM rooms WHERE dirty = 1 AND deleted = 0")
+        .fetch_all(pool)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| DirtyRoom {
+            id: r.get("id"),
+            name: r.get("name"),
+            position: r.get("position"),
+        })
+        .collect())
+}
+
+pub async fn get_dirty_components(pool: &Pool<Sqlite>) -> Result<Vec<DirtyComponent>, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT id, room_id, component_type, label, topic_suffix, cmd_suffix,
+                config, grid_x, grid_y, grid_w, grid_h
+         FROM room_components WHERE dirty = 1 AND deleted = 0",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| DirtyComponent {
+            id: r.get("id"),
+            template_id: r.get("room_id"),
+            component_type: r.get("component_type"),
+            label: r.get("label"),
+            topic_suffix: r.get("topic_suffix"),
+            cmd_suffix: r.get("cmd_suffix"),
+            config: r.get("config"),
+            grid_x: r.get("grid_x"),
+            grid_y: r.get("grid_y"),
+            grid_w: r.get("grid_w"),
+            grid_h: r.get("grid_h"),
+        })
+        .collect())
+}
+
+pub async fn get_dirty_devices(pool: &Pool<Sqlite>) -> Result<Vec<DirtyDevice>, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query("SELECT id, name, room_id FROM devices WHERE dirty = 1 AND deleted = 0")
+        .fetch_all(pool)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| DirtyDevice {
+            id: r.get("id"),
+            name: r.get("name"),
+            template_id: r.get("room_id"),
+        })
+        .collect())
+}
+
+pub async fn get_dirty_commands(pool: &Pool<Sqlite>) -> Result<Vec<DirtyCommand>, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT id, name, icon, color, actions, show_on_home FROM commands WHERE dirty = 1 AND deleted = 0",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let show: i64 = r.get("show_on_home");
+            DirtyCommand {
+                id: r.get("id"),
+                name: r.get("name"),
+                icon: r.get("icon"),
+                color: r.get("color"),
+                actions: r.get("actions"),
+                show_on_home: show != 0,
+            }
+        })
+        .collect())
+}
+
+pub async fn clear_pushed_dirty(
+    pool: &Pool<Sqlite>,
+    rooms: &[DirtyRoom],
+    components: &[DirtyComponent],
+    devices: &[DirtyDevice],
+    commands: &[DirtyCommand],
+    deletes: &[DirtyDelete],
+) -> Result<(), sqlx::Error> {
+    for r in rooms {
+        sqlx::query("UPDATE rooms SET dirty = 0 WHERE id = ? AND deleted = 0").bind(&r.id).execute(pool).await?;
+    }
+    for c in components {
+        sqlx::query("UPDATE room_components SET dirty = 0 WHERE id = ? AND deleted = 0").bind(&c.id).execute(pool).await?;
+    }
+    for d in devices {
+        sqlx::query("UPDATE devices SET dirty = 0 WHERE id = ? AND deleted = 0").bind(&d.id).execute(pool).await?;
+    }
+    for c in commands {
+        sqlx::query("UPDATE commands SET dirty = 0 WHERE id = ? AND deleted = 0").bind(&c.id).execute(pool).await?;
+    }
+    for d in deletes {
+        let table = match d.kind.as_str() {
+            "templates" => "rooms",
+            "components" => "room_components",
+            "devices" => "devices",
+            "commands" => "commands",
+            _ => continue,
+        };
+        sqlx::query(&format!("DELETE FROM {table} WHERE id = ? AND deleted = 1"))
+            .bind(&d.id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+pub async fn get_dirty_deletes(pool: &Pool<Sqlite>) -> Result<Vec<DirtyDelete>, sqlx::Error> {
+    use sqlx::Row;
+    let mut deletes = Vec::new();
+    for (kind, table) in [("templates", "rooms"), ("components", "room_components"), ("devices", "devices"), ("commands", "commands")] {
+        let rows = sqlx::query(&format!("SELECT id FROM {table} WHERE dirty = 1 AND deleted = 1"))
+            .fetch_all(pool)
+            .await?;
+        deletes.extend(rows.into_iter().map(|r| DirtyDelete { kind: kind.to_string(), id: r.get("id") }));
+    }
+    Ok(deletes)
+}
+
+pub async fn apply_tombstone(pool: &Pool<Sqlite>, kind: &str, id: &str) -> Result<(), sqlx::Error> {
+    let table = match kind {
+        "templates" | "template" => "rooms",
+        "components" | "component" => "room_components",
+        "devices" | "device" => "devices",
+        "commands" | "command" => "commands",
+        _ => return Ok(()),
+    };
+    sqlx::query(&format!("DELETE FROM {table} WHERE id = ? AND dirty = 0"))
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 // ── Stale-record deletion helpers (called by sync engine after a full pull) ───
 //
 // SQLx doesn't support binding a dynamic list directly into NOT IN (?,...), so
@@ -386,8 +758,8 @@ pub async fn delete_stale_rooms(
     remote_ids: &[String],
 ) -> Result<(), sqlx::Error> {
     if remote_ids.is_empty() {
-        // No rooms from server — delete everything locally.
-        sqlx::query("DELETE FROM rooms").execute(pool).await?;
+        // No rooms from server — delete only clean rows; unsynced local rows must survive.
+        sqlx::query("DELETE FROM rooms WHERE dirty = 0").execute(pool).await?;
         return Ok(());
     }
     let placeholders = remote_ids
@@ -396,7 +768,7 @@ pub async fn delete_stale_rooms(
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
-    let sql = format!("DELETE FROM rooms WHERE id NOT IN ({placeholders})");
+    let sql = format!("DELETE FROM rooms WHERE dirty = 0 AND id NOT IN ({placeholders})");
     let mut q = sqlx::query(&sql);
     for id in remote_ids {
         q = q.bind(id);
@@ -411,7 +783,7 @@ pub async fn delete_stale_room_components(
     remote_ids: &[String],
 ) -> Result<(), sqlx::Error> {
     if remote_ids.is_empty() {
-        sqlx::query("DELETE FROM room_components")
+        sqlx::query("DELETE FROM room_components WHERE dirty = 0")
             .execute(pool)
             .await?;
         return Ok(());
@@ -422,7 +794,7 @@ pub async fn delete_stale_room_components(
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
-    let sql = format!("DELETE FROM room_components WHERE id NOT IN ({placeholders})");
+    let sql = format!("DELETE FROM room_components WHERE dirty = 0 AND id NOT IN ({placeholders})");
     let mut q = sqlx::query(&sql);
     for id in remote_ids {
         q = q.bind(id);
@@ -437,7 +809,7 @@ pub async fn delete_stale_devices(
     remote_ids: &[String],
 ) -> Result<(), sqlx::Error> {
     if remote_ids.is_empty() {
-        sqlx::query("DELETE FROM devices").execute(pool).await?;
+        sqlx::query("DELETE FROM devices WHERE dirty = 0").execute(pool).await?;
         return Ok(());
     }
     let placeholders = remote_ids
@@ -446,7 +818,7 @@ pub async fn delete_stale_devices(
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
-    let sql = format!("DELETE FROM devices WHERE id NOT IN ({placeholders})");
+    let sql = format!("DELETE FROM devices WHERE dirty = 0 AND id NOT IN ({placeholders})");
     let mut q = sqlx::query(&sql);
     for id in remote_ids {
         q = q.bind(id);
@@ -461,7 +833,7 @@ pub async fn delete_stale_commands(
     remote_ids: &[String],
 ) -> Result<(), sqlx::Error> {
     if remote_ids.is_empty() {
-        sqlx::query("DELETE FROM commands").execute(pool).await?;
+        sqlx::query("DELETE FROM commands WHERE dirty = 0").execute(pool).await?;
         return Ok(());
     }
     let placeholders = remote_ids
@@ -470,7 +842,7 @@ pub async fn delete_stale_commands(
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
-    let sql = format!("DELETE FROM commands WHERE id NOT IN ({placeholders})");
+    let sql = format!("DELETE FROM commands WHERE dirty = 0 AND id NOT IN ({placeholders})");
     let mut q = sqlx::query(&sql);
     for id in remote_ids {
         q = q.bind(id);

@@ -1,10 +1,12 @@
 use actix_web::{HttpRequest, HttpResponse, web};
+use rumqttc::AsyncClient;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::db::{create_command, delete_command, list_commands, update_command};
 use super::models::Command;
 use crate::db::DbPool;
+use crate::sync::notify::publish_sync_available;
 use crate::users::require_auth;
 
 #[derive(Deserialize)]
@@ -62,6 +64,7 @@ pub async fn list_commands_api(pool: web::Data<DbPool>, req: HttpRequest) -> Htt
 
 pub async fn create_command_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
     req: HttpRequest,
     body: web::Json<CommandBody>,
 ) -> HttpResponse {
@@ -79,7 +82,10 @@ pub async fn create_command_api(
         &body.actions_string(),
         body.show_on_home,
     ) {
-        Ok(c) => HttpResponse::Created().json(to_json(&c)),
+        Ok(c) => {
+            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            HttpResponse::Created().json(to_json(&c))
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -89,6 +95,7 @@ pub async fn create_command_api(
 
 pub async fn update_command_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
     req: HttpRequest,
     path: web::Path<String>,
     body: web::Json<CommandBody>,
@@ -109,7 +116,10 @@ pub async fn update_command_api(
         body.show_on_home,
     ) {
         Ok(0) => HttpResponse::NotFound().finish(),
-        Ok(_) => HttpResponse::NoContent().finish(),
+        Ok(_) => {
+            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            HttpResponse::NoContent().finish()
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -119,6 +129,7 @@ pub async fn update_command_api(
 
 pub async fn delete_command_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
@@ -129,7 +140,10 @@ pub async fn delete_command_api(
     };
     match delete_command(conn, &path.into_inner(), &user.id) {
         Ok(0) => HttpResponse::NotFound().finish(),
-        Ok(_) => HttpResponse::NoContent().finish(),
+        Ok(_) => {
+            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            HttpResponse::NoContent().finish()
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()

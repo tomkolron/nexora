@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Reorder } from 'framer-motion';
 import { Text } from '@chakra-ui/react';
 import NextLink from 'next/link';
+import { useRouter } from 'next/navigation';
 import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
 import DraggableRoom from '@/components/DraggableRoom';
@@ -24,6 +25,7 @@ import { sendDeviceCommand, TransportContext } from '@/lib/transport';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 
 export default function DashboardPage() {
+  const router = useRouter();
   const { user, isLoading } = useGetUser();
   const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret);
   const { localDevices, stateUpdates } = useLocalDevices(user?.id, user?.mqtt_secret);
@@ -45,6 +47,37 @@ export default function DashboardPage() {
   const appliedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const loadDashboardData = () => Promise.all([listTemplates(), listDevices(), listAllIntegrationDevices().catch(() => [] as IntegrationDevice[])])
+    .then(async ([tmpls, devices, intDevs]) => {
+      setIntDevices(intDevs);
+      setRooms(tmpls);
+      const results = await Promise.allSettled(
+        devices.map(d => getDeviceDashboard(d.id))
+      );
+      const boardMap: Record<string, DeviceDashboard> = {};
+      results.forEach((r) => {
+        if (r.status === 'fulfilled') {
+          const board = r.value;
+          const tid = board.device.template_id;
+          if (tid && !boardMap[tid]) {
+            boardMap[tid] = board;
+          }
+        }
+      });
+      setDashboards(boardMap);
+      // For rooms with no device, fetch components so we can render them grayed out.
+      const unassigned = tmpls.filter(t => !boardMap[t.id]);
+      const tmplResults = await Promise.allSettled(unassigned.map(t => getTemplate(t.id)));
+      const compMap: Record<string, TemplateComponent[]> = {};
+      tmplResults.forEach(r => {
+        if (r.status === 'fulfilled') compMap[r.value.template.id] = r.value.components;
+      });
+      setFallbackComponents(compMap);
+    });
+
+  const loadCommands = () =>
+    listCommands().then(setCommands).catch(e => console.error('[commands] load failed', e));
+
   // Merge LAN state updates into local message cache
   useEffect(() => {
     if (!stateUpdates || !user) return;
@@ -62,40 +95,23 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (!user) return;
-    Promise.all([listTemplates(), listDevices(), listAllIntegrationDevices().catch(() => [] as IntegrationDevice[])])
-      .then(async ([tmpls, devices, intDevs]) => {
-        setIntDevices(intDevs);
-        setRooms(tmpls);
-        const results = await Promise.allSettled(
-          devices.map(d => getDeviceDashboard(d.id))
-        );
-        const boardMap: Record<string, DeviceDashboard> = {};
-        results.forEach((r) => {
-          if (r.status === 'fulfilled') {
-            const board = r.value;
-            const tid = board.device.template_id;
-            if (tid && !boardMap[tid]) {
-              boardMap[tid] = board;
-            }
-          }
-        });
-        setDashboards(boardMap);
-        // For rooms with no device, fetch components so we can render them grayed out.
-        const unassigned = tmpls.filter(t => !boardMap[t.id]);
-        const tmplResults = await Promise.allSettled(unassigned.map(t => getTemplate(t.id)));
-        const compMap: Record<string, TemplateComponent[]> = {};
-        tmplResults.forEach(r => {
-          if (r.status === 'fulfilled') compMap[r.value.template.id] = r.value.components;
-        });
-        setFallbackComponents(compMap);
-      })
-      .finally(() => setLoading(false));
+    loadDashboardData().finally(() => setLoading(false));
   }, [user]);
 
   useEffect(() => {
     if (!user) return;
     setCommandsPos(user.home_commands_position ?? 0);
-    listCommands().then(setCommands).catch(e => console.error('[commands] load failed', e));
+    loadCommands();
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    const reload = () => {
+      loadDashboardData();
+      loadCommands();
+    };
+    window.addEventListener('nexora:sync-complete', reload);
+    return () => window.removeEventListener('nexora:sync-complete', reload);
   }, [user]);
 
   useEffect(() => () => { if (appliedTimer.current) clearTimeout(appliedTimer.current); }, []);
@@ -235,6 +251,7 @@ export default function DashboardPage() {
             getState={getState}
             onCommand={handleCommand}
             onRoomAction={runRoomAction}
+            onEditRoom={(roomId) => router.push(`/rooms/view?id=${roomId}`)}
           />
         );
       })())}

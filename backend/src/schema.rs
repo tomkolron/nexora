@@ -10,6 +10,7 @@ diesel::table! {
         actions -> Text,
         created_at -> Timestamp,
         show_on_home -> Bool,
+        updated_at -> Timestamp,
     }
 }
 
@@ -29,6 +30,7 @@ diesel::table! {
         template_id -> Nullable<Text>,
         name -> Text,
         created_at -> Timestamp,
+        updated_at -> Timestamp,
     }
 }
 
@@ -46,6 +48,17 @@ diesel::table! {
         grid_w -> Integer,
         grid_h -> Integer,
         created_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    sync_tombstones (id) {
+        id -> Text,
+        user_id -> Text,
+        kind -> Text,
+        entity_id -> Text,
+        deleted_at -> Timestamp,
     }
 }
 
@@ -56,6 +69,7 @@ diesel::table! {
         name -> Text,
         created_at -> Timestamp,
         position -> Integer,
+        updated_at -> Timestamp,
     }
 }
 
@@ -121,6 +135,7 @@ diesel::joinable!(managed_devices -> templates (template_id));
 diesel::joinable!(managed_devices -> users (user_id));
 diesel::joinable!(template_components -> templates (template_id));
 diesel::joinable!(templates -> users (user_id));
+diesel::joinable!(sync_tombstones -> users (user_id));
 
 diesel::table! {
     sensor_readings (id) {
@@ -174,6 +189,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     managed_devices,
     ota_events,
     sensor_readings,
+    sync_tombstones,
     template_components,
     templates,
     users,

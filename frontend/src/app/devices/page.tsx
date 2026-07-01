@@ -79,6 +79,11 @@ export default function DevicesPage() {
 
   useEffect(() => { load().finally(() => setLoading(false)); }, []);
 
+  useEffect(() => {
+    window.addEventListener('nexora:sync-complete', load);
+    return () => window.removeEventListener('nexora:sync-complete', load);
+  }, []);
+
   // Ping all known devices so they respond with a pong (used for online status).
   useEffect(() => {
     if (!connected || !user || devices.length === 0) return;

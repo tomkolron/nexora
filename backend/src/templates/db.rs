@@ -1,3 +1,4 @@
+use chrono::Utc;
 use diesel::dsl::max;
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
@@ -7,6 +8,7 @@ use super::models::{
     ManagedDevice, NewManagedDevice, NewTemplate, NewTemplateComponent, Template, TemplateComponent,
 };
 use crate::schema::{managed_devices, template_components, templates, users};
+use crate::sync::db::record_tombstone;
 
 // ── Templates ─────────────────────────────────────────────────────────────────
 
@@ -15,6 +17,7 @@ pub fn create_template(
     user_id: &str,
     name: &str,
 ) -> QueryResult<Template> {
+    let now = Utc::now().naive_utc();
     // Append new rooms at the end of the user's current order.
     let next_pos = templates::table
         .filter(templates::user_id.eq(user_id))
@@ -26,6 +29,7 @@ pub fn create_template(
         user_id: user_id.to_string(),
         name: name.to_string(),
         position: next_pos,
+        updated_at: now,
     };
     diesel::insert_into(templates::table)
         .values(&new)
@@ -56,7 +60,10 @@ pub fn reorder_home(conn: &mut SqliteConnection, user_id: &str, ids: &[String]) 
                     templates::table
                         .filter(templates::id.eq(id).and(templates::user_id.eq(user_id))),
                 )
-                .set(templates::position.eq(room_idx))
+                .set((
+                    templates::position.eq(room_idx),
+                    templates::updated_at.eq(Utc::now().naive_utc()),
+                ))
                 .execute(conn)?;
                 room_idx += 1;
             }
@@ -90,15 +97,21 @@ pub fn update_template(
     diesel::update(
         templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))),
     )
-    .set(templates::name.eq(name))
+    .set((templates::name.eq(name), templates::updated_at.eq(Utc::now().naive_utc())))
     .execute(conn)
 }
 
 pub fn delete_template(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<usize> {
-    diesel::delete(
-        templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))),
-    )
-    .execute(conn)
+    conn.transaction(|conn| {
+        let deleted = diesel::delete(
+            templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))),
+        )
+        .execute(conn)?;
+        if deleted > 0 {
+            record_tombstone(conn, user_id, "templates", id, Utc::now().naive_utc())?;
+        }
+        Ok(deleted)
+    })
 }
 
 // ── Components ────────────────────────────────────────────────────────────────
@@ -126,6 +139,7 @@ pub fn create_component(
     w: i32,
     h: i32,
 ) -> QueryResult<TemplateComponent> {
+    let now = Utc::now().naive_utc();
     let new = NewTemplateComponent {
         id: Uuid::new_v4().to_string(),
         template_id: template_id.to_string(),
@@ -138,6 +152,7 @@ pub fn create_component(
         grid_y: y,
         grid_w: w,
         grid_h: h,
+        updated_at: now,
     };
     diesel::insert_into(template_components::table)
         .values(&new)
@@ -188,6 +203,7 @@ pub fn update_component(
             template_components::grid_y.eq(y),
             template_components::grid_w.eq(w),
             template_components::grid_h.eq(h),
+            template_components::updated_at.eq(Utc::now().naive_utc()),
         ))
         .execute(conn)
 }
@@ -204,11 +220,13 @@ pub fn create_managed_device(
     template_id: Option<&str>,
     name: &str,
 ) -> QueryResult<ManagedDevice> {
+    let now = Utc::now().naive_utc();
     let new = NewManagedDevice {
         id: Uuid::new_v4().to_string(),
         user_id: user_id.to_string(),
         template_id: template_id.map(str::to_string),
         name: name.to_string(),
+        updated_at: now,
     };
     diesel::insert_into(managed_devices::table)
         .values(&new)
@@ -258,6 +276,7 @@ pub fn update_managed_device(
     .set((
         managed_devices::name.eq(name),
         managed_devices::template_id.eq(template_id),
+        managed_devices::updated_at.eq(Utc::now().naive_utc()),
     ))
     .execute(conn)
 }
@@ -275,7 +294,10 @@ pub fn decommission_managed_device(
                 .and(managed_devices::user_id.eq(user_id)),
         ),
     )
-    .set(managed_devices::template_id.eq(none))
+    .set((
+        managed_devices::template_id.eq(none),
+        managed_devices::updated_at.eq(Utc::now().naive_utc()),
+    ))
     .execute(conn)
 }
 
@@ -284,12 +306,18 @@ pub fn delete_managed_device(
     id: &str,
     user_id: &str,
 ) -> QueryResult<usize> {
-    diesel::delete(
-        managed_devices::table.filter(
-            managed_devices::id
-                .eq(id)
-                .and(managed_devices::user_id.eq(user_id)),
-        ),
-    )
-    .execute(conn)
+    conn.transaction(|conn| {
+        let deleted = diesel::delete(
+            managed_devices::table.filter(
+                managed_devices::id
+                    .eq(id)
+                    .and(managed_devices::user_id.eq(user_id)),
+            ),
+        )
+        .execute(conn)?;
+        if deleted > 0 {
+            record_tombstone(conn, user_id, "devices", id, Utc::now().naive_utc())?;
+        }
+        Ok(deleted)
+    })
 }

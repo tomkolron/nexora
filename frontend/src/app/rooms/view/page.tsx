@@ -15,7 +15,7 @@ import {
   ComponentType, IntegrationDevice, ManagedDevice, TemplateComponent, TemplateWithComponents,
   User, assignIntegrationDeviceRoom, buildFirmware, createComponent, createDevice, deleteComponent,
   getDeviceDashboard, getTemplate, listDevices, listRoomIntegrationDevices, reorderIntegrationDevices,
-  sendIntegrationDeviceCommand, triggerOta, updateComponent, updateTemplate,
+  sendIntegrationDeviceCommand, triggerOta, updateComponent, updateDevice, updateTemplate,
   useGetUser,
 } from '@/lib/api';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
@@ -459,12 +459,16 @@ function RoomPageContent() {
   }, []);
 
   const tabParam = searchParams.get('tab');
-  const tab: 'layout' | 'code' = tabParam === 'code' ? 'code' : 'layout';
-  const setTab = (t: 'layout' | 'code') =>
-    router.push(`/rooms/view?id=${id}&tab=${t === 'layout' ? 'edit' : 'code'}`, { scroll: false });
+  const tab: 'layout' | 'devices' | 'code' = tabParam === 'code' ? 'code' : tabParam === 'devices' ? 'devices' : 'layout';
+  const setTab = (t: 'layout' | 'devices' | 'code') =>
+    router.push(`/rooms/view?id=${id}&tab=${t === 'layout' ? 'edit' : t}`, { scroll: false });
 
   const [data, setData] = useState<TemplateWithComponents | null>(null);
   const [device, setDevice] = useState<ManagedDevice | null>(null);
+  const [roomDevices, setRoomDevices] = useState<ManagedDevice[]>([]);
+  const [allDevices, setAllDevices] = useState<ManagedDevice[]>([]);
+  const [newDeviceName, setNewDeviceName] = useState('');
+  const [existingDeviceId, setExistingDeviceId] = useState('');
   const [intDevices, setIntDevices] = useState<IntegrationDevice[]>([]);
   const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
   const [intOrder, setIntOrder] = useState<string[]>([]);
@@ -507,6 +511,7 @@ function RoomPageContent() {
   const [debugLogs, setDebugLogs] = useState<string[]>([]);
   const [showDebug, setShowDebug] = useState(false);
   const { isOpen: isCompOpen, onOpen: onCompOpen, onClose: onCompClose } = useDisclosure();
+  const { isOpen: isDeviceOpen, onOpen: onDeviceOpen, onClose: onDeviceClose } = useDisclosure();
   const [otaStatus, setOtaStatus] = useState<'' | 'building' | 'deploying' | 'done' | 'error'>('');
   const [otaError, setOtaError] = useState('');
   const [otaLog, setOtaLog] = useState('');
@@ -570,21 +575,27 @@ function RoomPageContent() {
     getTemplate(id).then(async d => {
       setData(d);
       setRoomName(d.template.name);
-      const allDevices = await listDevices();
-      const existing = allDevices.find(dev => dev.template_id === id);
-      const dev = existing ?? await createDevice(d.template.name, id);
-      setDevice(dev);
-      const dashboard = await getDeviceDashboard(dev.id);
-      const seeded: Record<string, string> = { ...dashboard.states };
-      for (const comp of d.components) {
-        if (comp.cmd_suffix) {
-          const cmdVal = dashboard.states[comp.cmd_suffix];
-          if (cmdVal !== undefined && seeded[comp.topic_suffix] === undefined) {
-            seeded[comp.topic_suffix] = cmdVal;
+      const devices = await listDevices();
+      const assigned = devices.filter(dev => dev.template_id === id);
+      const primary = assigned[0] ?? null;
+      setAllDevices(devices);
+      setRoomDevices(assigned);
+      setDevice(primary);
+      if (primary) {
+        const dashboard = await getDeviceDashboard(primary.id);
+        const seeded: Record<string, string> = { ...dashboard.states };
+        for (const comp of d.components) {
+          if (comp.cmd_suffix) {
+            const cmdVal = dashboard.states[comp.cmd_suffix];
+            if (cmdVal !== undefined && seeded[comp.topic_suffix] === undefined) {
+              seeded[comp.topic_suffix] = cmdVal;
+            }
           }
         }
+        setOptimisticStates(seeded);
+      } else {
+        setOptimisticStates({});
       }
-      setOptimisticStates(seeded);
     });
     listRoomIntegrationDevices(id).then(devs => {
       setIntDevices(devs);
@@ -597,6 +608,41 @@ function RoomPageContent() {
     await assignIntegrationDeviceRoom(dev.integration_id, dev.external_id, null);
     setIntDevices(prev => prev.filter(d => d.id !== dev.id));
     setIntOrder(prev => prev.filter(k => k !== key));
+  };
+
+  const reloadDevices = async () => {
+    const devices = await listDevices();
+    const assigned = devices.filter(dev => dev.template_id === id);
+    const primary = assigned[0] ?? null;
+    setAllDevices(devices);
+    setRoomDevices(assigned);
+    setDevice(primary);
+    if (primary) {
+      const dashboard = await getDeviceDashboard(primary.id);
+      setOptimisticStates(dashboard.states);
+    } else {
+      setOptimisticStates({});
+    }
+  };
+
+  const handleCreateRoomDevice = async () => {
+    const name = newDeviceName.trim();
+    if (!name) return;
+    await createDevice(name, id);
+    setNewDeviceName('');
+    setExistingDeviceId('');
+    onDeviceClose();
+    await reloadDevices();
+  };
+
+  const handleAssignExistingDevice = async () => {
+    const dev = allDevices.find(d => d.id === existingDeviceId);
+    if (!dev) return;
+    await updateDevice(dev.id, dev.name, id);
+    setExistingDeviceId('');
+    setNewDeviceName('');
+    onDeviceClose();
+    await reloadDevices();
   };
 
   const persistIntOrder = (newOrder: string[]) => {
@@ -680,6 +726,12 @@ function RoomPageContent() {
   }, [editDraft]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const reload = () => getTemplate(id).then(setData);
+
+  useEffect(() => {
+    if (!id || hasPendingChanges) return;
+    window.addEventListener('nexora:sync-complete', reload);
+    return () => window.removeEventListener('nexora:sync-complete', reload);
+  }, [id, hasPendingChanges]);
 
   // Merge LAN state updates into local message cache
   useEffect(() => {
@@ -975,7 +1027,7 @@ function RoomPageContent() {
 
   const tabBar = (
     <div style={{ display: 'flex', gap: 26, padding: isWide ? '0 22px' : '0 16px', borderBottom: '2px solid #21242c' }}>
-      {([['layout', 'Edit layout'], ['code', 'ESP32 code']] as const).map(([key, label]) => {
+      {([['layout', 'Edit layout'], ['devices', 'Devices'], ['code', 'ESP32 code']] as const).map(([key, label]) => {
         const active = tab === key;
         return (
           <button
@@ -1017,6 +1069,11 @@ function RoomPageContent() {
       <span style={{ fontSize: 13, fontWeight: 800 }}>Add component</span>
     </button>
   );
+
+  const deviceCardStyle: React.CSSProperties = {
+    background: '#15171d', border: '2px solid #2c313c', borderRadius: 14,
+    padding: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14,
+  };
 
   // ── Desktop grid card ───────────────────────────────────────────────────────
   const gridCard = (c: TemplateComponent) => {
@@ -1372,6 +1429,42 @@ function RoomPageContent() {
     </div>
   );
 
+  const unassignedDevices = allDevices.filter(d => !d.template_id);
+  const devicesTab = (
+    <div style={{ maxWidth: 820 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 16 }}>
+        <div>
+          <div style={{ fontSize: isWide ? 18 : 16, fontWeight: 800, color: '#fff' }}>Assigned devices</div>
+          <div style={{ fontSize: 13, color: '#7b8290', marginTop: 3 }}>ESP32 devices attached to this room.</div>
+        </div>
+        <button
+          onClick={onDeviceOpen}
+          style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 11, padding: '10px 16px', fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}
+        >+ Add device</button>
+      </div>
+
+      {roomDevices.length === 0 ? (
+        <div style={{ border: '2px dashed #2c313c', borderRadius: 14, padding: '34px 18px', textAlign: 'center' }}>
+          <div style={{ color: '#c6cad4', fontSize: 15, fontWeight: 800, marginBottom: 6 }}>No ESP32 devices assigned</div>
+          <div style={{ color: '#7b8290', fontSize: 13, marginBottom: 16 }}>Add a new device or assign an existing unassigned device to generate ESP32 code for this room.</div>
+          <button onClick={onDeviceOpen} style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 11, padding: '10px 16px', fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit' }}>Add device</button>
+        </div>
+      ) : (
+        <div style={{ display: 'grid', gap: 10 }}>
+          {roomDevices.map((d, index) => (
+            <div key={d.id} style={deviceCardStyle}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ color: '#fff', fontSize: 15, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.name}</div>
+                <div style={{ color: '#6f7787', fontSize: 11, fontFamily: 'monospace', marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.id}</div>
+              </div>
+              {index === 0 && <span style={{ color: '#a78bfa', background: 'rgba(167,139,250,0.14)', borderRadius: 999, padding: '4px 9px', fontSize: 11, fontWeight: 800, flexShrink: 0 }}>CODE TARGET</span>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div style={{
       background: '#0e0f13', width: '100%',
@@ -1445,18 +1538,45 @@ function RoomPageContent() {
 
       {/* Content */}
       {isWide ? (
-        <div style={{ padding: 22 }}>{tab === 'layout' ? layoutTab : codeTab}</div>
+        <div style={{ padding: 22 }}>{tab === 'layout' ? layoutTab : tab === 'devices' ? devicesTab : codeTab}</div>
       ) : (
         <div style={{
           flex: 1,
           overflowY: 'auto',
           padding: 'calc(16px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px))',
-        }}>{tab === 'layout' ? layoutTab : codeTab}</div>
+        }}>{tab === 'layout' ? layoutTab : tab === 'devices' ? devicesTab : codeTab}</div>
       )}
 
       {!isWide && <MobileTabBar />}
 
       <SideDrawer open={navDrawerOpen} onClose={() => setNavDrawerOpen(false)} />
+
+      <Modal isOpen={isDeviceOpen} onClose={onDeviceClose}>
+        <ModalOverlay />
+        <ModalContent>
+          <ModalHeader>Add device</ModalHeader>
+          <ModalCloseButton />
+          <ModalBody>
+            <Stack spacing={5}>
+              <FormControl>
+                <FormLabel>Create new device</FormLabel>
+                <Input placeholder={`e.g. ${data.template.name} ESP32`} value={newDeviceName} onChange={e => setNewDeviceName(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleCreateRoomDevice()} />
+              </FormControl>
+              <FormControl>
+                <FormLabel>Assign existing device</FormLabel>
+                <Select placeholder={unassignedDevices.length ? 'Choose unassigned device' : 'No unassigned devices'} value={existingDeviceId} onChange={e => setExistingDeviceId(e.target.value)} isDisabled={unassignedDevices.length === 0}>
+                  {unassignedDevices.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                </Select>
+              </FormControl>
+            </Stack>
+          </ModalBody>
+          <ModalFooter>
+            <Button colorScheme="blue" mr={3} onClick={handleCreateRoomDevice} isDisabled={!newDeviceName.trim()}>Create new</Button>
+            <Button mr={3} onClick={handleAssignExistingDevice} isDisabled={!existingDeviceId}>Assign existing</Button>
+            <Button variant="ghost" onClick={onDeviceClose}>Cancel</Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
 
       {/* Apply Changes floating bar */}
       {hasPendingChanges && (
@@ -1469,9 +1589,11 @@ function RoomPageContent() {
           padding: '13px 20px', boxShadow: '0 8px 40px rgba(0,0,0,0.55)',
           whiteSpace: 'nowrap',
         }}>
-          <span style={{ fontSize: 13, fontWeight: 700, color: '#c6cad4' }}>
-            {pendingCount} unsaved {pendingCount === 1 ? 'change' : 'changes'}
-          </span>
+          {device && (
+            <span style={{ fontSize: 13, fontWeight: 700, color: '#c6cad4' }}>
+              {pendingCount} unsaved {pendingCount === 1 ? 'change' : 'changes'}
+            </span>
+          )}
           <button
             onClick={applyChanges}
             disabled={isApplying || otaStatus === 'building' || otaStatus === 'deploying'}
@@ -1482,7 +1604,7 @@ function RoomPageContent() {
               padding: '10px 18px', fontSize: 14, fontWeight: 800,
               cursor: isApplying ? 'not-allowed' : 'pointer', fontFamily: 'inherit',
             }}
-          >{isApplying ? 'Applying…' : 'Apply & Build Firmware'}</button>
+          >{isApplying ? 'Saving…' : device ? 'Apply & Build Firmware' : 'Save changes'}</button>
         </div>
       )}
 
