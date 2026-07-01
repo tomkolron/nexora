@@ -4,7 +4,7 @@ import { usePathname } from 'next/navigation';
 import LogoutButton from '@/components/LogoutButton';
 import NexoraLogo from '@/components/NexoraLogo';
 
-const links = [
+const allLinks = [
   { href: '/dashboard', label: 'Home' },
   { href: '/commands', label: 'Commands' },
   { href: '/rooms', label: 'Rooms' },
@@ -13,8 +13,9 @@ const links = [
   { href: '/download', label: 'Download' },
 ];
 
-export default function NavBar() {
+export default function NavBar({ hideDownload = false }: { hideDownload?: boolean }) {
   const pathname = usePathname();
+  const links = hideDownload ? allLinks.filter(l => l.href !== '/download') : allLinks;
   return (
     <nav style={{
       display: 'flex', alignItems: 'center',
