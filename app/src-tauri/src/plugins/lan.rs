@@ -59,11 +59,11 @@ impl DedupCache {
 type HmacSha256 = Hmac<Sha256>;
 
 const PORT: u16 = 51999;
-const DISCOVER_INTERVAL: Duration = Duration::from_secs(5);
-const DEVICE_TIMEOUT: Duration = Duration::from_secs(10);
-const RETRY_COUNT: usize = 2;
+const DISCOVER_INTERVAL: Duration = Duration::from_secs(3);
+const DEVICE_TIMEOUT: Duration = Duration::from_secs(12);
+const RETRY_COUNT: usize = 3;
 const RETRY_DELAY: Duration = Duration::from_millis(100);
-const REPLY_TIMEOUT: Duration = Duration::from_millis(300);
+const REPLY_TIMEOUT: Duration = Duration::from_millis(400);
 
 // ── HKDF-SHA256 key derivation ────────────────────────────────────────────────
 //

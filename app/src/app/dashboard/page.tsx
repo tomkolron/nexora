@@ -37,6 +37,7 @@ export default function DashboardPage() {
   const [fallbackComponents, setFallbackComponents] = useState<Record<string, TemplateComponent[]>>({});
   const [intDevices, setIntDevices] = useState<IntegrationDevice[]>([]);
   const [optimisticStates, setOptimisticStates] = useState<Record<string, string>>({});
+  const [commandedStates, setCommandedStates] = useState<Record<string, string>>({});
   const [lanMessages, setLanMessages] = useState<Record<string, string>>({});
   const [commands, setCommands] = useState<Command[]>([]);
   const [commandsPos, setCommandsPos] = useState(0);
@@ -44,7 +45,8 @@ export default function DashboardPage() {
   const appliedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Merge LAN state updates into local message cache
+  // Merge LAN state updates into local message cache and clear commanded state for
+  // keys the device just confirmed — LAN is authoritative.
   useEffect(() => {
     if (!stateUpdates || !user) return;
     const { deviceId, entries } = stateUpdates;
@@ -55,6 +57,11 @@ export default function DashboardPage() {
         Object.entries(entries).map(([k, v]) => [`${topicPrefix}/${k}`, v])
       ),
     }));
+    setCommandedStates(prev => {
+      const next = { ...prev };
+      for (const k of Object.keys(entries)) delete next[`${deviceId}/${k}`];
+      return next;
+    });
   }, [stateUpdates, user?.id]);
 
   // containerRef is on a permanent outer wrapper so ResizeObserver always
@@ -102,7 +109,9 @@ export default function DashboardPage() {
   useEffect(() => () => { if (appliedTimer.current) clearTimeout(appliedTimer.current); }, []);
 
   const getState = (deviceId: string, topicSuffix: string) =>
+    // Priority: fresh LAN > what we just commanded > MQTT (may be stale retained) > seed
     lanMessages[`home/${user?.id}/devices/${deviceId}/${topicSuffix}`]
+    ?? commandedStates[`${deviceId}/${topicSuffix}`]
     ?? messages[`home/${user?.id}/devices/${deviceId}/${topicSuffix}`]
     ?? optimisticStates[`${deviceId}/${topicSuffix}`]
     ?? dashboards[Object.keys(dashboards).find(k => dashboards[k].device.id === deviceId) ?? '']?.states[topicSuffix];
@@ -136,11 +145,14 @@ export default function DashboardPage() {
     // state topics so the UI reflects every field immediately.
     if (cmdSuffix.endsWith(`/${AC_CMD_SUFFIX}`)) {
       const topicPrefix = cmdSuffix.slice(0, -(AC_CMD_SUFFIX.length + 1));
-      setOptimisticStates(prev => ({ ...prev, ...acStateEntries(`${deviceId}/${topicPrefix}`, value) }));
+      const entries = acStateEntries(`${deviceId}/${topicPrefix}`, value);
+      setOptimisticStates(prev => ({ ...prev, ...entries }));
+      setCommandedStates(prev => ({ ...prev, ...entries }));
       return;
     }
     const stateSuffix = cmdSuffix.endsWith('_cmd') ? cmdSuffix.slice(0, -4) : 'state';
     setOptimisticStates(prev => ({ ...prev, [`${deviceId}/${stateSuffix}`]: value }));
+    setCommandedStates(prev => ({ ...prev, [`${deviceId}/${stateSuffix}`]: value }));
   };
 
   const roomBoards = useMemo(() =>

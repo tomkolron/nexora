@@ -29,11 +29,16 @@ export function useDeviceTransport(
   // Refs only — transport mode changes don't need to trigger re-renders.
   const modesRef = useRef<Map<string, DeviceTransport>>(new Map());
   const localDevicesRef = useRef<Map<string, LanDevice>>(new Map());
+  // Track consecutive LAN failures per device — downgrade to MQTT only after 2+.
+  const failureCountsRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => { localDevicesRef.current = localDevices; }, [localDevices]);
 
   // Reset transport state when the user changes.
-  useEffect(() => { modesRef.current = new Map(); }, [userId]);
+  useEffect(() => {
+    modesRef.current = new Map();
+    failureCountsRef.current = new Map();
+  }, [userId]);
 
   const setMode = useCallback((deviceId: string, mode: DeviceTransport) => {
     modesRef.current.set(deviceId, mode);
@@ -78,17 +83,50 @@ export function useDeviceTransport(
     const device = localDevicesRef.current.get(deviceId);
 
     if (mode === 'lan' && device) {
+      let lanOk = false;
       try {
         const result = await invoke<{ ok: boolean; rttMs: number }>('lan_send_command', {
           deviceId, ip: device.ip, port: device.port, key: cmdSuffix, payload: value,
         });
-        if (result.ok) return;
-        console.warn('[transport] LAN command failed, downgrading to MQTT:', deviceId);
-        setMode(deviceId, 'mqtt');
-      } catch (e) {
-        console.warn('[transport] LAN command error, downgrading to MQTT:', e);
-        setMode(deviceId, 'mqtt');
+        lanOk = result.ok;
+      } catch { /* fall through to MQTT */ }
+
+      if (lanOk) {
+        failureCountsRef.current.delete(deviceId);
+        return;
       }
+
+      // LAN didn't ACK — count consecutive failures before downgrading.
+      const failures = (failureCountsRef.current.get(deviceId) ?? 0) + 1;
+      failureCountsRef.current.set(deviceId, failures);
+      if (failures >= 2) {
+        console.warn('[transport] 2 consecutive LAN failures, downgrading to MQTT:', deviceId);
+        setMode(deviceId, 'mqtt');
+        failureCountsRef.current.delete(deviceId);
+      }
+
+      // MQTT fallback — ensures delivery even while LAN is flaky.
+      publish(`home/${userId}/devices/${deviceId}/${cmdSuffix}`, value);
+
+      // Background LAN retry 1.5 s later — catches cases where the device was
+      // momentarily busy and the ACK was dropped but the command WAS received.
+      // If it succeeds we re-promote to LAN mode.
+      const capturedIp = device.ip;
+      const capturedPort = device.port;
+      setTimeout(() => {
+        const currentDev = localDevicesRef.current.get(deviceId);
+        if (!currentDev) return;
+        invoke<{ ok: boolean; rttMs: number }>('lan_send_command', {
+          deviceId, ip: capturedIp, port: capturedPort, key: cmdSuffix, payload: value,
+        }).then(r => {
+          if (r.ok) {
+            failureCountsRef.current.delete(deviceId);
+            setMode(deviceId, 'lan');
+          }
+        }).catch(() => {});
+      }, 1500);
+
+      return;
     }
 
     publish(`home/${userId}/devices/${deviceId}/${cmdSuffix}`, value);

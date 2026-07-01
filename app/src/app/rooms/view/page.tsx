@@ -474,6 +474,9 @@ function RoomPageContent() {
   const intDragChanged = useRef(false);
   useEffect(() => { intOrderRef.current = intOrder; }, [intOrder]);
   const [optimisticStates, setOptimisticStates] = useState<Record<string, string>>({});
+  // commandedStates tracks what WE just sent — wins over stale MQTT retained messages.
+  // Cleared when the device confirms via LAN; expires naturally when real state arrives.
+  const [commandedStates, setCommandedStates] = useState<Record<string, string>>({});
   const [pendingEdits, setPendingEdits] = useState<Record<string, { draft: EditDraftState; original: TemplateComponent }>>({});
   const [pendingAdds, setPendingAdds] = useState<Array<{ tempId: string; form: typeof defaultForm }>>([]);
   const [pendingDeletes, setPendingDeletes] = useState<string[]>([]);
@@ -680,7 +683,8 @@ function RoomPageContent() {
 
   const reload = () => getTemplate(id).then(setData);
 
-  // Merge LAN state updates into local message cache
+  // Merge LAN state updates into local message cache and clear any commanded state
+  // for keys that the device just confirmed — LAN is authoritative.
   useEffect(() => {
     if (!stateUpdates || !user) return;
     const { deviceId, entries } = stateUpdates;
@@ -691,11 +695,18 @@ function RoomPageContent() {
         Object.entries(entries).map(([k, v]) => [`${topicPrefix}/${k}`, v])
       ),
     }));
+    setCommandedStates(prev => {
+      const next = { ...prev };
+      for (const k of Object.keys(entries)) delete next[k];
+      return next;
+    });
   }, [stateUpdates, user?.id]);
 
   const getState = (topicSuffix: string) => {
     if (!device) return undefined;
+    // Priority: fresh LAN state > what we just commanded > MQTT (may be stale retained) > seed
     return lanMessages[`home/${user?.id}/devices/${device.id}/${topicSuffix}`]
+      ?? commandedStates[topicSuffix]
       ?? messages[`home/${user?.id}/devices/${device.id}/${topicSuffix}`]
       ?? optimisticStates[topicSuffix];
   };
@@ -707,11 +718,14 @@ function RoomPageContent() {
     // state topics so the UI reflects every field immediately.
     if (cmdSuffix.endsWith(`/${AC_CMD_SUFFIX}`)) {
       const topicPrefix = cmdSuffix.slice(0, -(AC_CMD_SUFFIX.length + 1));
-      setOptimisticStates(prev => ({ ...prev, ...acStateEntries(topicPrefix, value) }));
+      const entries = acStateEntries(topicPrefix, value);
+      setOptimisticStates(prev => ({ ...prev, ...entries }));
+      setCommandedStates(prev => ({ ...prev, ...entries }));
       return;
     }
     const stateSuffix = cmdSuffix.endsWith('_cmd') ? cmdSuffix.slice(0, -4) : 'state';
     setOptimisticStates(prev => ({ ...prev, [stateSuffix]: value }));
+    setCommandedStates(prev => ({ ...prev, [stateSuffix]: value }));
   };
 
   const deviceStatus: 'online' | 'offline' = (() => {
