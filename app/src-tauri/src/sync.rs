@@ -66,6 +66,7 @@ struct ApiCommand {
     color: String,
     actions: String,
     show_on_home: bool,
+    created_at: Option<String>,
 }
 
 /// Response from GET /sync/snapshot
@@ -290,7 +291,7 @@ async fn pull_snapshot_from_backend(
             color: c.color.clone(),
             actions: serde_json::from_str(&c.actions).unwrap_or_default(),
             show_on_home: c.show_on_home,
-        })
+        }, c.created_at.as_deref())
         .await
         .map_err(|e| e.to_string())?;
     }

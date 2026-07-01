@@ -56,6 +56,7 @@ export interface CommandRecord {
   color: string;
   actions: Record<string, unknown>;
   show_on_home: boolean;
+  created_at?: string;
 }
 
 // ── Default REST adapter (web) ────────────────────────────────────────────────

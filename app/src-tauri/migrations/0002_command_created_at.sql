@@ -1,0 +1,1 @@
+ALTER TABLE commands ADD COLUMN created_at TEXT NOT NULL DEFAULT '';

@@ -25,8 +25,15 @@ export default function RoomsPage() {
 
   const isWide = useIsWide();
 
+  const loadRooms = () => listTemplates().then(setRooms);
+
   useEffect(() => {
-    listTemplates().then(setRooms).finally(() => setLoading(false));
+    loadRooms().finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener('nexora:sync-complete', loadRooms);
+    return () => window.removeEventListener('nexora:sync-complete', loadRooms);
   }, []);
 
   const handleCreate = async () => {

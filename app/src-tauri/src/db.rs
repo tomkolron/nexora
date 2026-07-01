@@ -190,7 +190,7 @@ pub async fn get_commands(pool: State<'_, DbPool>) -> Result<Vec<Command>, Strin
     // deserialization from TEXT, which sqlx::FromRow cannot do automatically.
     use sqlx::Row;
     let rows =
-        sqlx::query("SELECT id, user_id, name, icon, color, actions, show_on_home FROM commands")
+        sqlx::query("SELECT id, user_id, name, icon, color, actions, show_on_home FROM commands ORDER BY created_at ASC, id ASC")
             .fetch_all(pool.0.as_ref())
             .await
             .map_err(|e| e.to_string())?;
@@ -328,14 +328,15 @@ pub async fn upsert_device(pool: &Pool<Sqlite>, device: &Device) -> Result<(), s
     Ok(())
 }
 
-pub async fn upsert_command(pool: &Pool<Sqlite>, cmd: &Command) -> Result<(), sqlx::Error> {
+pub async fn upsert_command(pool: &Pool<Sqlite>, cmd: &Command, created_at: Option<&str>) -> Result<(), sqlx::Error> {
     let actions_str = serde_json::to_string(&cmd.actions).unwrap_or_default();
+    let created_at = created_at.unwrap_or("");
     sqlx::query(
-        "INSERT INTO commands (id, user_id, name, icon, color, actions, show_on_home, dirty)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+        "INSERT INTO commands (id, user_id, name, icon, color, actions, show_on_home, created_at, dirty)
+         VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(NULLIF(?, ''), CURRENT_TIMESTAMP), 0)
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, icon = excluded.icon,
              color = excluded.color, actions = excluded.actions,
-             show_on_home = excluded.show_on_home,
+             show_on_home = excluded.show_on_home, created_at = excluded.created_at,
              dirty = CASE WHEN dirty = 1 THEN 1 ELSE 0 END",
     )
     .bind(&cmd.id)
@@ -345,6 +346,7 @@ pub async fn upsert_command(pool: &Pool<Sqlite>, cmd: &Command) -> Result<(), sq
     .bind(&cmd.color)
     .bind(&actions_str)
     .bind(cmd.show_on_home as i32)
+    .bind(created_at)
     .execute(pool)
     .await?;
     Ok(())
@@ -494,8 +496,8 @@ pub async fn local_upsert_command(
     pool: State<'_, DbPool>,
 ) -> Result<(), String> {
     sqlx::query(
-        "INSERT INTO commands (id, user_id, name, icon, color, actions, show_on_home, dirty)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+        "INSERT INTO commands (id, user_id, name, icon, color, actions, show_on_home, created_at, dirty)
+         VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 1)
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, icon = excluded.icon,
              color = excluded.color, actions = excluded.actions,
              show_on_home = excluded.show_on_home, dirty = 1",
