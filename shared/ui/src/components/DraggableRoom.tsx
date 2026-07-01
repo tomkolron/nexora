@@ -21,6 +21,7 @@ type Props = {
   getState: (deviceId: string, topicSuffix: string) => string | undefined;
   onCommand: (deviceId: string, cmdSuffix: string, value: string) => void;
   onRoomAction: (roomId: string, target: ActionState) => void;
+  onEditRoom?: (roomId: string) => void;
 };
 
 function GripIcon() {
@@ -50,7 +51,7 @@ function DotsIcon() {
   );
 }
 
-export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], layout, online, connected, getState, onCommand, onRoomAction }: Props) {
+export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], layout, online, connected, getState, onCommand, onRoomAction, onEditRoom }: Props) {
   const controls = useDragControls();
   const [menuOpen, setMenuOpen] = useState(false);
   const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
@@ -60,10 +61,16 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
     a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x
   ) : [];
   const hasControllable = board ? board.components.some(c => CONTROLLABLE.includes(c.component_type)) : false;
+  const canOpenMenu = connected || Boolean(onEditRoom);
 
   const runRoom = (target: ActionState) => {
     setMenuOpen(false);
     onRoomAction(room.id, target);
+  };
+
+  const editRoom = () => {
+    setMenuOpen(false);
+    onEditRoom?.(room.id);
   };
 
   const handleIntCommand = (dev: IntegrationDevice) => async (command: string, params?: Record<string, unknown>) => {
@@ -78,13 +85,15 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
     }
   };
 
-  const menuItem = (label: string, dotColor: string, onClick: () => void) => (
+  const menuItem = (label: string, dotColor: string, onClick: () => void, disabled = false) => (
     <button
-      onClick={onClick}
+      onClick={disabled ? undefined : onClick}
+      disabled={disabled}
       style={{
         display: 'flex', alignItems: 'center', gap: 9, width: '100%', textAlign: 'left',
         padding: '9px 12px', borderRadius: 8, border: 'none', background: 'transparent',
-        color: '#e8eaf0', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
+        color: disabled ? '#6f7787' : '#e8eaf0', fontSize: 13, fontWeight: 700,
+        cursor: disabled ? 'default' : 'pointer', fontFamily: 'inherit', opacity: disabled ? 0.55 : 1,
       }}
     >
       <span style={{ width: 8, height: 8, borderRadius: '50%', background: dotColor, flexShrink: 0 }} />
@@ -118,16 +127,16 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
           background: online ? '#34d27b' : '#6f7787',
         }} />
 
-        {hasControllable && (
+        {(hasControllable || onEditRoom) && (
           <div style={{ marginLeft: 'auto', position: 'relative', flexShrink: 0 }}>
             <button
-              onClick={() => connected && setMenuOpen(v => !v)}
+              onClick={() => canOpenMenu && setMenuOpen(v => !v)}
               aria-label="Room actions"
               style={{
                 width: 30, height: 30, borderRadius: 9, border: '2px solid #2c313c',
-                background: '#1b1e26', cursor: connected ? 'pointer' : 'default',
+                background: '#1b1e26', cursor: canOpenMenu ? 'pointer' : 'default',
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
-                opacity: connected ? 1 : 0.45, fontFamily: 'inherit',
+                opacity: canOpenMenu ? 1 : 0.45, fontFamily: 'inherit',
               }}
             >
               <DotsIcon />
@@ -140,8 +149,9 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
                   minWidth: 150, padding: 4, background: '#1b1e26', border: '2px solid #2c313c',
                   borderRadius: 12, boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
                 }}>
-                  {menuItem('All on', '#34d27b', () => runRoom('on'))}
-                  {menuItem('All off', '#ef7a6e', () => runRoom('off'))}
+                  {hasControllable && menuItem('All on', '#34d27b', () => runRoom('on'), !connected)}
+                  {hasControllable && menuItem('All off', '#ef7a6e', () => runRoom('off'), !connected)}
+                  {onEditRoom && menuItem('Edit room', '#a78bfa', editRoom)}
                 </div>
               </>
             )}

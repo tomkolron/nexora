@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Reorder } from 'framer-motion';
 import { Text } from '@chakra-ui/react';
 import NextLink from 'next/link';
+import { useRouter } from 'next/navigation';
 import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
 import DraggableRoom from '@/components/DraggableRoom';
@@ -24,6 +25,7 @@ import { sendDeviceCommand, TransportContext } from '@/lib/transport';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 
 export default function DashboardPage() {
+  const router = useRouter();
   const { user, isLoading } = useGetUser();
   const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret);
   const { localDevices, stateUpdates } = useLocalDevices(user?.id, user?.mqtt_secret);
@@ -249,6 +251,7 @@ export default function DashboardPage() {
             getState={getState}
             onCommand={handleCommand}
             onRoomAction={runRoomAction}
+            onEditRoom={(roomId) => router.push(`/rooms/view?id=${roomId}`)}
           />
         );
       })())}
