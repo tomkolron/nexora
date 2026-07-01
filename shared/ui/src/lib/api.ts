@@ -3,6 +3,7 @@
 import axios from 'axios';
 import useSWR from 'swr';
 import { isNative, getSessionToken } from '@/lib/mobileSession';
+import { mutations } from '@/lib/localMutations';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
 
@@ -108,31 +109,26 @@ export const listTemplates = async (): Promise<Template[]> => {
   return res.data;
 };
 
-export const createTemplate = async (name: string): Promise<Template> => {
-  const res = await api.post('/templates', { name });
-  return res.data;
-};
+export const createTemplate = async (name: string): Promise<Template> =>
+  mutations.createTemplate(name);
 
 export const getTemplate = async (id: string): Promise<TemplateWithComponents> => {
   const res = await api.get(`/templates/${id}`);
   return res.data;
 };
 
-export const updateTemplate = async (id: string, name: string) => {
-  await api.put(`/templates/${id}`, { name });
-};
+export const updateTemplate = async (id: string, name: string) =>
+  mutations.updateTemplate(id, name);
 
-export const deleteTemplate = async (id: string) => {
-  await api.delete(`/templates/${id}`);
-};
+export const deleteTemplate = async (id: string) =>
+  mutations.deleteTemplate(id);
 
 /**
  * Persist a new home-screen order. `ids` is the ordered list of home items:
  * template ids plus an optional `"commands"` sentinel for the custom-commands block.
  */
-export const reorderHome = async (ids: string[]) => {
-  await api.put('/templates/reorder', { ids });
-};
+export const reorderHome = async (ids: string[]) =>
+  mutations.reorderHome(ids);
 
 export type CreateComponentInput = {
   component_type: ComponentType;
@@ -146,21 +142,16 @@ export type CreateComponentInput = {
   grid_h?: number;
 };
 
-export const createComponent = async (templateId: string, input: CreateComponentInput): Promise<TemplateComponent> => {
-  const res = await api.post(`/templates/${templateId}/components`, input);
-  return res.data;
-};
+export const createComponent = async (templateId: string, input: CreateComponentInput): Promise<TemplateComponent> =>
+  mutations.createComponent(templateId, input);
 
 export const updateComponent = async (
   id: string,
   input: { component_type: ComponentType; label: string; topic_suffix: string; cmd_suffix?: string; config?: string; grid_x: number; grid_y: number; grid_w: number; grid_h: number }
-): Promise<void> => {
-  await api.put(`/components/${id}`, { config: '{}', ...input });
-};
+): Promise<void> => mutations.updateComponent(id, input as CreateComponentInput);
 
-export const deleteComponent = async (id: string) => {
-  await api.delete(`/components/${id}`);
-};
+export const deleteComponent = async (id: string) =>
+  mutations.deleteComponent(id);
 
 // ── Managed devices ───────────────────────────────────────────────────────────
 
@@ -184,27 +175,22 @@ export const listDevices = async (): Promise<ManagedDevice[]> => {
   return res.data;
 };
 
-export const createDevice = async (name: string, template_id?: string | null): Promise<ManagedDevice> => {
-  const res = await api.post('/devices', { name, template_id: template_id ?? null });
-  return res.data;
-};
+export const createDevice = async (name: string, template_id?: string | null): Promise<ManagedDevice> =>
+  mutations.createDevice(name, template_id);
 
 export const getDeviceDashboard = async (id: string): Promise<DeviceDashboard> => {
   const res = await api.get(`/devices/${id}`);
   return res.data;
 };
 
-export const updateDevice = async (id: string, name: string, template_id?: string | null) => {
-  await api.put(`/devices/${id}`, { name, template_id: template_id ?? null });
-};
+export const updateDevice = async (id: string, name: string, template_id?: string | null) =>
+  mutations.updateDevice(id, name, template_id);
 
-export const decommissionDevice = async (id: string) => {
-  await api.post(`/devices/${id}/decommission`);
-};
+export const decommissionDevice = async (id: string) =>
+  mutations.decommissionDevice(id);
 
-export const deleteDevice = async (id: string) => {
-  await api.delete(`/devices/${id}`);
-};
+export const deleteDevice = async (id: string) =>
+  mutations.deleteDevice(id);
 
 export type SensorReading = {
   id: number;

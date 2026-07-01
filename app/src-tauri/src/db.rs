@@ -374,6 +374,145 @@ pub async fn set_meta(pool: &Pool<Sqlite>, key: &str, value: &str) -> Result<(),
     Ok(())
 }
 
+// ── Local write commands (dirty=1 so push-back sync picks them up) ───────────
+
+#[tauri::command]
+pub async fn local_upsert_room(
+    id: String,
+    user_id: String,
+    name: String,
+    position: i32,
+    pool: State<'_, DbPool>,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO rooms (id, user_id, name, position, dirty)
+         VALUES (?, ?, ?, ?, 1)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, position = excluded.position, dirty = 1",
+    )
+    .bind(&id)
+    .bind(&user_id)
+    .bind(&name)
+    .bind(position)
+    .execute(pool.0.as_ref())
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn local_reorder_rooms(
+    ids: Vec<String>,
+    pool: State<'_, DbPool>,
+) -> Result<(), String> {
+    for (i, id) in ids.iter().enumerate() {
+        sqlx::query("UPDATE rooms SET position = ?, dirty = 1 WHERE id = ?")
+            .bind(i as i32)
+            .bind(id)
+            .execute(pool.0.as_ref())
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn local_upsert_component(
+    id: String,
+    room_id: String,
+    component_type: String,
+    label: String,
+    topic_suffix: String,
+    cmd_suffix: Option<String>,
+    config: String,
+    grid_x: i32,
+    grid_y: i32,
+    grid_w: i32,
+    grid_h: i32,
+    pool: State<'_, DbPool>,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO room_components
+             (id, room_id, component_type, label, topic_suffix, cmd_suffix,
+              config, grid_x, grid_y, grid_w, grid_h, dirty)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+         ON CONFLICT(id) DO UPDATE SET
+             component_type = excluded.component_type, label = excluded.label,
+             topic_suffix = excluded.topic_suffix, cmd_suffix = excluded.cmd_suffix,
+             config = excluded.config,
+             grid_x = excluded.grid_x, grid_y = excluded.grid_y,
+             grid_w = excluded.grid_w, grid_h = excluded.grid_h, dirty = 1",
+    )
+    .bind(&id)
+    .bind(&room_id)
+    .bind(&component_type)
+    .bind(&label)
+    .bind(&topic_suffix)
+    .bind(&cmd_suffix)
+    .bind(&config)
+    .bind(grid_x)
+    .bind(grid_y)
+    .bind(grid_w)
+    .bind(grid_h)
+    .execute(pool.0.as_ref())
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn local_upsert_device(
+    id: String,
+    user_id: String,
+    name: String,
+    room_id: Option<String>,
+    pool: State<'_, DbPool>,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO devices (id, user_id, name, room_id, dirty)
+         VALUES (?, ?, ?, ?, 1)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, room_id = excluded.room_id, dirty = 1",
+    )
+    .bind(&id)
+    .bind(&user_id)
+    .bind(&name)
+    .bind(&room_id)
+    .execute(pool.0.as_ref())
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn local_upsert_command(
+    id: String,
+    user_id: String,
+    name: String,
+    icon: String,
+    color: String,
+    actions: String,
+    show_on_home: bool,
+    pool: State<'_, DbPool>,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO commands (id, user_id, name, icon, color, actions, show_on_home, dirty)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, icon = excluded.icon,
+             color = excluded.color, actions = excluded.actions,
+             show_on_home = excluded.show_on_home, dirty = 1",
+    )
+    .bind(&id)
+    .bind(&user_id)
+    .bind(&name)
+    .bind(&icon)
+    .bind(&color)
+    .bind(&actions)
+    .bind(show_on_home as i32)
+    .execute(pool.0.as_ref())
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 // ── Dirty-record helpers (push-back sync) ────────────────────────────────────
 
 #[derive(serde::Serialize)]

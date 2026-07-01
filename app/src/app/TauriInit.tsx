@@ -2,9 +2,14 @@
 
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
+import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link';
-import { storeSessionToken } from '@/lib/mobileSession';
+import { storeSessionToken, getSessionToken } from '@/lib/mobileSession';
+import { setupTauriMutations } from '@/lib/localMutations';
+
+// Wire up local-first mutation adapter once at module load.
+setupTauriMutations();
 
 /**
  * Handles Tauri OAuth callbacks (desktop local TCP + mobile deep link).
@@ -15,7 +20,16 @@ export default function TauriInit() {
   const router = useRouter();
 
   useEffect(() => {
-    const apiBase = process.env.NEXT_PUBLIC_API_URL ?? '';
+    const apiBase = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/$/, '');
+
+    // On cold start, sync if we already have a session token.
+    getSessionToken().then((token) => {
+      if (token && apiBase) {
+        invoke('sync_now', { apiBase, token }).catch((e) =>
+          console.warn('[sync] cold-start sync failed:', e)
+        );
+      }
+    });
 
     async function handleCode(code: string) {
       const baseCandidates: string[] = [];
@@ -46,6 +60,10 @@ export default function TauriInit() {
                 throw err;
               }
               console.info('[auth] exchange succeeded via', base);
+              // Initial sync in the background — don't block navigation.
+              invoke('sync_now', { apiBase: base, token }).catch((e) =>
+                console.warn('[sync] initial sync failed:', e)
+              );
               router.replace('/dashboard');
               return;
             }

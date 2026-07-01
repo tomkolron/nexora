@@ -1,4 +1,5 @@
 import { api, DeviceDashboard, Template, TemplateComponent } from '@/lib/api';
+import { mutations } from '@/lib/localMutations';
 import { acCommandPayload, readAcState } from '@/lib/ac';
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -210,14 +211,13 @@ export async function listCommands(): Promise<Command[]> {
 }
 
 export async function createCommand(input: CommandInput): Promise<Command> {
-  const res = await api.post('/commands', input);
-  return res.data;
+  return mutations.createCommand(input as import('./localMutations').CommandInput) as Promise<Command>;
 }
 
 export async function updateCommand(id: string, input: CommandInput): Promise<void> {
-  await api.put(`/commands/${id}`, input);
+  return mutations.updateCommand(id, input as import('./localMutations').CommandInput);
 }
 
 export async function deleteCommand(id: string): Promise<void> {
-  await api.delete(`/commands/${id}`);
+  return mutations.deleteCommand(id);
 }

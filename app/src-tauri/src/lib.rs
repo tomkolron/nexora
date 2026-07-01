@@ -77,6 +77,11 @@ pub fn run() {
             db::get_commands,
             db::get_device_states,
             db::upsert_device_state,
+            db::local_upsert_room,
+            db::local_reorder_rooms,
+            db::local_upsert_component,
+            db::local_upsert_device,
+            db::local_upsert_command,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {
