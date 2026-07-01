@@ -55,6 +55,8 @@ build:frontend:
     NEXT_PUBLIC_FORCE_CONNECTED: "false"
     NEXT_PUBLIC_DEVICE_MQTT_PORT: "1883"
     NEXT_PUBLIC_DEVICE_MQTT_BROKER: ""
+    RELEASES_MANIFEST_URL: https://releases.nexora.app/releases/latest.json
+    NEXT_PUBLIC_RELEASES_MANIFEST_URL: https://releases.nexora.app/releases/latest.json
   rules:
     - if: '$CI_COMMIT_BRANCH'
       changes:

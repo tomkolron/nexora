@@ -52,9 +52,9 @@ export default function DownloadPage() {
   const manifestOverride = searchParams.get('manifest');
 
   const apiPath = useMemo(() => {
-    if (!manifestOverride) return '/api/releases/latest';
+    if (!manifestOverride) return '/releases/latest';
     const encoded = encodeURIComponent(manifestOverride);
-    return `/api/releases/latest?manifest=${encoded}`;
+    return `/releases/latest?manifest=${encoded}`;
   }, [manifestOverride]);
 
   const { data, error, isLoading, mutate } = useSWR<ManifestResponse>(
