@@ -205,10 +205,10 @@ deploy:production:
         "Production deploy succeeded.
       Ref: ${CI_COMMIT_REF_NAME}
       Commit: ${CI_COMMIT_SHORT_SHA}
-      By: ${GITLAB_USER_LOGIN:-$CI_COMMIT_AUTHOR}
-      Pipeline: ${CI_PIPELINE_URL}" \
+        By: ${GITLAB_USER_LOGIN:-$CI_COMMIT_AUTHOR}
+        Pipeline: ${CI_PIPELINE_URL}" \
         "high" \
-        "rocket"
+        "rocket" || echo "Phone notification failed; continuing."
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
   environment:
@@ -568,5 +568,5 @@ release:publish:
         APK: ${BASE}/${APK}
         Pipeline: ${CI_PIPELINE_URL}" \
           "high" \
-          "package"
+          "package" || echo "Phone notification failed; continuing."
       fi

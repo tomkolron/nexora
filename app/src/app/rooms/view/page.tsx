@@ -615,9 +615,16 @@ function RoomPageContent() {
   const reloadDevices = async () => {
     const devices = await listDevices();
     const assigned = devices.filter(dev => dev.template_id === id);
+    const primary = assigned[0] ?? null;
     setAllDevices(devices);
     setRoomDevices(assigned);
-    setDevice(assigned[0] ?? null);
+    setDevice(primary);
+    if (primary) {
+      const dashboard = await getDeviceDashboard(primary.id);
+      setOptimisticStates(dashboard.states);
+    } else {
+      setOptimisticStates({});
+    }
   };
 
   const handleCreateRoomDevice = async () => {

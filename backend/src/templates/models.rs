@@ -20,6 +20,7 @@ pub struct NewTemplate {
     pub user_id: String,
     pub name: String,
     pub position: i32,
+    pub updated_at: NaiveDateTime,
 }
 
 #[derive(Queryable, Selectable, Serialize, Deserialize, Debug, Clone)]
@@ -54,6 +55,7 @@ pub struct NewTemplateComponent {
     pub grid_y: i32,
     pub grid_w: i32,
     pub grid_h: i32,
+    pub updated_at: NaiveDateTime,
 }
 
 #[derive(Queryable, Selectable, Serialize, Debug, Clone)]
@@ -74,4 +76,5 @@ pub struct NewManagedDevice {
     pub user_id: String,
     pub template_id: Option<String>,
     pub name: String,
+    pub updated_at: NaiveDateTime,
 }

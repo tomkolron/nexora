@@ -129,9 +129,23 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async updateComponent(id, input): Promise<void> {
+    const rooms = await invoke<Array<{ id: string }>>('get_rooms');
+    let roomId = '';
+    for (const room of rooms) {
+      const [, components] = await invoke<[
+        { id: string },
+        Array<{ id: string; room_id: string }>
+      ]>('get_room_with_components', { roomId: room.id });
+      const existing = components.find(component => component.id === id);
+      if (existing) {
+        roomId = existing.room_id;
+        break;
+      }
+    }
+    if (!roomId) return;
     await invoke('local_upsert_component', {
       id,
-      roomId: (input as CreateComponentInput & { template_id?: string }).template_id ?? '',
+      roomId,
       componentType: input.component_type,
       label: input.label,
       topicSuffix: input.topic_suffix,

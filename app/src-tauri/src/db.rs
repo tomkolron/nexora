@@ -758,8 +758,8 @@ pub async fn delete_stale_rooms(
     remote_ids: &[String],
 ) -> Result<(), sqlx::Error> {
     if remote_ids.is_empty() {
-        // No rooms from server — delete everything locally.
-        sqlx::query("DELETE FROM rooms").execute(pool).await?;
+        // No rooms from server — delete only clean rows; unsynced local rows must survive.
+        sqlx::query("DELETE FROM rooms WHERE dirty = 0").execute(pool).await?;
         return Ok(());
     }
     let placeholders = remote_ids
@@ -768,7 +768,7 @@ pub async fn delete_stale_rooms(
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
-    let sql = format!("DELETE FROM rooms WHERE id NOT IN ({placeholders})");
+    let sql = format!("DELETE FROM rooms WHERE dirty = 0 AND id NOT IN ({placeholders})");
     let mut q = sqlx::query(&sql);
     for id in remote_ids {
         q = q.bind(id);
@@ -783,7 +783,7 @@ pub async fn delete_stale_room_components(
     remote_ids: &[String],
 ) -> Result<(), sqlx::Error> {
     if remote_ids.is_empty() {
-        sqlx::query("DELETE FROM room_components")
+        sqlx::query("DELETE FROM room_components WHERE dirty = 0")
             .execute(pool)
             .await?;
         return Ok(());
@@ -794,7 +794,7 @@ pub async fn delete_stale_room_components(
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
-    let sql = format!("DELETE FROM room_components WHERE id NOT IN ({placeholders})");
+    let sql = format!("DELETE FROM room_components WHERE dirty = 0 AND id NOT IN ({placeholders})");
     let mut q = sqlx::query(&sql);
     for id in remote_ids {
         q = q.bind(id);
@@ -809,7 +809,7 @@ pub async fn delete_stale_devices(
     remote_ids: &[String],
 ) -> Result<(), sqlx::Error> {
     if remote_ids.is_empty() {
-        sqlx::query("DELETE FROM devices").execute(pool).await?;
+        sqlx::query("DELETE FROM devices WHERE dirty = 0").execute(pool).await?;
         return Ok(());
     }
     let placeholders = remote_ids
@@ -818,7 +818,7 @@ pub async fn delete_stale_devices(
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
-    let sql = format!("DELETE FROM devices WHERE id NOT IN ({placeholders})");
+    let sql = format!("DELETE FROM devices WHERE dirty = 0 AND id NOT IN ({placeholders})");
     let mut q = sqlx::query(&sql);
     for id in remote_ids {
         q = q.bind(id);
@@ -833,7 +833,7 @@ pub async fn delete_stale_commands(
     remote_ids: &[String],
 ) -> Result<(), sqlx::Error> {
     if remote_ids.is_empty() {
-        sqlx::query("DELETE FROM commands").execute(pool).await?;
+        sqlx::query("DELETE FROM commands WHERE dirty = 0").execute(pool).await?;
         return Ok(());
     }
     let placeholders = remote_ids
@@ -842,7 +842,7 @@ pub async fn delete_stale_commands(
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
-    let sql = format!("DELETE FROM commands WHERE id NOT IN ({placeholders})");
+    let sql = format!("DELETE FROM commands WHERE dirty = 0 AND id NOT IN ({placeholders})");
     let mut q = sqlx::query(&sql);
     for id in remote_ids {
         q = q.bind(id);

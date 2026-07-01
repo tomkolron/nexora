@@ -4,9 +4,11 @@ import { configureMutations } from '@nexora/ui/lib/localMutations';
 import type { CommandInput, CommandRecord, LocalMutationsAdapter } from '@nexora/ui/lib/localMutations';
 import type { CreateComponentInput, ManagedDevice, Template, TemplateComponent } from '@nexora/ui/lib/api';
 
-const DB_NAME = 'nexora-local-first';
+const DB_NAME_PREFIX = 'nexora-local-first';
 const DB_VERSION = 1;
 const LAST_SYNC_KEY = 'nexora:lastSyncedAt';
+const USER_ID_KEY = 'nexora:localFirstUserId';
+const PENDING_HOME_REORDER_KEY = 'nexora:pendingHomeReorder';
 const SYNC_COMPLETE_EVENT = 'nexora:sync-complete';
 
 const DATA_STORES = ['templates', 'components', 'devices', 'commands'] as const;
@@ -20,6 +22,7 @@ type DirtyRecord = {
   id: string;
   kind: DirtyKind;
   entityId: string;
+  rev: string;
   deleted?: boolean;
 };
 
@@ -99,12 +102,45 @@ function txDone(tx: IDBTransaction): Promise<void> {
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+let activeDbName = '';
+
+function cachedUserId() {
+  return window.localStorage.getItem(USER_ID_KEY) || 'anonymous';
+}
+
+function scopedDbName() {
+  return `${DB_NAME_PREFIX}:${cachedUserId()}`;
+}
+
+function scopedLastSyncKey() {
+  return `${LAST_SYNC_KEY}:${cachedUserId()}`;
+}
+
+function dirtyRev() {
+  return `${Date.now()}:${crypto.randomUUID()}`;
+}
+
+export function rememberLocalFirstUserId(userId: string) {
+  if (!userId || window.localStorage.getItem(USER_ID_KEY) === userId) return;
+  window.localStorage.setItem(USER_ID_KEY, userId);
+  if (dbPromise) {
+    dbPromise.then(db => db.close()).catch(() => {});
+    dbPromise = null;
+    activeDbName = '';
+  }
+}
 
 function openDb(): Promise<IDBDatabase> {
+  const dbName = scopedDbName();
+  if (dbPromise && activeDbName !== dbName) {
+    dbPromise.then(db => db.close()).catch(() => {});
+    dbPromise = null;
+  }
   if (dbPromise) return dbPromise;
+  activeDbName = dbName;
 
   dbPromise = new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    const request = indexedDB.open(dbName, DB_VERSION);
 
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -141,7 +177,7 @@ async function putRecord<T extends { id: string }>(storeName: DataStoreName, rec
 
   tx.objectStore(storeName).put(record);
   if (dirtyKind) {
-    tx.objectStore('dirty').put({ id: dirtyKey(dirtyKind, record.id), kind: dirtyKind, entityId: record.id });
+    tx.objectStore('dirty').put({ id: dirtyKey(dirtyKind, record.id), kind: dirtyKind, entityId: record.id, rev: dirtyRev() });
   }
 
   await txDone(tx);
@@ -154,7 +190,7 @@ async function deleteRecord(storeName: DataStoreName, id: string, dirtyKind?: Di
 
   tx.objectStore(storeName).delete(id);
   if (dirtyKind) {
-    tx.objectStore('dirty').put({ id: dirtyKey(dirtyKind, id), kind: dirtyKind, entityId: id, deleted: true });
+    tx.objectStore('dirty').put({ id: dirtyKey(dirtyKind, id), kind: dirtyKind, entityId: id, rev: dirtyRev(), deleted: true });
   }
 
   await txDone(tx);
@@ -165,14 +201,20 @@ async function removeDirtyRecords(records: DirtyRecord[]) {
   const tx = db.transaction('dirty', 'readwrite');
   const dirtyStore = tx.objectStore('dirty');
 
-  for (const record of records) dirtyStore.delete(record.id);
+  for (const record of records) {
+    const current = await requestToPromise<DirtyRecord | undefined>(dirtyStore.get(record.id));
+    if (current?.rev === record.rev) dirtyStore.delete(record.id);
+  }
 
   await txDone(tx);
 }
 
 async function currentUserId(): Promise<string> {
+  const cached = window.localStorage.getItem(USER_ID_KEY);
+  if (cached) return cached;
   const { api } = await import('@nexora/ui/lib/api');
   const res = await api.get('/users/me');
+  rememberLocalFirstUserId(res.data.id as string);
   return res.data.id as string;
 }
 
@@ -254,9 +296,21 @@ async function pushDirty() {
   await removeDirtyRecords(dirty);
 }
 
+async function pushPendingHomeReorder() {
+  const raw = window.localStorage.getItem(`${PENDING_HOME_REORDER_KEY}:${cachedUserId()}`);
+  if (!raw) return;
+
+  const ids = JSON.parse(raw) as string[];
+  const { api } = await import('@nexora/ui/lib/api');
+  await api.put('/templates/reorder', { ids });
+  if (window.localStorage.getItem(`${PENDING_HOME_REORDER_KEY}:${cachedUserId()}`) === raw) {
+    window.localStorage.removeItem(`${PENDING_HOME_REORDER_KEY}:${cachedUserId()}`);
+  }
+}
+
 async function fetchChangesOrSnapshot(): Promise<{ data: SyncResponse; wasSnapshot: boolean }> {
   const { api } = await import('@nexora/ui/lib/api');
-  const since = window.localStorage.getItem(LAST_SYNC_KEY);
+  const since = window.localStorage.getItem(scopedLastSyncKey());
 
   if (!since) {
     const res = await api.get('/sync/snapshot');
@@ -268,11 +322,13 @@ async function fetchChangesOrSnapshot(): Promise<{ data: SyncResponse; wasSnapsh
 }
 
 async function applySyncResponse(sync: SyncResponse, wasSnapshot: boolean) {
-  const dirty = await getAll<DirtyRecord>('dirty');
-  if (dirty.length > 0) return;
-
   const db = await openDb();
-  const tx = db.transaction(DATA_STORES, 'readwrite');
+  const tx = db.transaction(ALL_STORES, 'readwrite');
+  const dirtyCount = await requestToPromise<number>(tx.objectStore('dirty').count());
+  if (dirtyCount > 0) {
+    tx.abort();
+    return;
+  }
 
   if (wasSnapshot) {
     for (const storeName of DATA_STORES) tx.objectStore(storeName).clear();
@@ -290,13 +346,14 @@ async function applySyncResponse(sync: SyncResponse, wasSnapshot: boolean) {
   }
 
   await txDone(tx);
-  window.localStorage.setItem(LAST_SYNC_KEY, sync.server_time);
+  window.localStorage.setItem(scopedLastSyncKey(), sync.server_time);
   window.dispatchEvent(new CustomEvent(SYNC_COMPLETE_EVENT));
 }
 
 export async function syncIndexedDbNow(): Promise<void> {
   try {
     await pushDirty();
+    await pushPendingHomeReorder();
   } catch (e) {
     console.warn('[web-sync] push failed, skipping pull:', e);
     return;
@@ -352,7 +409,14 @@ async function reorderHome(ids: string[]) {
   }));
 
   const { api } = await import('@nexora/ui/lib/api');
-  api.put('/templates/reorder', { ids }).catch(() => {});
+  window.localStorage.setItem(`${PENDING_HOME_REORDER_KEY}:${cachedUserId()}`, JSON.stringify(ids));
+  api.put('/templates/reorder', { ids })
+    .then(() => {
+      if (window.localStorage.getItem(`${PENDING_HOME_REORDER_KEY}:${cachedUserId()}`) === JSON.stringify(ids)) {
+        window.localStorage.removeItem(`${PENDING_HOME_REORDER_KEY}:${cachedUserId()}`);
+      }
+    })
+    .catch(() => {});
   pushDirtyBg();
 }
 

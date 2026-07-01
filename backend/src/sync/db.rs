@@ -109,13 +109,17 @@ pub fn changes_since(
 
     let template_ids: Vec<&str> = templates.iter().map(|t| t.id.as_str()).collect();
 
-    // Components changed directly, plus all components of any changed template.
+    // Components changed directly, plus all components of any changed template, scoped to this user.
     let components = template_components::table
+        .inner_join(templates::table.on(template_components::template_id.eq(templates::id)))
         .filter(
-            template_components::updated_at
-                .gt(since)
-                .or(template_components::template_id.eq_any(&template_ids)),
+            templates::user_id.eq(user_id).and(
+                template_components::updated_at
+                    .gt(since)
+                    .or(template_components::template_id.eq_any(&template_ids)),
+            ),
         )
+        .select(template_components::all_columns)
         .order(template_components::updated_at.asc())
         .load::<TemplateComponent>(conn)?;
 
@@ -272,7 +276,13 @@ pub fn push(
                    grid_y = excluded.grid_y,
                    grid_w = excluded.grid_w,
                    grid_h = excluded.grid_h,
-                   updated_at = excluded.updated_at",
+                    updated_at = excluded.updated_at
+                  WHERE EXISTS (
+                    SELECT 1
+                    FROM templates owner_templates
+                    WHERE owner_templates.id = template_components.template_id
+                      AND owner_templates.user_id = ?
+                  )",
             )
             .bind::<diesel::sql_types::Text, _>(&c.id)
             .bind::<diesel::sql_types::Text, _>(&c.template_id)
@@ -287,6 +297,7 @@ pub fn push(
             .bind::<diesel::sql_types::Integer, _>(c.grid_h)
             .bind::<diesel::sql_types::Timestamp, _>(now)
             .bind::<diesel::sql_types::Timestamp, _>(now)
+            .bind::<diesel::sql_types::Text, _>(user_id)
             .execute(conn)?;
         }
 

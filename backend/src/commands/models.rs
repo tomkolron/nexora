@@ -27,4 +27,5 @@ pub struct NewCommand {
     pub color: String,
     pub actions: String,
     pub show_on_home: bool,
+    pub updated_at: NaiveDateTime,
 }

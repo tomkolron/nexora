@@ -23,6 +23,7 @@ pub fn create_command(
     actions: &str,
     show_on_home: bool,
 ) -> QueryResult<Command> {
+    let now = Utc::now().naive_utc();
     let new = NewCommand {
         id: Uuid::new_v4().to_string(),
         user_id: user_id.to_string(),
@@ -31,6 +32,7 @@ pub fn create_command(
         color: color.to_string(),
         actions: actions.to_string(),
         show_on_home,
+        updated_at: now,
     };
     diesel::insert_into(commands::table)
         .values(&new)

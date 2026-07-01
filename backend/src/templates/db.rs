@@ -17,6 +17,7 @@ pub fn create_template(
     user_id: &str,
     name: &str,
 ) -> QueryResult<Template> {
+    let now = Utc::now().naive_utc();
     // Append new rooms at the end of the user's current order.
     let next_pos = templates::table
         .filter(templates::user_id.eq(user_id))
@@ -28,6 +29,7 @@ pub fn create_template(
         user_id: user_id.to_string(),
         name: name.to_string(),
         position: next_pos,
+        updated_at: now,
     };
     diesel::insert_into(templates::table)
         .values(&new)
@@ -58,7 +60,10 @@ pub fn reorder_home(conn: &mut SqliteConnection, user_id: &str, ids: &[String]) 
                     templates::table
                         .filter(templates::id.eq(id).and(templates::user_id.eq(user_id))),
                 )
-                .set(templates::position.eq(room_idx))
+                .set((
+                    templates::position.eq(room_idx),
+                    templates::updated_at.eq(Utc::now().naive_utc()),
+                ))
                 .execute(conn)?;
                 room_idx += 1;
             }
@@ -134,6 +139,7 @@ pub fn create_component(
     w: i32,
     h: i32,
 ) -> QueryResult<TemplateComponent> {
+    let now = Utc::now().naive_utc();
     let new = NewTemplateComponent {
         id: Uuid::new_v4().to_string(),
         template_id: template_id.to_string(),
@@ -146,6 +152,7 @@ pub fn create_component(
         grid_y: y,
         grid_w: w,
         grid_h: h,
+        updated_at: now,
     };
     diesel::insert_into(template_components::table)
         .values(&new)
@@ -213,11 +220,13 @@ pub fn create_managed_device(
     template_id: Option<&str>,
     name: &str,
 ) -> QueryResult<ManagedDevice> {
+    let now = Utc::now().naive_utc();
     let new = NewManagedDevice {
         id: Uuid::new_v4().to_string(),
         user_id: user_id.to_string(),
         template_id: template_id.map(str::to_string),
         name: name.to_string(),
+        updated_at: now,
     };
     diesel::insert_into(managed_devices::table)
         .values(&new)

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, type MutableRefObject } from 'react';
 import { usePathname } from 'next/navigation';
-import { setupIndexedDbMutations, syncIndexedDbNow } from '@/lib/indexedDbMutations';
+import { rememberLocalFirstUserId, setupIndexedDbMutations, syncIndexedDbNow } from '@/lib/indexedDbMutations';
 import { useGetUser } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
 
@@ -12,7 +12,12 @@ setupIndexedDbMutations();
 
 export default function WebLocalFirstInit() {
   const pathname = usePathname();
+  const { user } = useGetUser();
   const runSyncRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (user?.id) rememberLocalFirstUserId(user.id);
+  }, [user?.id]);
 
   useEffect(() => {
     let syncing = false;
