@@ -3,7 +3,7 @@
 import axios from 'axios';
 import useSWR from 'swr';
 import { isNative, getSessionToken } from '@/lib/mobileSession';
-import { mutations } from '@/lib/localMutations';
+import { mutations } from './localMutations';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
 
@@ -105,16 +105,14 @@ export type TemplateWithComponents = {
 };
 
 export const listTemplates = async (): Promise<Template[]> => {
-  const res = await api.get('/templates');
-  return res.data;
+  return mutations.listTemplates();
 };
 
 export const createTemplate = async (name: string): Promise<Template> =>
   mutations.createTemplate(name);
 
 export const getTemplate = async (id: string): Promise<TemplateWithComponents> => {
-  const res = await api.get(`/templates/${id}`);
-  return res.data;
+  return mutations.getTemplate(id);
 };
 
 export const updateTemplate = async (id: string, name: string) =>
@@ -171,8 +169,7 @@ export type DeviceDashboard = {
 };
 
 export const listDevices = async (): Promise<ManagedDevice[]> => {
-  const res = await api.get('/devices');
-  return res.data;
+  return mutations.listDevices();
 };
 
 export const createDevice = async (name: string, template_id?: string | null): Promise<ManagedDevice> =>

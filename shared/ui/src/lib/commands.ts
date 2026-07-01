@@ -1,5 +1,5 @@
-import { api, DeviceDashboard, Template, TemplateComponent } from '@/lib/api';
-import { mutations } from '@/lib/localMutations';
+import { DeviceDashboard, Template, TemplateComponent } from '@/lib/api';
+import { mutations } from './localMutations';
 import { acCommandPayload, readAcState } from '@/lib/ac';
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -206,16 +206,15 @@ export function roomActions(
 export type CommandInput = Omit<Command, 'id'>;
 
 export async function listCommands(): Promise<Command[]> {
-  const res = await api.get('/commands');
-  return res.data;
+  return mutations.listCommands() as unknown as Promise<Command[]>;
 }
 
 export async function createCommand(input: CommandInput): Promise<Command> {
-  return mutations.createCommand(input as import('./localMutations').CommandInput) as Promise<Command>;
+  return mutations.createCommand(input) as unknown as Promise<Command>;
 }
 
 export async function updateCommand(id: string, input: CommandInput): Promise<void> {
-  return mutations.updateCommand(id, input as import('./localMutations').CommandInput);
+  return mutations.updateCommand(id, input);
 }
 
 export async function deleteCommand(id: string): Promise<void> {

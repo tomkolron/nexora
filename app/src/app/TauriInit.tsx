@@ -11,6 +11,9 @@ import { setupTauriMutations } from '@/lib/localMutations';
 // Wire up local-first mutation adapter once at module load.
 setupTauriMutations();
 
+const SYNC_INTERVAL_MS = 15_000;
+const SYNC_COMPLETE_EVENT = 'nexora:sync-complete';
+
 /**
  * Handles Tauri OAuth callbacks (desktop local TCP + mobile deep link).
  * Extracted into its own Client Component so the root layout can be a
@@ -21,15 +24,29 @@ export default function TauriInit() {
 
   useEffect(() => {
     const apiBase = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/$/, '');
+    let syncing = false;
+
+    const runSync = async (label: string, base = apiBase) => {
+      if (!base || syncing) return;
+      const token = await getSessionToken();
+      if (!token) return;
+      syncing = true;
+      try {
+        const status = await invoke<string>('sync_now', { apiBase: base, token });
+        if (status !== 'Offline') {
+          window.dispatchEvent(new CustomEvent(SYNC_COMPLETE_EVENT));
+        }
+      } catch (e) {
+        console.warn(`[sync] ${label} sync failed:`, e);
+      } finally {
+        syncing = false;
+      }
+    };
 
     // On cold start, sync if we already have a session token.
-    getSessionToken().then((token) => {
-      if (token && apiBase) {
-        invoke('sync_now', { apiBase, token }).catch((e) =>
-          console.warn('[sync] cold-start sync failed:', e)
-        );
-      }
-    });
+    runSync('cold-start');
+
+    const syncTimer = window.setInterval(() => runSync('poll'), SYNC_INTERVAL_MS);
 
     async function handleCode(code: string) {
       const baseCandidates: string[] = [];
@@ -61,9 +78,7 @@ export default function TauriInit() {
               }
               console.info('[auth] exchange succeeded via', base);
               // Initial sync in the background — don't block navigation.
-              invoke('sync_now', { apiBase: base, token }).catch((e) =>
-                console.warn('[sync] initial sync failed:', e)
-              );
+              runSync('initial', base);
               router.replace('/dashboard');
               return;
             }
@@ -107,6 +122,7 @@ export default function TauriInit() {
     const unlistenDeepLink = onOpenUrl(handleDeepLinkUrls);
 
     return () => {
+      window.clearInterval(syncTimer);
       unlistenOAuth.then((fn) => fn());
       unlistenDeepLink.then((fn) => fn());
     };

@@ -14,6 +14,8 @@ const getApi = () => import('./api').then((m) => m.api);
 
 export interface LocalMutationsAdapter {
   // Rooms
+  listTemplates(): Promise<Template[]>;
+  getTemplate(id: string): Promise<{ template: Template; components: TemplateComponent[] }>;
   createTemplate(name: string): Promise<Template>;
   updateTemplate(id: string, name: string): Promise<void>;
   deleteTemplate(id: string): Promise<void>;
@@ -25,12 +27,14 @@ export interface LocalMutationsAdapter {
   deleteComponent(id: string): Promise<void>;
 
   // Devices
+  listDevices(): Promise<ManagedDevice[]>;
   createDevice(name: string, templateId?: string | null): Promise<ManagedDevice>;
   updateDevice(id: string, name: string, templateId?: string | null): Promise<void>;
   deleteDevice(id: string): Promise<void>;
   decommissionDevice(id: string): Promise<void>;
 
   // Commands
+  listCommands(): Promise<CommandRecord[]>;
   createCommand(input: CommandInput): Promise<CommandRecord>;
   updateCommand(id: string, input: CommandInput): Promise<void>;
   deleteCommand(id: string): Promise<void>;
@@ -40,7 +44,7 @@ export interface CommandInput {
   name: string;
   icon: string;
   color: string;
-  actions: string;
+  actions: Record<string, unknown>;
   show_on_home: boolean;
 }
 
@@ -50,13 +54,23 @@ export interface CommandRecord {
   name: string;
   icon: string;
   color: string;
-  actions: string;
+  actions: Record<string, unknown>;
   show_on_home: boolean;
 }
 
 // ── Default REST adapter (web) ────────────────────────────────────────────────
 
 const restAdapter: LocalMutationsAdapter = {
+  async listTemplates() {
+    const api = await getApi();
+    const res = await api.get('/templates');
+    return res.data;
+  },
+  async getTemplate(id) {
+    const api = await getApi();
+    const res = await api.get(`/templates/${id}`);
+    return res.data;
+  },
   async createTemplate(name) {
     const api = await getApi();
     const res = await api.post('/templates', { name });
@@ -87,6 +101,11 @@ const restAdapter: LocalMutationsAdapter = {
     const api = await getApi();
     await api.delete(`/components/${id}`);
   },
+  async listDevices() {
+    const api = await getApi();
+    const res = await api.get('/devices');
+    return res.data;
+  },
   async createDevice(name, templateId) {
     const api = await getApi();
     const res = await api.post('/devices', { name, template_id: templateId ?? null });
@@ -103,6 +122,11 @@ const restAdapter: LocalMutationsAdapter = {
   async decommissionDevice(id) {
     const api = await getApi();
     await api.post(`/devices/${id}/decommission`);
+  },
+  async listCommands() {
+    const api = await getApi();
+    const res = await api.get('/commands');
+    return res.data;
   },
   async createCommand(input) {
     const api = await getApi();
@@ -127,6 +151,6 @@ export function configureMutations(adapter: LocalMutationsAdapter) {
 
 export const mutations: LocalMutationsAdapter = new Proxy({} as LocalMutationsAdapter, {
   get(_target, prop: string) {
-    return (...args: unknown[]) => (_adapter as Record<string, (...a: unknown[]) => unknown>)[prop](...args);
+    return (...args: unknown[]) => (_adapter as unknown as Record<string, (...a: unknown[]) => unknown>)[prop](...args);
   },
 });

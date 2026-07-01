@@ -21,6 +21,48 @@ async function pushDirtyBg() {
 const tauriAdapter: LocalMutationsAdapter = {
   // ── Rooms ─────────────────────────────────────────────────────────────────
 
+  async listTemplates(): Promise<Template[]> {
+    const rooms = await invoke<Array<{ id: string; user_id: string; name: string; position: number }>>('get_rooms');
+    return rooms.map((room) => ({ ...room, created_at: '' }));
+  },
+
+  async getTemplate(id): Promise<{ template: Template; components: TemplateComponent[] }> {
+    const [room, components] = await invoke<[
+      { id: string; user_id: string; name: string; position: number },
+      Array<{
+        id: string;
+        room_id: string;
+        component_type: TemplateComponent['component_type'];
+        label: string;
+        topic_suffix: string;
+        cmd_suffix: string | null;
+        config: string;
+        grid_x: number;
+        grid_y: number;
+        grid_w: number;
+        grid_h: number;
+      }>
+    ]>('get_room_with_components', { roomId: id });
+
+    return {
+      template: { ...room, created_at: '' },
+      components: components.map((component) => ({
+        id: component.id,
+        template_id: component.room_id,
+        component_type: component.component_type,
+        label: component.label,
+        topic_suffix: component.topic_suffix,
+        cmd_suffix: component.cmd_suffix,
+        config: component.config,
+        grid_x: component.grid_x,
+        grid_y: component.grid_y,
+        grid_w: component.grid_w,
+        grid_h: component.grid_h,
+        created_at: '',
+      })),
+    };
+  },
+
   async createTemplate(name): Promise<Template> {
     const id = crypto.randomUUID();
     // Get current max position so new room appears at the end.
@@ -111,6 +153,17 @@ const tauriAdapter: LocalMutationsAdapter = {
 
   // ── Devices ───────────────────────────────────────────────────────────────
 
+  async listDevices(): Promise<ManagedDevice[]> {
+    const devices = await invoke<Array<{ id: string; user_id: string; room_id: string | null; name: string }>>('get_devices');
+    return devices.map((device) => ({
+      id: device.id,
+      user_id: device.user_id,
+      template_id: device.room_id,
+      name: device.name,
+      created_at: '',
+    }));
+  },
+
   async createDevice(name, templateId): Promise<ManagedDevice> {
     const id = crypto.randomUUID();
     const token = await getSessionToken();
@@ -143,11 +196,23 @@ const tauriAdapter: LocalMutationsAdapter = {
 
   // ── Commands ──────────────────────────────────────────────────────────────
 
+  async listCommands(): Promise<CommandRecord[]> {
+    return invoke<CommandRecord[]>('get_commands');
+  },
+
   async createCommand(input: CommandInput): Promise<CommandRecord> {
     const id = crypto.randomUUID();
     const token = await getSessionToken();
     const userId = token ? parseUserId(token) : '';
-    await invoke('local_upsert_command', { id, userId, ...input });
+    await invoke('local_upsert_command', {
+      id,
+      userId,
+      name: input.name,
+      icon: input.icon,
+      color: input.color,
+      actions: JSON.stringify(input.actions),
+      showOnHome: input.show_on_home,
+    });
     pushDirtyBg();
     return { id, user_id: userId, ...input };
   },
@@ -156,7 +221,15 @@ const tauriAdapter: LocalMutationsAdapter = {
     const commands = await invoke<Array<{ id: string; user_id: string }>>('get_commands');
     const cmd = commands.find((c) => c.id === id);
     if (!cmd) return;
-    await invoke('local_upsert_command', { id, userId: cmd.user_id, ...input });
+    await invoke('local_upsert_command', {
+      id,
+      userId: cmd.user_id,
+      name: input.name,
+      icon: input.icon,
+      color: input.color,
+      actions: JSON.stringify(input.actions),
+      showOnHome: input.show_on_home,
+    });
     pushDirtyBg();
   },
 

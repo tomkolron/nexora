@@ -683,6 +683,12 @@ function RoomPageContent() {
 
   const reload = () => getTemplate(id).then(setData);
 
+  useEffect(() => {
+    if (!id || hasPendingChanges) return;
+    window.addEventListener('nexora:sync-complete', reload);
+    return () => window.removeEventListener('nexora:sync-complete', reload);
+  }, [id, hasPendingChanges]);
+
   // Merge LAN state updates into local message cache and clear any commanded state
   // for keys that the device just confirmed — LAN is authoritative.
   useEffect(() => {

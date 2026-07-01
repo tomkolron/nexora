@@ -31,30 +31,44 @@ export default function CommandsPage() {
   // Responsive split (matches the rest of the app).
   const isWide = useIsWide(560);
 
+  const loadCatalog = () => Promise.all([listTemplates(), listDevices()])
+    .then(async ([tmpls, devices]) => {
+      setRooms(tmpls);
+      const results = await Promise.allSettled(devices.map(d => getDeviceDashboard(d.id)));
+      const boardMap: Record<string, DeviceDashboard> = {};
+      results.forEach(r => {
+        if (r.status === 'fulfilled') {
+          const board = r.value;
+          const tid = board.device.template_id;
+          if (tid && !boardMap[tid]) boardMap[tid] = board;
+        }
+      });
+      setDashboards(boardMap);
+    });
+
+  const loadCommands = () =>
+    listCommands().then(setCommands).catch(e => console.error('[commands] load failed', e));
+
   // Load rooms + device dashboards (so we know what's controllable, like the home page).
   useEffect(() => {
     if (!user) return;
-    Promise.all([listTemplates(), listDevices()])
-      .then(async ([tmpls, devices]) => {
-        setRooms(tmpls);
-        const results = await Promise.allSettled(devices.map(d => getDeviceDashboard(d.id)));
-        const boardMap: Record<string, DeviceDashboard> = {};
-        results.forEach(r => {
-          if (r.status === 'fulfilled') {
-            const board = r.value;
-            const tid = board.device.template_id;
-            if (tid && !boardMap[tid]) boardMap[tid] = board;
-          }
-        });
-        setDashboards(boardMap);
-      })
-      .finally(() => setLoading(false));
+    loadCatalog().finally(() => setLoading(false));
   }, [user]);
 
   // Load persisted commands from the backend once we know the user.
   useEffect(() => {
     if (!user) return;
-    listCommands().then(setCommands).catch(e => console.error('[commands] load failed', e));
+    loadCommands();
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    const reload = () => {
+      loadCatalog();
+      loadCommands();
+    };
+    window.addEventListener('nexora:sync-complete', reload);
+    return () => window.removeEventListener('nexora:sync-complete', reload);
   }, [user]);
 
   useEffect(() => () => { if (appliedTimer.current) clearTimeout(appliedTimer.current); }, []);
