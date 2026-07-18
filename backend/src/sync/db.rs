@@ -302,6 +302,22 @@ pub fn push(
         }
 
         for d in &payload.devices {
+            // A dangling template_id (room deleted elsewhere, or stale local data)
+            // must not be sent to the DB — managed_devices.template_id has no
+            // ON DELETE action, so it would throw FOREIGN KEY constraint failed and
+            // wedge this client's dirty flag forever (never clears, retried every
+            // sync). Drop the room assignment instead, same as the components loop
+            // below already does by skipping unowned templates entirely.
+            let template_id: Option<&String> = match &d.template_id {
+                Some(tid) => {
+                    let owner_count = templates::table
+                        .filter(templates::id.eq(tid).and(templates::user_id.eq(user_id)))
+                        .count()
+                        .get_result::<i64>(conn)?;
+                    if owner_count > 0 { Some(tid) } else { None }
+                }
+                None => None,
+            };
             diesel::sql_query(
                 "INSERT INTO managed_devices (id, user_id, name, template_id, created_at, updated_at)
                  VALUES (?, ?, ?, ?, ?, ?)
@@ -314,7 +330,7 @@ pub fn push(
             .bind::<diesel::sql_types::Text, _>(&d.id)
             .bind::<diesel::sql_types::Text, _>(user_id)
             .bind::<diesel::sql_types::Text, _>(&d.name)
-            .bind::<diesel::sql_types::Nullable<diesel::sql_types::Text>, _>(&d.template_id)
+            .bind::<diesel::sql_types::Nullable<diesel::sql_types::Text>, _>(template_id)
             .bind::<diesel::sql_types::Timestamp, _>(now)
             .bind::<diesel::sql_types::Timestamp, _>(now)
             .bind::<diesel::sql_types::Text, _>(user_id)
@@ -350,6 +366,23 @@ pub fn push(
         for delete in &payload.deletes {
             match delete.kind.as_str() {
                 "template" | "templates" => {
+                    // Devices/integration devices still referencing the room must be
+                    // unassigned first (FK has no ON DELETE action) — otherwise this
+                    // delete fails and wedges the entire push transaction.
+                    let none: Option<&str> = None;
+                    diesel::update(
+                        managed_devices::table.filter(
+                            managed_devices::template_id
+                                .eq(&delete.id)
+                                .and(managed_devices::user_id.eq(user_id)),
+                        ),
+                    )
+                    .set((
+                        managed_devices::template_id.eq(none),
+                        managed_devices::updated_at.eq(now),
+                    ))
+                    .execute(conn)?;
+                    crate::integrations::db::unassign_integration_devices_from_room(conn, &delete.id)?;
                     diesel::delete(templates::table.filter(templates::id.eq(&delete.id).and(templates::user_id.eq(user_id)))).execute(conn)?;
                     record_tombstone(conn, user_id, "templates", &delete.id, now)?;
                 }
@@ -366,6 +399,22 @@ pub fn push(
                     }
                 }
                 "device" | "devices" => {
+                    // firmware_builds.device_id and device_firmware.device_id both
+                    // reference managed_devices(id) with no ON DELETE action — a
+                    // device that has ever had an OTA build would otherwise throw
+                    // FOREIGN KEY constraint failed here and wedge this delete
+                    // (and the client's dirty flag) forever.
+                    diesel::sql_query("DELETE FROM firmware_builds WHERE device_id = ? AND user_id = ?")
+                        .bind::<diesel::sql_types::Text, _>(&delete.id)
+                        .bind::<diesel::sql_types::Text, _>(user_id)
+                        .execute(conn)?;
+                    diesel::sql_query(
+                        "DELETE FROM device_firmware WHERE device_id = ?
+                           AND device_id IN (SELECT id FROM managed_devices WHERE user_id = ?)",
+                    )
+                    .bind::<diesel::sql_types::Text, _>(&delete.id)
+                    .bind::<diesel::sql_types::Text, _>(user_id)
+                    .execute(conn)?;
                     diesel::delete(managed_devices::table.filter(managed_devices::id.eq(&delete.id).and(managed_devices::user_id.eq(user_id)))).execute(conn)?;
                     record_tombstone(conn, user_id, "devices", &delete.id, now)?;
                 }

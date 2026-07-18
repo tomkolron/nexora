@@ -16,7 +16,7 @@
 namespace nexora {
 
 // Component kinds — 1:1 with the web app's ComponentType.
-enum class ComponentType : uint8_t { Toggle, Sensor, Gauge, AC, TV };
+enum class ComponentType : uint8_t { Toggle, Sensor, Gauge, AC, TV, Dimmer, Rgb };
 
 // How a Sensor/Gauge reads its value.
 enum class SensorType : uint8_t { Analog, DHT11, DHT22, DS18B20, SHTC3 };
@@ -46,7 +46,7 @@ using TvHandler = std::function<void(const TvCommand&)>;
 struct Component {
   ComponentType type = ComponentType::Toggle;
   String        key;                          // topic suffix, e.g. "led", "temp", "ac"
-  uint8_t       pin = 0;                      // relay pin / sensor pin / IR pin
+  uint8_t       pin = 0;                      // relay pin / sensor pin / IR pin / Dimmer PWM pin / Rgb red pin
   bool          activeLow = false;            // Toggle: drive LOW for "ON" (e.g. C3 onboard LED)
   SensorType    sensor = SensorType::Analog;  // Sensor/Gauge only
   AcHandler     ac;                           // AC only
@@ -55,6 +55,9 @@ struct Component {
   uint8_t       sdaPin = 0;
   uint8_t       sclPin = 0;
   bool          shtc3Humidity = false;        // false = temperature output, true = humidity
+  // Rgb only — green/blue PWM pins (red uses `pin` above)
+  uint8_t       pinG = 0;
+  uint8_t       pinB = 0;
 };
 
 // A physical button that toggles a registered component (not visible in the UI).

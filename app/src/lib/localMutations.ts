@@ -18,11 +18,17 @@ async function pushDirtyBg() {
   );
 }
 
+async function currentUserId(): Promise<string> {
+  const token = await getSessionToken();
+  return token ? parseUserId(token) : '';
+}
+
 const tauriAdapter: LocalMutationsAdapter = {
   // ── Rooms ─────────────────────────────────────────────────────────────────
 
   async listTemplates(): Promise<Template[]> {
-    const rooms = await invoke<Array<{ id: string; user_id: string; name: string; position: number }>>('get_rooms');
+    const userId = await currentUserId();
+    const rooms = await invoke<Array<{ id: string; user_id: string; name: string; position: number }>>('get_rooms', { userId });
     return rooms.map((room) => ({ ...room, created_at: '' }));
   },
 
@@ -42,7 +48,7 @@ const tauriAdapter: LocalMutationsAdapter = {
         grid_w: number;
         grid_h: number;
       }>
-    ]>('get_room_with_components', { roomId: id });
+    ]>('get_room_with_components', { roomId: id, userId: await currentUserId() });
 
     return {
       template: { ...room, created_at: '' },
@@ -66,18 +72,16 @@ const tauriAdapter: LocalMutationsAdapter = {
   async createTemplate(name): Promise<Template> {
     const id = crypto.randomUUID();
     // Get current max position so new room appears at the end.
-    const rooms = await invoke<Array<{ position: number }>>('get_rooms');
+    const userId = await currentUserId();
+    const rooms = await invoke<Array<{ position: number }>>('get_rooms', { userId });
     const position = rooms.length > 0 ? Math.max(...rooms.map((r) => r.position)) + 1 : 0;
-    const token = await getSessionToken();
-    // user_id comes from the JWT — parse it out (it's the sub claim).
-    const userId = token ? parseUserId(token) : '';
     await invoke('local_upsert_room', { id, userId, name, position });
     pushDirtyBg();
     return { id, user_id: userId, name, created_at: new Date().toISOString(), position };
   },
 
   async updateTemplate(id, name): Promise<void> {
-    const rooms = await invoke<Array<{ id: string; user_id: string; position: number }>>('get_rooms');
+    const rooms = await invoke<Array<{ id: string; user_id: string; position: number }>>('get_rooms', { userId: await currentUserId() });
     const room = rooms.find((r) => r.id === id);
     if (!room) return;
     await invoke('local_upsert_room', { id, userId: room.user_id, name, position: room.position });
@@ -85,14 +89,14 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async deleteTemplate(id): Promise<void> {
-    await invoke('local_delete_room', { id });
+    await invoke('local_delete_room', { id, userId: await currentUserId() });
     pushDirtyBg();
   },
 
   async reorderHome(ids): Promise<void> {
     // Filter out the "commands" sentinel — only room IDs go into local_reorder_rooms.
     const roomIds = ids.filter((id) => id !== 'commands');
-    await invoke('local_reorder_rooms', { ids: roomIds });
+    await invoke('local_reorder_rooms', { ids: roomIds, userId: await currentUserId() });
     // Reorder also affects home_commands_position on the user — still needs the API.
     const { api } = await import('@nexora/ui/lib/api');
     api.put('/templates/reorder', { ids }).catch(() => {});
@@ -129,13 +133,14 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async updateComponent(id, input): Promise<void> {
-    const rooms = await invoke<Array<{ id: string }>>('get_rooms');
+    const userId = await currentUserId();
+    const rooms = await invoke<Array<{ id: string }>>('get_rooms', { userId });
     let roomId = '';
     for (const room of rooms) {
       const [, components] = await invoke<[
         { id: string },
         Array<{ id: string; room_id: string }>
-      ]>('get_room_with_components', { roomId: room.id });
+      ]>('get_room_with_components', { roomId: room.id, userId });
       const existing = components.find(component => component.id === id);
       if (existing) {
         roomId = existing.room_id;
@@ -160,14 +165,14 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async deleteComponent(id): Promise<void> {
-    await invoke('local_delete_component', { id });
+    await invoke('local_delete_component', { id, userId: await currentUserId() });
     pushDirtyBg();
   },
 
   // ── Devices ───────────────────────────────────────────────────────────────
 
   async listDevices(): Promise<ManagedDevice[]> {
-    const devices = await invoke<Array<{ id: string; user_id: string; room_id: string | null; name: string }>>('get_devices');
+    const devices = await invoke<Array<{ id: string; user_id: string; room_id: string | null; name: string }>>('get_devices', { userId: await currentUserId() });
     return devices.map((device) => ({
       id: device.id,
       user_id: device.user_id,
@@ -179,15 +184,14 @@ const tauriAdapter: LocalMutationsAdapter = {
 
   async createDevice(name, templateId): Promise<ManagedDevice> {
     const id = crypto.randomUUID();
-    const token = await getSessionToken();
-    const userId = token ? parseUserId(token) : '';
+    const userId = await currentUserId();
     await invoke('local_upsert_device', { id, userId, name, roomId: templateId ?? null });
     pushDirtyBg();
     return { id, user_id: userId, name, template_id: templateId ?? null, created_at: new Date().toISOString() };
   },
 
   async updateDevice(id, name, templateId): Promise<void> {
-    const devices = await invoke<Array<{ id: string; user_id: string }>>('get_devices');
+    const devices = await invoke<Array<{ id: string; user_id: string }>>('get_devices', { userId: await currentUserId() });
     const device = devices.find((d) => d.id === id);
     if (!device) return;
     await invoke('local_upsert_device', { id, userId: device.user_id, name, roomId: templateId ?? null });
@@ -195,12 +199,12 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async deleteDevice(id): Promise<void> {
-    await invoke('local_delete_device', { id });
+    await invoke('local_delete_device', { id, userId: await currentUserId() });
     pushDirtyBg();
   },
 
   async decommissionDevice(id): Promise<void> {
-    const devices = await invoke<Array<{ id: string; user_id: string; name: string }>>('get_devices');
+    const devices = await invoke<Array<{ id: string; user_id: string; name: string }>>('get_devices', { userId: await currentUserId() });
     const device = devices.find((d) => d.id === id);
     if (!device) return;
     await invoke('local_upsert_device', { id, userId: device.user_id, name: device.name, roomId: null });
@@ -210,13 +214,12 @@ const tauriAdapter: LocalMutationsAdapter = {
   // ── Commands ──────────────────────────────────────────────────────────────
 
   async listCommands(): Promise<CommandRecord[]> {
-    return invoke<CommandRecord[]>('get_commands');
+    return invoke<CommandRecord[]>('get_commands', { userId: await currentUserId() });
   },
 
   async createCommand(input: CommandInput): Promise<CommandRecord> {
     const id = crypto.randomUUID();
-    const token = await getSessionToken();
-    const userId = token ? parseUserId(token) : '';
+    const userId = await currentUserId();
     await invoke('local_upsert_command', {
       id,
       userId,
@@ -231,7 +234,7 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async updateCommand(id, input: CommandInput): Promise<void> {
-    const commands = await invoke<Array<{ id: string; user_id: string }>>('get_commands');
+    const commands = await invoke<Array<{ id: string; user_id: string }>>('get_commands', { userId: await currentUserId() });
     const cmd = commands.find((c) => c.id === id);
     if (!cmd) return;
     await invoke('local_upsert_command', {
@@ -247,18 +250,20 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async deleteCommand(id): Promise<void> {
-    await invoke('local_delete_command', { id });
+    await invoke('local_delete_command', { id, userId: await currentUserId() });
     pushDirtyBg();
   },
 };
 
-// Parse user ID from the JWT payload (it's stored as the `sub` claim).
+// Session tokens are this app's own `{payload}.{signature}` format from
+// backend/src/tokens.rs::create_token — 2 parts, not a 3-part JWT. Part 0 is
+// base64(JSON {user_id, exp}); part 1 is the HMAC signature, not a JSON payload.
 function parseUserId(token: string): string {
   try {
-    const payload = token.split('.')[1];
+    const payload = token.split('.')[0];
     if (!payload) return '';
     const json = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
-    return json.sub ?? json.id ?? '';
+    return json.user_id ?? '';
   } catch {
     return '';
   }

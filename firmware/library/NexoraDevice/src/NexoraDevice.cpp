@@ -123,6 +123,14 @@ void NexoraDevice::addTV(const String& key, uint8_t irPin, TvHandler handler) {
   Component c; c.type = ComponentType::TV; c.key = key; c.pin = irPin; c.tv = handler;
   registerComponent(c);
 }
+void NexoraDevice::addDimmer(const String& key, uint8_t pin) {
+  Component c; c.type = ComponentType::Dimmer; c.key = key; c.pin = pin;
+  registerComponent(c);
+}
+void NexoraDevice::addRgb(const String& key, uint8_t rPin, uint8_t gPin, uint8_t bPin) {
+  Component c; c.type = ComponentType::Rgb; c.key = key; c.pin = rPin; c.pinG = gPin; c.pinB = bPin;
+  registerComponent(c);
+}
 
 // ── Topic helpers ─────────────────────────────────────────────────────────────
 
@@ -200,6 +208,12 @@ void NexoraDevice::begin() {
       digitalWrite(c.pin, c.activeLow ? HIGH : LOW); // OFF
     } else if (c.type == ComponentType::Sensor || c.type == ComponentType::Gauge) {
       pinMode(c.pin, INPUT);
+    } else if (c.type == ComponentType::Dimmer) {
+      pinMode(c.pin, OUTPUT);
+      analogWrite(c.pin, 0);
+    } else if (c.type == ComponentType::Rgb) {
+      pinMode(c.pin, OUTPUT); pinMode(c.pinG, OUTPUT); pinMode(c.pinB, OUTPUT);
+      analogWrite(c.pin, 0); analogWrite(c.pinG, 0); analogWrite(c.pinB, 0);
     }
   }
 
@@ -291,7 +305,7 @@ void NexoraDevice::onWifiConnected() {
   if (_lan) {
     // Build caps string from registered components
     String caps;
-    bool hasToggle = false, hasSensor = false, hasAc = false, hasTv = false;
+    bool hasToggle = false, hasSensor = false, hasAc = false, hasTv = false, hasDimmer = false, hasRgb = false;
     for (size_t i = 0; i < _count; i++) {
       switch (_components[i].type) {
         case ComponentType::Toggle: hasToggle = true; break;
@@ -299,12 +313,16 @@ void NexoraDevice::onWifiConnected() {
         case ComponentType::Gauge:  hasSensor = true; break;
         case ComponentType::AC:     hasAc = true; break;
         case ComponentType::TV:     hasTv = true; break;
+        case ComponentType::Dimmer: hasDimmer = true; break;
+        case ComponentType::Rgb:    hasRgb = true; break;
       }
     }
     if (hasToggle) caps += "toggle,";
     if (hasSensor) caps += "sensor,";
     if (hasAc)     caps += "ac,";
     if (hasTv)     caps += "tv,";
+    if (hasDimmer) caps += "dimmer,";
+    if (hasRgb)    caps += "rgb,";
     if (caps.endsWith(",")) caps.remove(caps.length() - 1);
 
     _lan->begin(_deviceId, _userId, _mqttSecret, _opts.fwVersion, caps.c_str());
@@ -357,6 +375,8 @@ void NexoraDevice::subscribeAll() {
     const Component& c = _components[i];
     switch (c.type) {
       case ComponentType::Toggle:
+      case ComponentType::Dimmer:
+      case ComponentType::Rgb:
         _client.subscribe(topic(c.key + "_cmd").c_str());
         break;
       case ComponentType::AC:
@@ -408,6 +428,23 @@ void NexoraDevice::handleCommand(const String& suffix, const String& msg) {
       bool on = (msg == "ON");
       digitalWrite(c.pin, (on != c.activeLow) ? HIGH : LOW);
       publishState(c.key, on ? "ON" : "OFF"); // echo for the app
+      return;
+    }
+
+    if (c.type == ComponentType::Dimmer && suffix == c.key + "_cmd") {
+      int pct = constrain(msg.toInt(), 0, 100);
+      analogWrite(c.pin, map(pct, 0, 100, 0, 255));
+      publishState(c.key, String(pct)); // echo for the app
+      return;
+    }
+
+    if (c.type == ComponentType::Rgb && suffix == c.key + "_cmd") {
+      // msg is "#RRGGBB"
+      long hex = strtol(msg.c_str() + (msg.startsWith("#") ? 1 : 0), nullptr, 16);
+      analogWrite(c.pin,  (hex >> 16) & 0xFF);
+      analogWrite(c.pinG, (hex >> 8)  & 0xFF);
+      analogWrite(c.pinB, hex & 0xFF);
+      publishState(c.key, msg); // echo for the app
       return;
     }
 

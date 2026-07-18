@@ -1,0 +1,21 @@
+# Tasks left before Opening to Ga and starting to market to customers.
+
+1. Add Automation Page:
+   Should be able to add automations between specific inputs and outputs.
+   Should be able to add automations for specific times to turn things on and off
+   Ux freindly design
+
+2. Revise code / firmware section:
+   Abillity to compile to multiple device types (not limited to esp32).
+   Allow to edit source code directly and compile completly custom firmware (so uses aren't limited by our preset component options).
+   Some way to add plugins / addons for end user developed systems.
+   Ai native code editor with propper lsp syntax highlighting.
+
+3. Be sure of business message / direction
+   Either amazing open source app with extensibllity of integrations and automations. And a pay to host self-host for free business model.
+   Or a more private service for enterprise and big orgs for mass iot device management focusing on ease of use and cost per device.
+   Or still an open source app. but reach more of the developer commuinnity with a really good free expericence then hiding ai generation and full iot ide expericence behind paywall.
+
+4. Full integration with existing HA system.
+
+5. New name for app.

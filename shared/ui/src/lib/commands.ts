@@ -1,4 +1,4 @@
-import { DeviceDashboard, Template, TemplateComponent } from '@/lib/api';
+import { DeviceDashboard, ManagedDevice, Template, TemplateComponent, resolveComponentDevice } from '@/lib/api';
 import { mutations } from './localMutations';
 import { acCommandPayload, readAcState } from '@/lib/ac';
 
@@ -37,8 +37,9 @@ export const DEFAULT_ICON: CommandIcon = 'moon';
 export const DEFAULT_COLOR = '#a78bfa';
 
 // ── Device catalog ──────────────────────────────────────────────────────────
-// A "command device" is any controllable component (toggle / ac / tv) belonging
-// to a room. Gauges and plain sensors are read-only and therefore excluded.
+// A "command device" is any controllable component (toggle / ac / tv / dimmer)
+// belonging to a room. Gauges, plain sensors, and rgb (no on/off semantic) are
+// read-only from a scene's perspective and therefore excluded.
 
 export type CatalogDevice = {
   /** Stable key used in Command.actions — the component id. */
@@ -58,20 +59,24 @@ export type CatalogRoom = {
   devices: CatalogDevice[];
 };
 
-const CONTROLLABLE: TemplateComponent['component_type'][] = ['toggle', 'ac', 'tv'];
+const CONTROLLABLE: TemplateComponent['component_type'][] = ['toggle', 'ac', 'tv', 'dimmer'];
 
 /**
  * Build the catalog of controllable devices, grouped by room, from the loaded
  * dashboards. `rooms` provides ordering/labels; `dashboards` is keyed by template id.
+ * `roomDevicesByTemplate` (oldest-first per room) lets components resolve to their
+ * assigned device in multi-device rooms; without it everything targets the board device.
  */
 export function buildCatalog(
   rooms: Template[],
   dashboards: Record<string, DeviceDashboard>,
+  roomDevicesByTemplate?: Record<string, ManagedDevice[]>,
 ): CatalogRoom[] {
   return rooms
     .map(room => {
       const board = dashboards[room.id];
       if (!board) return null;
+      const roomDevs = roomDevicesByTemplate?.[room.id];
       const devices: CatalogDevice[] = board.components
         .filter(c => CONTROLLABLE.includes(c.component_type))
         .sort((a, b) => (a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x))
@@ -80,7 +85,7 @@ export function buildCatalog(
           name: c.label,
           roomId: room.id,
           roomName: room.name,
-          deviceId: board.device.id,
+          deviceId: (roomDevs?.length ? resolveComponentDevice(c, roomDevs)?.id : undefined) ?? board.device.id,
           componentType: c.component_type,
           topicSuffix: c.topic_suffix,
           cmdSuffix: c.cmd_suffix,
@@ -139,6 +144,11 @@ function applyDeviceAction(
 
   if (dev.componentType === 'toggle') {
     send(dev.deviceId, dev.cmdSuffix ?? 'cmd', value);
+    return;
+  }
+
+  if (dev.componentType === 'dimmer') {
+    send(dev.deviceId, dev.cmdSuffix ?? 'cmd', target === 'on' ? '100' : '0');
     return;
   }
 

@@ -9,8 +9,6 @@ use tokio::{
 /// The frontend must only ever pass one of these — any other value is rejected
 /// to prevent a compromised webview from opening arbitrary URLs in the system browser.
 const ALLOWED_OAUTH_ORIGINS: &[&str] = &[
-    "https://nexora.app",
-    "https://api.nexora.app",
     "https://mqtt.trackbudget.app",
     // Local development only:
     "http://localhost",
@@ -23,14 +21,12 @@ fn is_allowed_origin(base_url: &str) -> bool {
     };
     let host = url.host_str().unwrap_or("");
     let scheme = url.scheme();
-    ALLOWED_OAUTH_ORIGINS
-        .iter()
-        .any(|origin| {
-            let Ok(o) = url::Url::parse(origin) else {
-                return false;
-            };
-            scheme == o.scheme() && host == o.host_str().unwrap_or("")
-        })
+    ALLOWED_OAUTH_ORIGINS.iter().any(|origin| {
+        let Ok(o) = url::Url::parse(origin) else {
+            return false;
+        };
+        scheme == o.scheme() && host == o.host_str().unwrap_or("")
+    })
 }
 
 #[tauri::command]
@@ -56,7 +52,7 @@ pub async fn start_oauth_and_open(
     let separator = if base_url.contains('?') { '&' } else { '?' };
     let url = format!("{}{}callback_port={}", base_url, separator, port);
 
-    let default_success = "https://nexora.app/auth/oauth-complete".to_string();
+    let default_success = "https://mqtt.trackbudget.app/auth/oauth-complete".to_string();
     let success_url = success_url.unwrap_or(default_success);
     let error_url = error_url.unwrap_or_else(|| {
         let sep = if success_url.contains('?') { '&' } else { '?' };
@@ -140,15 +136,13 @@ mod tests {
 
     #[test]
     fn allowed_origins() {
-        assert!(is_allowed_origin("https://nexora.app/auth/google"));
-        assert!(is_allowed_origin("https://api.nexora.app/"));
         assert!(is_allowed_origin("https://mqtt.trackbudget.app"));
         assert!(is_allowed_origin("http://localhost:1420/login"));
         assert!(is_allowed_origin("http://127.0.0.1:8080"));
 
         assert!(!is_allowed_origin("https://evil.com"));
         assert!(!is_allowed_origin(""));
-        assert!(!is_allowed_origin("https://nexora.app.evil.com"));
+        assert!(!is_allowed_origin("https://mqtt.trackbudget.app.evil.com"));
     }
 
     #[test]

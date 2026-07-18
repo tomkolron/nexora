@@ -1,0 +1,167 @@
+#!/bin/sh
+# Build the production macOS Tauri app locally and upload it to Cloudflare R2.
+#
+# This is intentionally local-only because GitLab-hosted macOS runners require a
+# paid plan. GitLab CI can keep producing Linux/Android artifacts; run this from
+# a Mac when the same production version is ready to receive macOS artifacts.
+#
+# Usage: scripts/build_prod_macos_release v0.1.0
+set -e
+
+if [ "$(uname -s)" != "Darwin" ]; then
+  echo "macOS release builds must be run on macOS."
+  exit 1
+fi
+
+if [ -z "$1" ]; then
+  echo "Usage: scripts/build_prod_macos_release <tag>"
+  echo "Example: scripts/build_prod_macos_release v0.1.0"
+  exit 1
+fi
+
+if ! command -v aws >/dev/null 2>&1; then
+  echo "AWS CLI is required for R2 uploads: brew install awscli"
+  exit 1
+fi
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VER="$1"
+VER="${VER#v}"
+TAG="v$VER"
+BUNDLE_DIR=""
+DIST_DIR="$ROOT/dist/macos-release-$TAG"
+
+for name in CF_R2_ACCOUNT_ID CF_R2_ACCESS_KEY_ID CF_R2_SECRET_ACCESS_KEY CF_R2_BUCKET_NAME CF_R2_PUBLIC_URL; do
+  eval "value=\${$name:-}"
+  if [ -z "$value" ]; then
+    echo "Missing required environment variable: $name"
+    exit 1
+  fi
+done
+
+CF_R2_PUBLIC_URL="${CF_R2_PUBLIC_URL%/}"
+BASE="${CF_R2_PUBLIC_URL}/releases/$TAG"
+ENDPOINT="https://${CF_R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+
+echo "=== Building PRODUCTION macOS app ==="
+echo "    Tag: $TAG"
+echo "    API: https://mqtt.trackbudget.app/api"
+echo ""
+
+cd "$ROOT/app"
+
+if [ ! -d node_modules ]; then
+  npm ci
+fi
+
+npm run tauri build -- --target universal-apple-darwin
+
+for candidate in \
+  "$ROOT/target/universal-apple-darwin/release/bundle" \
+  "$ROOT/app/src-tauri/target/universal-apple-darwin/release/bundle"; do
+  if [ -d "$candidate" ]; then
+    BUNDLE_DIR="$candidate"
+    break
+  fi
+done
+
+if [ -z "$BUNDLE_DIR" ]; then
+  echo "No macOS bundle directory found. Checked:"
+  echo "  $ROOT/target/universal-apple-darwin/release/bundle"
+  echo "  $ROOT/app/src-tauri/target/universal-apple-darwin/release/bundle"
+  exit 1
+fi
+
+rm -rf "$DIST_DIR"
+mkdir -p "$DIST_DIR"
+
+uploaded=0
+for artifact in "$BUNDLE_DIR"/dmg/*.dmg "$BUNDLE_DIR"/macos/*.app.tar.gz "$BUNDLE_DIR"/macos/*.app.tar.gz.sig; do
+  if [ -f "$artifact" ]; then
+    cp "$artifact" "$DIST_DIR/"
+    uploaded=1
+  fi
+done
+
+if [ "$uploaded" -eq 0 ]; then
+  echo "No uploadable macOS artifacts found in $BUNDLE_DIR"
+  exit 1
+fi
+
+export AWS_ACCESS_KEY_ID="$CF_R2_ACCESS_KEY_ID"
+export AWS_SECRET_ACCESS_KEY="$CF_R2_SECRET_ACCESS_KEY"
+export AWS_DEFAULT_REGION=auto
+
+echo "=== Uploading macOS artifacts to R2 ==="
+for artifact in "$DIST_DIR"/*; do
+  aws s3 cp "$artifact" "s3://${CF_R2_BUCKET_NAME}/releases/${TAG}/$(basename "$artifact")" \
+    --endpoint-url "$ENDPOINT" \
+    --cache-control "public, max-age=31536000, immutable"
+done
+
+aws s3 cp "s3://${CF_R2_BUCKET_NAME}/releases/${TAG}/latest.json" "$DIST_DIR/latest.json" \
+  --endpoint-url "$ENDPOINT" >/dev/null 2>&1 || true
+
+if [ ! -s "$DIST_DIR/latest.json" ]; then
+  if [ "${MAC_RELEASE_CREATE_MANIFEST:-}" != "1" ]; then
+    echo "GitLab-published manifest not found: s3://${CF_R2_BUCKET_NAME}/releases/${TAG}/latest.json"
+    echo "Run this after the GitLab release:publish job, or set MAC_RELEASE_CREATE_MANIFEST=1 to create a macOS-only manifest."
+    exit 1
+  fi
+
+  DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+  cat > "$DIST_DIR/latest.json" <<EOF
+{
+  "version": "${VER}",
+  "publishedAt": "${DATE}",
+  "downloads": {
+    "macos-universal": null,
+    "windows-x64-msi": null,
+    "windows-x64-setup": null,
+    "linux-x86_64-appimage": null,
+    "linux-x86_64-deb": null,
+    "android-arm64": null
+  }
+}
+EOF
+fi
+
+DMG="$(ls "$DIST_DIR"/*.dmg 2>/dev/null | head -1 | xargs -I{} basename {} 2>/dev/null || true)"
+if [ -z "$DMG" ]; then
+  echo "No .dmg found in $DIST_DIR"
+  exit 1
+fi
+
+node - "$DIST_DIR/latest.json" "$VER" "$BASE/$DMG" <<'NODE'
+const fs = require('fs');
+const [manifestPath, version, macUrl] = process.argv.slice(2);
+const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+manifest.version = version;
+manifest.publishedAt = manifest.publishedAt || new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+manifest.downloads = manifest.downloads || {};
+manifest.downloads['macos-universal'] = macUrl;
+for (const key of [
+  'windows-x64-msi',
+  'windows-x64-setup',
+  'linux-x86_64-appimage',
+  'linux-x86_64-deb',
+  'android-arm64',
+]) {
+  if (!(key in manifest.downloads)) manifest.downloads[key] = null;
+}
+fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+NODE
+
+aws s3 cp "$DIST_DIR/latest.json" "s3://${CF_R2_BUCKET_NAME}/releases/${TAG}/latest.json" \
+  --endpoint-url "$ENDPOINT" \
+  --content-type application/json \
+  --cache-control "public, max-age=60"
+
+aws s3 cp "$DIST_DIR/latest.json" "s3://${CF_R2_BUCKET_NAME}/releases/latest.json" \
+  --endpoint-url "$ENDPOINT" \
+  --content-type application/json \
+  --cache-control "public, max-age=60"
+
+echo ""
+echo "macOS artifacts uploaded to R2: ${BASE}/"
+echo "Manifest updated: ${CF_R2_PUBLIC_URL}/releases/latest.json"

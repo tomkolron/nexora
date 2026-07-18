@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use super::db;
 use super::sketch;
 use crate::db::DbPool;
-use crate::templates::db::{get_managed_device, list_components};
+use crate::templates::db::{get_managed_device, list_components, list_devices_for_template};
 use crate::templates::models::{ManagedDevice, TemplateComponent};
 use crate::tokens::{create_download_token, verify_download_token};
 use crate::users::models::User;
@@ -92,6 +92,7 @@ fn build_config_json(
             (c.component_type == "sensor" || c.component_type == "gauge") && sensor_type == "shtc3";
         let is_aux_cloud = c.component_type == "ac" && ac_protocol == "aux_cloud";
         let is_lg_webos = c.component_type == "tv" && tv_protocol == "lg_webos";
+        let is_rgb = c.component_type == "rgb";
 
         let mut entry = json!({ "type": c.component_type, "key": c.topic_suffix });
 
@@ -123,6 +124,19 @@ fn build_config_json(
             entry["lgTvPort"] = json!(cfg.get("lgTvPort").and_then(|p| p.as_i64()).unwrap_or(3001));
             entry["lgTvMac"] = json!(cfg.get("lgTvMac").and_then(|s| s.as_str()).unwrap_or(""));
             entry["lgTvKey"] = json!(cfg.get("lgTvKey").and_then(|s| s.as_str()).unwrap_or(""));
+        } else if is_rgb {
+            let Some(pin) = cfg.get("pin").and_then(|p| p.as_i64()) else {
+                continue;
+            };
+            let Some(pin_g) = cfg.get("pinG").and_then(|p| p.as_i64()) else {
+                continue;
+            };
+            let Some(pin_b) = cfg.get("pinB").and_then(|p| p.as_i64()) else {
+                continue;
+            };
+            entry["pin"] = json!(pin);
+            entry["pinG"] = json!(pin_g);
+            entry["pinB"] = json!(pin_b);
         } else {
             let Some(pin) = cfg.get("pin").and_then(|p| p.as_i64()) else {
                 continue;
@@ -189,6 +203,35 @@ pub async fn build_firmware_api(
             .as_deref()
             .map(|tid| list_components(conn, tid).unwrap_or_default())
             .unwrap_or_default();
+        // Multi-device rooms: a component's config may pin it to one device via
+        // `deviceId`. Unassigned components (or ones pointing at a device no
+        // longer in the room) build into the room's default (oldest) device.
+        let room_devices = device
+            .template_id
+            .as_deref()
+            .map(|tid| list_devices_for_template(conn, tid, &user.id).unwrap_or_default())
+            .unwrap_or_default();
+        let default_device_id = room_devices
+            .first()
+            .map(|d| d.id.clone())
+            .unwrap_or_else(|| device.id.clone());
+        let components: Vec<TemplateComponent> = components
+            .into_iter()
+            .filter(|c| {
+                let assigned = serde_json::from_str::<Value>(&c.config)
+                    .ok()
+                    .and_then(|cfg| {
+                        cfg.get("deviceId")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                    })
+                    .filter(|id| !id.is_empty() && room_devices.iter().any(|d| &d.id == id));
+                match assigned {
+                    Some(id) => id == device_id,
+                    None => device_id == default_device_id,
+                }
+            })
+            .collect();
 
         let version = body
             .version

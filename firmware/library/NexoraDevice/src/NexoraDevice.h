@@ -32,6 +32,10 @@ public:
   void addShtc3Humidity(const String& key, uint8_t sdaPin, uint8_t sclPin);
   void addAC          (const String& key, uint8_t irPin, AcHandler handler);
   void addTV          (const String& key, uint8_t irPin, TvHandler handler);
+  // Dimmer — single PWM pin, 0..100 brightness (percent).
+  void addDimmer      (const String& key, uint8_t pin);
+  // Rgb — three PWM pins, one per channel. Commands/state are "#RRGGBB" hex strings.
+  void addRgb         (const String& key, uint8_t rPin, uint8_t gPin, uint8_t bPin);
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
   void begin();

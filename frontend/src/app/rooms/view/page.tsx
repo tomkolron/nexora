@@ -15,8 +15,8 @@ import {
   ComponentType, IntegrationDevice, ManagedDevice, TemplateComponent, TemplateWithComponents,
   User, assignIntegrationDeviceRoom, buildFirmware, createComponent, createDevice, deleteComponent,
   getDeviceDashboard, getTemplate, listDevices, listRoomIntegrationDevices, reorderIntegrationDevices,
-  sendIntegrationDeviceCommand, triggerOta, updateComponent, updateDevice, updateTemplate,
-  useGetUser,
+  resolveComponentDevice, sendIntegrationDeviceCommand, sortRoomDevices, triggerOta,
+  updateComponent, updateDevice, updateTemplate, useGetUser,
 } from '@/lib/api';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
 import SideDrawer, { HamburgerIcon } from '@/components/SideDrawer';
@@ -35,7 +35,9 @@ type GaugePreset = 'percentage' | 'temperature' | 'range';
 
 // Accent palette from the edit-layout handoff.
 const ACCENT_PALETTE = ['#a78bfa', '#7aa2f7', '#5ed0c5', '#6bd089', '#e3b341', '#ef7a6e', '#e08bb8'];
-const CONTROLLABLE: ComponentType[] = ['toggle', 'ac', 'tv'];
+const CONTROLLABLE: ComponentType[] = ['toggle', 'ac', 'tv', 'dimmer'];
+// Types whose commands go to a single `<topic_suffix>_cmd` topic (mirrors DeviceWidget).
+const SIMPLE_CMD_TYPES: ComponentType[] = ['toggle', 'dimmer', 'rgb'];
 
 
 function rgba16(hex: string): string {
@@ -52,16 +54,21 @@ type Shtc3Output  = 'temperature' | 'humidity';
 type AuxRegion    = 'usa' | 'eu';
 type EditDraftState = {
   label: string; type: ComponentType; color: string;
+  /** Device this component builds into; '' = room default (oldest device). */
+  deviceId: string;
   pin: string; activeLow: boolean; sensorType: SensorKind;
   sdaPin: string; sclPin: string; shtc3Output: Shtc3Output;
   acProtocol: AcProtocol; auxEmail: string; auxPassword: string; auxRegion: AuxRegion;
   tvProtocol: TvProtocol; lgTvIp: string; lgTvPort: string; lgTvMac: string; lgTvKey: string;
   trackHistory: boolean;
+  /** Rgb only — green/blue pins (red reuses `pin` above). */
+  pinG: string; pinB: string;
 };
 
 const defaultForm = {
   component_type: 'toggle' as ComponentType,
   label: '',
+  deviceId: '' as string, // '' = room default device
   pin: '' as string,
   activeLow: false,
   sensorType: 'analog' as SensorKind,
@@ -84,11 +91,15 @@ const defaultForm = {
   lgTvPort: '3001',
   lgTvMac: '',
   lgTvKey: '',
+  // Rgb — green/blue pins (red reuses `pin` above)
+  pinG: '' as string,
+  pinB: '' as string,
 };
 
 // Build the component's config JSON. Carries hardware mapping + display config.
 function buildConfig(form: typeof defaultForm) {
   const base: Record<string, unknown> = { color: form.color };
+  if (form.deviceId) base.deviceId = form.deviceId;
 
   const isShtc3     = (form.component_type === 'sensor' || form.component_type === 'gauge') && form.sensorType === 'shtc3';
   const isAuxCloud  = form.component_type === 'ac' && form.acProtocol === 'aux_cloud';
@@ -98,6 +109,11 @@ function buildConfig(form: typeof defaultForm) {
   if (!isShtc3 && !isAuxCloud && !isLgWebos && form.pin !== '') base.pin = Number(form.pin);
 
   if (form.component_type === 'toggle') base.activeLow = form.activeLow;
+
+  if (form.component_type === 'rgb') {
+    if (form.pinG !== '') base.pinG = Number(form.pinG);
+    if (form.pinB !== '') base.pinB = Number(form.pinB);
+  }
 
   if (form.component_type === 'sensor' || form.component_type === 'gauge') {
     base.sensorType = form.sensorType;
@@ -167,6 +183,10 @@ function TypeGlyph({ type, stroke, size }: { type: ComponentType; stroke: string
       return <svg {...p}><path d="M5 18a7 7 0 1 1 14 0" /><path d="M12 13.5l3.5-2.5" /></svg>;
     case 'sensor':
       return <svg {...p}><path d="M4.5 11a8 8 0 0 1 15 0" /><path d="M8 13a4 4 0 0 1 8 0" /><circle cx="12" cy="15" r="1" fill={stroke} stroke="none" /></svg>;
+    case 'dimmer':
+      return <svg {...p}><circle cx="12" cy="12" r="4" /><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" /></svg>;
+    case 'rgb':
+      return <svg {...p}><circle cx="8" cy="9" r="2.4" fill={stroke} stroke="none" /><circle cx="16" cy="9" r="2.4" fill={stroke} stroke="none" /><circle cx="12" cy="16" r="2.4" fill={stroke} stroke="none" /></svg>;
     default: // toggle → light bulb
       return <svg {...p}><path d="M9.5 18h5" /><path d="M10 21h4" /><path d="M12 3a6 6 0 0 0-3.8 10.7c.5.5.8 1.1.8 2.3h6c0-1.2.3-1.8.8-2.3A6 6 0 0 0 12 3z" /></svg>;
   }
@@ -181,6 +201,16 @@ function IconTile({ type, on, color, size }: { type: ComponentType; on: boolean;
     }}>
       <TypeGlyph type={type} stroke={on ? '#16181f' : '#7b8290'} size={Math.round(size * 0.56)} />
     </span>
+  );
+}
+
+function DeviceChip({ name }: { name: string }) {
+  return (
+    <span style={{
+      display: 'inline-block', fontSize: 10.5, fontWeight: 700, letterSpacing: '0.04em',
+      color: '#8a919d', background: '#22252e', borderRadius: 5, padding: '2px 7px',
+      maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'bottom',
+    }}>{name}</span>
   );
 }
 
@@ -250,6 +280,8 @@ function generateCode(user: User, device: ManagedDevice, components: TemplateCom
   ].join('\n');
 
   const toggles  = components.filter(c => c.component_type === 'toggle');
+  const dimmers  = components.filter(c => c.component_type === 'dimmer');
+  const rgbs     = components.filter(c => c.component_type === 'rgb');
   const acComps  = components.filter(c => c.component_type === 'ac');
   const tvComps  = components.filter(c => c.component_type === 'tv');
   const readOnly = components.filter(c => c.component_type === 'gauge' || c.component_type === 'sensor');
@@ -259,6 +291,14 @@ function generateCode(user: User, device: ManagedDevice, components: TemplateCom
     ...toggles.map(c => {
       const v = c.topic_suffix.toUpperCase();
       return `  if (String(topic) == TOPIC_${v}_CMD) {\n    if (msg == "ON") { /* TODO: turn on */ }\n    else             { /* TODO: turn off */ }\n    client.publish(TOPIC_${v}, msg.c_str());\n  }`;
+    }),
+    ...dimmers.map(c => {
+      const v = c.topic_suffix.toUpperCase();
+      return `  if (String(topic) == TOPIC_${v}_CMD) {\n    int pct = constrain(msg.toInt(), 0, 100);\n    // TODO: analogWrite(pin, map(pct, 0, 100, 0, 255));\n    client.publish(TOPIC_${v}, String(pct).c_str());\n  }`;
+    }),
+    ...rgbs.map(c => {
+      const v = c.topic_suffix.toUpperCase();
+      return `  if (String(topic) == TOPIC_${v}_CMD) {\n    // msg is "#RRGGBB"\n    long hex = strtol(msg.c_str() + 1, nullptr, 16);\n    // TODO: analogWrite(rPin, (hex>>16)&0xFF); analogWrite(gPin, (hex>>8)&0xFF); analogWrite(bPin, hex&0xFF);\n    client.publish(TOPIC_${v}, msg.c_str());\n  }`;
     }),
     ...acComps.flatMap(c => {
       const v = c.topic_suffix.toUpperCase();
@@ -290,11 +330,13 @@ function generateCode(user: User, device: ManagedDevice, components: TemplateCom
         `  if (String(topic) == TOPIC_${v}_APP_CMD)    { /* TODO: launch app (Spotify/YouTube/Netflix) */ client.publish(TOPIC_${v}_APP, msg.c_str()); }`,
       ];
     }),
-    ...(!toggles.length && !acComps.length && !tvComps.length ? ['  // No command topics in this room'] : []),
+    ...(!toggles.length && !dimmers.length && !rgbs.length && !acComps.length && !tvComps.length ? ['  // No command topics in this room'] : []),
   ].join('\n');
 
   const subscribeLines = [
     ...toggles.map(c => `    client.subscribe(TOPIC_${c.topic_suffix.toUpperCase()}_CMD);`),
+    ...dimmers.map(c => `    client.subscribe(TOPIC_${c.topic_suffix.toUpperCase()}_CMD);`),
+    ...rgbs.map(c => `    client.subscribe(TOPIC_${c.topic_suffix.toUpperCase()}_CMD);`),
     ...acComps.map(c => `    client.subscribe(TOPIC_${c.topic_suffix.toUpperCase()}_AC_CMD);`),
     ...tvComps.flatMap(c => {
       const v = c.topic_suffix.toUpperCase();
@@ -307,7 +349,7 @@ function generateCode(user: User, device: ManagedDevice, components: TemplateCom
     `void publish${c.topic_suffix.replace(/_./g, m => m[1].toUpperCase())}(float v) {\n  client.publish(TOPIC_${c.topic_suffix.toUpperCase()}, String(v).c_str());\n}`
   ).join('\n\n');
 
-  return `// Room: ${roomName}
+  return `// Room: ${roomName} — Device: ${device.name}
 // Pins assigned in layout order
 // Requires: "PubSubClient" by Nick O'Leary${acComps.length ? ` and "ArduinoJson" by Benoit Blanchon` : ''} (Library Manager). WiFiClientSecure is built-in.
 #include <WiFi.h>
@@ -368,8 +410,8 @@ void loop() {
 }
 
 // ── Phone row (framer Reorder.Item — whole row draggable, touch-friendly) ───────
-function PhoneRow({ c, color, tileOn, onGear, onRemove, onPersist }: {
-  c: TemplateComponent; color: string; tileOn: boolean;
+function PhoneRow({ c, color, tileOn, deviceName, onGear, onRemove, onPersist }: {
+  c: TemplateComponent; color: string; tileOn: boolean; deviceName?: string;
   onGear: () => void; onRemove: () => void; onPersist: () => void;
 }) {
   const [dragging, setDragging] = useState(false);
@@ -391,7 +433,10 @@ function PhoneRow({ c, color, tileOn, onGear, onRemove, onPersist }: {
       <IconTile type={c.component_type} on={tileOn} color={color} size={32} />
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
         <span style={{ fontSize: 14, fontWeight: 800, color: '#f4f5f8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.label}</span>
-        <span><TypeBadge type={c.component_type} color={color} /></span>
+        <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <TypeBadge type={c.component_type} color={color} />
+          {deviceName && <DeviceChip name={deviceName} />}
+        </span>
       </div>
       <button onClick={onGear} onPointerDown={stop} aria-label="Edit component" style={smallBtnStyle(32)}><GearIcon /></button>
       <button onClick={onRemove} onPointerDown={stop} aria-label="Remove" style={{ ...smallBtnStyle(32), color: '#8a919d', fontSize: 14 }}>✕</button>
@@ -404,16 +449,21 @@ function buildComponentUpdate(draft: EditDraftState, original: TemplateComponent
   try { currentCfg = JSON.parse(original.config) ?? {}; } catch { /* ignore */ }
   const typeChanged = draft.type !== original.component_type;
   const cmd_suffix = typeChanged
-    ? (draft.type === 'toggle' ? `${original.topic_suffix}_cmd` : undefined)
+    ? (SIMPLE_CMD_TYPES.includes(draft.type) ? `${original.topic_suffix}_cmd` : undefined)
     : (original.cmd_suffix ?? undefined);
   const isShtc3    = (draft.type === 'sensor' || draft.type === 'gauge') && draft.sensorType === 'shtc3';
   const isAuxCloud = draft.type === 'ac' && draft.acProtocol === 'aux_cloud';
   const isLgWebos  = draft.type === 'tv' && draft.tvProtocol === 'lg_webos';
   const cfg: Record<string, unknown> = { ...currentCfg, color: draft.color };
+  if (draft.deviceId) cfg.deviceId = draft.deviceId; else delete cfg.deviceId;
   if (!isShtc3 && !isAuxCloud && !isLgWebos) {
     if (draft.pin !== '') cfg.pin = Number(draft.pin); else delete cfg.pin;
   } else { delete cfg.pin; }
   if (draft.type === 'toggle') cfg.activeLow = draft.activeLow; else delete cfg.activeLow;
+  if (draft.type === 'rgb') {
+    if (draft.pinG !== '') cfg.pinG = Number(draft.pinG); else delete cfg.pinG;
+    if (draft.pinB !== '') cfg.pinB = Number(draft.pinB); else delete cfg.pinB;
+  } else { delete cfg.pinG; delete cfg.pinB; }
   if (draft.type === 'sensor' || draft.type === 'gauge') {
     cfg.sensorType = draft.sensorType;
     if (isShtc3) {
@@ -491,11 +541,12 @@ function RoomPageContent() {
   const [editingName, setEditingName] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<EditDraftState>({
-    label: '', type: 'toggle', color: '#a78bfa', pin: '', activeLow: false, sensorType: 'analog',
+    label: '', type: 'toggle', color: '#a78bfa', deviceId: '', pin: '', activeLow: false, sensorType: 'analog',
     sdaPin: '', sclPin: '', shtc3Output: 'temperature',
     acProtocol: 'ir', auxEmail: '', auxPassword: '', auxRegion: 'usa',
     tvProtocol: 'ir', lgTvIp: '', lgTvPort: '3001', lgTvMac: '', lgTvKey: '',
     trackHistory: false,
+    pinG: '', pinB: '',
   });
 
   // Order = the persisted artifact (mapped onto grid_y so the dashboard renders it).
@@ -510,92 +561,133 @@ function RoomPageContent() {
 
   const [debugLogs, setDebugLogs] = useState<string[]>([]);
   const [showDebug, setShowDebug] = useState(false);
+  const [copied, setCopied] = useState(false);
   const { isOpen: isCompOpen, onOpen: onCompOpen, onClose: onCompClose } = useDisclosure();
   const { isOpen: isDeviceOpen, onOpen: onDeviceOpen, onClose: onDeviceClose } = useDisclosure();
-  const [otaStatus, setOtaStatus] = useState<'' | 'building' | 'deploying' | 'done' | 'error'>('');
-  const [otaError, setOtaError] = useState('');
-  const [otaLog, setOtaLog] = useState('');
-  const [currentBuildId, setCurrentBuildId] = useState('');
-  const [otaDeployedAt, setOtaDeployedAt] = useState<number | null>(null);
+  // ── OTA: one run per device, so multi-device rooms build & deploy in parallel ──
+  type OtaRun = {
+    // 'built' = compiled successfully but the device is offline, so deploy was
+    // skipped rather than showing a misleading "updating" spinner forever.
+    status: 'building' | 'deploying' | 'built' | 'done' | 'error';
+    buildId?: string;
+    error?: string;
+    log?: string;
+    deployedAt?: number;
+  };
+  const [otaRuns, setOtaRuns] = useState<Record<string, OtaRun>>({});
+  const setRun = (devId: string, run: OtaRun | null) =>
+    setOtaRuns(prev => {
+      const next = { ...prev };
+      if (run) next[devId] = run; else delete next[devId];
+      return next;
+    });
+  const otaBusy = Object.values(otaRuns).some(r => r.status === 'building' || r.status === 'deploying');
+  const deviceNameOf = (devId: string) => roomDevices.find(d => d.id === devId)?.name ?? devId;
 
-  const runOta = async () => {
-    if (!device || otaStatus === 'building' || otaStatus === 'deploying') return;
-    setOtaError(''); setOtaLog(''); setOtaStatus('building');
-    try {
-      const { build_id } = await buildFirmware(device.id, {});
-      setCurrentBuildId(build_id);
-      // Build result arrives via MQTT: home/{userId}/builds/{buildId}
-    } catch (e) {
-      setOtaStatus('error');
-      const err = e as { response?: { data?: { error?: string } }; message?: string };
-      setOtaError(err.response?.data?.error || err.message || 'Build failed');
-    }
+  // Build & deploy firmware for every room device (or an explicit subset) —
+  // each binary contains only that device's assigned components.
+  const runOta = async (targets?: ManagedDevice[]) => {
+    const devs = targets ?? roomDevices;
+    if (devs.length === 0 || otaBusy) return;
+    await Promise.all(devs.map(async dev => {
+      setRun(dev.id, { status: 'building' });
+      try {
+        const { build_id } = await buildFirmware(dev.id, {});
+        setRun(dev.id, { status: 'building', buildId: build_id });
+        // Build result arrives via MQTT: home/{userId}/builds/{buildId}
+      } catch (e) {
+        const err = e as { response?: { data?: { error?: string } }; message?: string };
+        setRun(dev.id, { status: 'error', error: err.response?.data?.error || err.message || 'Build failed' });
+      }
+    }));
   };
 
-  // Listen for async build completion on MQTT.
+  // Listen for async build completions on MQTT and push each finished build OTA.
   useEffect(() => {
-    if (!currentBuildId || !user || !device) return;
-    const msg = messages[`home/${user.id}/builds/${currentBuildId}`];
-    if (!msg) return;
-    try {
-      const result = JSON.parse(msg) as { status: string; build_id?: string; error?: string; log?: string };
-      if (result.status === 'success' && result.build_id) {
-        setCurrentBuildId('');
-        setOtaStatus('deploying');
-        triggerOta(device.id, result.build_id)
-          .then(() => setOtaDeployedAt(Date.now()))
-          .catch(e => {
-            const err = e as { response?: { data?: { error?: string } }; message?: string };
-            setOtaStatus('error');
-            setOtaDeployedAt(null);
-            setOtaError(err.response?.data?.error || err.message || 'Deploy failed');
+    if (!user) return;
+    for (const [devId, run] of Object.entries(otaRuns)) {
+      if (run.status !== 'building' || !run.buildId) continue;
+      const msg = messages[`home/${user.id}/builds/${run.buildId}`];
+      if (!msg) continue;
+      try {
+        const result = JSON.parse(msg) as { status: string; build_id?: string; error?: string; log?: string };
+        if (result.status === 'success' && result.build_id) {
+          // Offline devices can't receive the OTA push — showing "updating"
+          // for a device that will never come back is misleading, so stop at
+          // the build result instead of spinning on a deploy that can't happen.
+          if (statusOf(devId) !== 'online') {
+            setRun(devId, { status: 'built' });
+            setTimeout(() => setOtaRuns(prev => {
+              if (prev[devId]?.status !== 'built') return prev;
+              const next = { ...prev };
+              delete next[devId];
+              return next;
+            }), 6000);
+          } else {
+            setRun(devId, { status: 'deploying', deployedAt: Date.now() });
+            triggerOta(devId, result.build_id).catch(e => {
+              const err = e as { response?: { data?: { error?: string } }; message?: string };
+              setRun(devId, { status: 'error', error: err.response?.data?.error || err.message || 'Deploy failed' });
+            });
+          }
+        } else if (result.status === 'failed') {
+          setRun(devId, {
+            status: 'error',
+            error: result.error || 'Build failed',
+            log: result.log ? result.log.split('\n').slice(-50).join('\n') : undefined,
           });
-      } else if (result.status === 'failed') {
-        setCurrentBuildId('');
-        setOtaStatus('error');
-        setOtaError(result.error || 'Build failed');
-        if (result.log) setOtaLog(result.log.split('\n').slice(-50).join('\n'));
-      }
-    } catch { /* ignore malformed */ }
-  }, [messages, currentBuildId, user, device]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Detect device coming back online after OTA reboot → mark as done.
-  const pongTs = user && device ? timestamps[`home/${user.id}/devices/${device.id}/pong`] : undefined;
-  useEffect(() => {
-    if (otaStatus !== 'deploying' || !otaDeployedAt || !pongTs) return;
-    if (pongTs > otaDeployedAt) {
-      setOtaStatus('done');
-      setOtaDeployedAt(null);
-      setTimeout(() => setOtaStatus(s => s === 'done' ? '' : s), 4000);
+        }
+      } catch { /* ignore malformed */ }
     }
-  }, [pongTs, otaStatus, otaDeployedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [messages, otaRuns, user]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Detect each device coming back online after its OTA reboot → mark done.
+  useEffect(() => {
+    if (!user) return;
+    for (const [devId, run] of Object.entries(otaRuns)) {
+      if (run.status !== 'deploying' || !run.deployedAt) continue;
+      const pongTs = timestamps[`home/${user.id}/devices/${devId}/pong`];
+      if (pongTs && pongTs > run.deployedAt) {
+        setRun(devId, { status: 'done' });
+        setTimeout(() => setOtaRuns(prev => {
+          if (prev[devId]?.status !== 'done') return prev;
+          const next = { ...prev };
+          delete next[devId];
+          return next;
+        }), 4000);
+      }
+    }
+  }, [timestamps, otaRuns, user]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Load devices for this room (oldest first — index 0 is the default firmware
+  // target) and seed component states from every room device's last-known state.
+  const reloadDevices = async (components: TemplateComponent[]) => {
+    const devices = await listDevices();
+    const assigned = sortRoomDevices(devices.filter(dev => dev.template_id === id));
+    setAllDevices(devices);
+    setRoomDevices(assigned);
+    setDevice(assigned[0] ?? null);
+    if (assigned.length === 0) { setOptimisticStates({}); return; }
+    const results = await Promise.allSettled(assigned.map(dev => getDeviceDashboard(dev.id)));
+    const seeded: Record<string, string> = {};
+    results.forEach(r => { if (r.status === 'fulfilled') Object.assign(seeded, r.value.states); });
+    for (const comp of components) {
+      if (comp.cmd_suffix) {
+        const cmdVal = seeded[comp.cmd_suffix];
+        if (cmdVal !== undefined && seeded[comp.topic_suffix] === undefined) {
+          seeded[comp.topic_suffix] = cmdVal;
+        }
+      }
+    }
+    setOptimisticStates(seeded);
+  };
 
   useEffect(() => {
     if (!id) { router.replace('/rooms'); return; }
     getTemplate(id).then(async d => {
       setData(d);
       setRoomName(d.template.name);
-      const devices = await listDevices();
-      const assigned = devices.filter(dev => dev.template_id === id);
-      const primary = assigned[0] ?? null;
-      setAllDevices(devices);
-      setRoomDevices(assigned);
-      setDevice(primary);
-      if (primary) {
-        const dashboard = await getDeviceDashboard(primary.id);
-        const seeded: Record<string, string> = { ...dashboard.states };
-        for (const comp of d.components) {
-          if (comp.cmd_suffix) {
-            const cmdVal = dashboard.states[comp.cmd_suffix];
-            if (cmdVal !== undefined && seeded[comp.topic_suffix] === undefined) {
-              seeded[comp.topic_suffix] = cmdVal;
-            }
-          }
-        }
-        setOptimisticStates(seeded);
-      } else {
-        setOptimisticStates({});
-      }
+      await reloadDevices(d.components);
     });
     listRoomIntegrationDevices(id).then(devs => {
       setIntDevices(devs);
@@ -610,21 +702,6 @@ function RoomPageContent() {
     setIntOrder(prev => prev.filter(k => k !== key));
   };
 
-  const reloadDevices = async () => {
-    const devices = await listDevices();
-    const assigned = devices.filter(dev => dev.template_id === id);
-    const primary = assigned[0] ?? null;
-    setAllDevices(devices);
-    setRoomDevices(assigned);
-    setDevice(primary);
-    if (primary) {
-      const dashboard = await getDeviceDashboard(primary.id);
-      setOptimisticStates(dashboard.states);
-    } else {
-      setOptimisticStates({});
-    }
-  };
-
   const handleCreateRoomDevice = async () => {
     const name = newDeviceName.trim();
     if (!name) return;
@@ -632,7 +709,7 @@ function RoomPageContent() {
     setNewDeviceName('');
     setExistingDeviceId('');
     onDeviceClose();
-    await reloadDevices();
+    await reloadDevices(data?.components ?? []);
   };
 
   const handleAssignExistingDevice = async () => {
@@ -642,7 +719,7 @@ function RoomPageContent() {
     setExistingDeviceId('');
     setNewDeviceName('');
     onDeviceClose();
-    await reloadDevices();
+    await reloadDevices(data?.components ?? []);
   };
 
   const persistIntOrder = (newOrder: string[]) => {
@@ -680,6 +757,7 @@ function RoomPageContent() {
       try { cfg = JSON.parse(c.config) ?? {}; } catch { /* ignore */ }
       setEditDraft({
         label: c.label, type: c.component_type, color: parseComponentColor(c.config),
+        deviceId: typeof cfg.deviceId === 'string' ? cfg.deviceId : '',
         pin: cfg.pin !== undefined ? String(cfg.pin) : '',
         activeLow: Boolean(cfg.activeLow),
         sensorType: (typeof cfg.sensorType === 'string' ? cfg.sensorType : 'analog') as SensorKind,
@@ -696,6 +774,8 @@ function RoomPageContent() {
         lgTvMac:     (cfg.lgTvMac as string) || '',
         lgTvKey:     (cfg.lgTvKey as string) || '',
         trackHistory: Boolean(cfg.trackHistory),
+        pinG: cfg.pinG !== undefined ? String(cfg.pinG) : '',
+        pinB: cfg.pinB !== undefined ? String(cfg.pinB) : '',
       });
     }
   }, [editingId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -746,16 +826,22 @@ function RoomPageContent() {
     }));
   }, [stateUpdates, user?.id]);
 
-  const getState = (topicSuffix: string) => {
-    if (!device) return undefined;
-    return lanMessages[`home/${user?.id}/devices/${device.id}/${topicSuffix}`]
-      ?? messages[`home/${user?.id}/devices/${device.id}/${topicSuffix}`]
+  // Device a component lives on: its pinned device if still in the room, else
+  // the room default (oldest). Must match the backend's firmware-build rule.
+  const deviceFor = (c: Pick<TemplateComponent, 'config'>) => resolveComponentDevice(c, roomDevices);
+
+  const getState = (c: TemplateComponent, topicSuffix: string) => {
+    const dev = deviceFor(c);
+    if (!dev) return undefined;
+    return lanMessages[`home/${user?.id}/devices/${dev.id}/${topicSuffix}`]
+      ?? messages[`home/${user?.id}/devices/${dev.id}/${topicSuffix}`]
       ?? optimisticStates[topicSuffix];
   };
 
-  const handleCommand = (cmdSuffix: string, value: string) => {
-    if (!user || !device) return;
-    sendDeviceCommand(device.id, cmdSuffix, value, {
+  const handleCommand = (c: TemplateComponent, cmdSuffix: string, value: string) => {
+    const dev = deviceFor(c);
+    if (!user || !dev) return;
+    sendDeviceCommand(dev.id, cmdSuffix, value, {
       localDevices,
       publish,
       userId: user.id,
@@ -771,18 +857,24 @@ function RoomPageContent() {
     setOptimisticStates(prev => ({ ...prev, [stateSuffix]: value }));
   };
 
-  const deviceStatus: 'online' | 'offline' = (() => {
+  const statusOf = (devId: string): 'online' | 'offline' => {
     if (FORCE_CONNECTED) return 'online';
-    if (!device || !user) return 'offline';
-    const pongTs = timestamps[`home/${user.id}/devices/${device.id}/pong`];
+    if (!user) return 'offline';
+    const pongTs = timestamps[`home/${user.id}/devices/${devId}/pong`];
     if (!pongTs) return 'offline';
     return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
-  })();
-  const deviceOnline = deviceStatus === 'online';
-  const controlEnabled = FORCE_CONNECTED || (connected && deviceOnline);
+  };
+  const onlineCount = roomDevices.filter(d => statusOf(d.id) === 'online').length;
+  const deviceOnline = onlineCount > 0;
+  const controlEnabledFor = (devId: string | undefined) =>
+    Boolean(devId) && (FORCE_CONNECTED || (connected && statusOf(devId!) === 'online'));
+
+  // Which device the ESP32-code tab shows (defaults to the room default device).
+  const [codeDeviceId, setCodeDeviceId] = useState('');
+  const codeDevice = roomDevices.find(d => d.id === codeDeviceId) ?? device;
 
   // Append incoming log messages to the debug panel (keep last 100).
-  const logTopic = user && device ? `home/${user.id}/devices/${device.id}/log` : '';
+  const logTopic = user && codeDevice ? `home/${user.id}/devices/${codeDevice.id}/log` : '';
   useEffect(() => {
     if (!logTopic) return;
     const msg = messages[logTopic];
@@ -790,18 +882,19 @@ function RoomPageContent() {
     setDebugLogs(prev => [...prev.slice(-99), msg]);
   }, [messages[logTopic]]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const roomDeviceIds = roomDevices.map(d => d.id).join(',');
   useEffect(() => {
-    if (!device || !user || !connected) return;
-    publish(`home/${user.id}/devices/${device.id}/ping`, '1');
-  }, [device?.id, connected]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!user || !connected || roomDevices.length === 0) return;
+    roomDevices.forEach(d => publish(`home/${user.id}/devices/${d.id}/ping`, '1'));
+  }, [roomDeviceIds, connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!device || !user) return;
+    if (!user || roomDevices.length === 0) return;
     const timer = setInterval(() => {
-      if (connected) publish(`home/${user.id}/devices/${device.id}/ping`, '1');
+      if (connected) roomDevices.forEach(d => publish(`home/${user.id}/devices/${d.id}/ping`, '1'));
     }, PING_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [device?.id, user?.id, connected]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [roomDeviceIds, user?.id, connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => {
@@ -843,19 +936,52 @@ function RoomPageContent() {
 
 
   const applyChanges = async () => {
-    if (!data || isApplying || otaStatus === 'building' || otaStatus === 'deploying') return;
+    if (!data || isApplying || otaBusy) return;
     setIsApplying(true);
     try {
+      // Only devices whose assigned component set is actually touched by this
+      // apply need a rebuild — otherwise every save recompiles every device in
+      // the room, even ones with no changes. For edits, both the old and new
+      // device matter (assignment may have moved between devices).
+      const affectedDeviceIds = new Set<string>();
+      const noteDevice = (cfgSource: Pick<TemplateComponent, 'config'>) => {
+        const dev = deviceFor(cfgSource);
+        if (dev) affectedDeviceIds.add(dev.id);
+      };
+      for (const cid of pendingDeletes) {
+        const orig = data.components.find(c => c.id === cid);
+        if (orig) noteDevice(orig);
+      }
+      for (const { form: f } of pendingAdds) {
+        noteDevice({ config: buildConfig(f) });
+      }
+      for (const [cid, { draft, original }] of Object.entries(pendingEdits)) {
+        if (pendingDeletesSet.has(cid)) continue;
+        noteDevice(original);
+        noteDevice({ config: buildComponentUpdate(draft, original).config });
+      }
+
       for (const cid of pendingDeletes) {
         await deleteComponent(cid);
       }
+      // Suffixes must be unique within the room — duplicates collide on MQTT
+      // topics and produce duplicate identifiers in the generated firmware.
+      const usedSuffixes = new Set(
+        data.components.filter(c => !pendingDeletesSet.has(c.id)).map(c => c.topic_suffix)
+      );
       for (const { form: f } of pendingAdds) {
-        const slug = slugify(f.label);
+        let slug = slugify(f.label);
+        if (usedSuffixes.has(slug)) {
+          let i = 2;
+          while (usedSuffixes.has(`${slug}_${i}`)) i++;
+          slug = `${slug}_${i}`;
+        }
+        usedSuffixes.add(slug);
         await createComponent(id, {
           component_type: f.component_type,
           label: f.label,
           topic_suffix: slug,
-          cmd_suffix: f.component_type === 'toggle' ? `${slug}_cmd` : undefined,
+          cmd_suffix: SIMPLE_CMD_TYPES.includes(f.component_type) ? `${slug}_cmd` : undefined,
           config: buildConfig(f),
           grid_x: 0, grid_y: 999,
           grid_w: 2, grid_h: 2,
@@ -869,7 +995,11 @@ function RoomPageContent() {
       setPendingEdits({});
       setPendingAdds([]);
       setPendingDeletes([]);
-      runOta();
+      runOta(roomDevices.filter(d => affectedDeviceIds.has(d.id)));
+    } catch (e) {
+      // Keep the pending changes staged so the user can retry.
+      console.error('[room] apply failed', e);
+      alert('Failed to apply some changes — check your connection and try again.');
     } finally {
       setIsApplying(false);
     }
@@ -916,19 +1046,22 @@ function RoomPageContent() {
   // Toggle on/off — mirrors DeviceWidget control semantics.
   const isOnOf = (c: TemplateComponent) =>
     (c.component_type === 'ac' || c.component_type === 'tv')
-      ? getState(`${c.topic_suffix}/power`) === 'ON'
-      : getState(c.topic_suffix) === 'ON';
+      ? getState(c, `${c.topic_suffix}/power`) === 'ON'
+      : c.component_type === 'dimmer'
+      ? (parseInt(getState(c, c.topic_suffix) ?? '0', 10) || 0) > 0
+      : getState(c, c.topic_suffix) === 'ON';
 
   const toggleComponent = (c: TemplateComponent) => {
-    if (!controlEnabled) return;
+    if (!controlEnabledFor(deviceFor(c)?.id)) return;
     const on = isOnOf(c);
-    if (c.component_type === 'toggle') { handleCommand(c.cmd_suffix ?? 'cmd', on ? 'OFF' : 'ON'); return; }
-    if (c.component_type === 'tv') { handleCommand(`${c.topic_suffix}/power_cmd`, on ? 'OFF' : 'ON'); return; }
+    if (c.component_type === 'toggle') { handleCommand(c, c.cmd_suffix ?? 'cmd', on ? 'OFF' : 'ON'); return; }
+    if (c.component_type === 'dimmer') { handleCommand(c, c.cmd_suffix ?? 'cmd', on ? '0' : '100'); return; }
+    if (c.component_type === 'tv') { handleCommand(c, `${c.topic_suffix}/power_cmd`, on ? 'OFF' : 'ON'); return; }
     if (c.component_type === 'ac') {
       // Whole AC state in one ac_cmd → a single IR frame (one beep).
-      const state = readAcState(s => getState(`${c.topic_suffix}/${s}`));
+      const state = readAcState(s => getState(c, `${c.topic_suffix}/${s}`));
       state.power = on ? 'OFF' : 'ON';
-      handleCommand(`${c.topic_suffix}/${AC_CMD_SUFFIX}`, acCommandPayload(state));
+      handleCommand(c, `${c.topic_suffix}/${AC_CMD_SUFFIX}`, acCommandPayload(state));
     }
   };
 
@@ -961,7 +1094,7 @@ function RoomPageContent() {
     component_type: pa.form.component_type,
     label: pa.form.label || 'New component',
     topic_suffix: slugify(pa.form.label || 'component'),
-    cmd_suffix: pa.form.component_type === 'toggle' ? `${slugify(pa.form.label || 'component')}_cmd` : null,
+    cmd_suffix: SIMPLE_CMD_TYPES.includes(pa.form.component_type) ? `${slugify(pa.form.label || 'component')}_cmd` : null,
     config: buildConfig(pa.form),
     grid_x: 0, grid_y: orderedComponents.length + i,
     grid_w: 2, grid_h: 2,
@@ -969,11 +1102,17 @@ function RoomPageContent() {
   }));
 
   const editingComponent = editingId ? byId.get(editingId) ?? null : null;
-  const generatedCode = user && device ? generateCode(user, device, orderedComponents, data.template.name) : '';
 
-  // Live OTA state, straight from the device's MQTT topics (already subscribed).
-  const fwVersion = user && device ? messages[`home/${user.id}/devices/${device.id}/fw`] : undefined;
-  const otaStatusRaw = user && device ? messages[`home/${user.id}/devices/${device.id}/ota/status`] : undefined;
+  const multiDevice = roomDevices.length > 1;
+  const componentsForDevice = (devId: string) =>
+    orderedComponents.filter(c => deviceFor(c)?.id === devId);
+  const generatedCode = user && codeDevice
+    ? generateCode(user, codeDevice, componentsForDevice(codeDevice.id), data.template.name)
+    : '';
+
+  // Live OTA state, straight from the selected device's MQTT topics (already subscribed).
+  const fwVersion = user && codeDevice ? messages[`home/${user.id}/devices/${codeDevice.id}/fw`] : undefined;
+  const otaStatusRaw = user && codeDevice ? messages[`home/${user.id}/devices/${codeDevice.id}/ota/status`] : undefined;
   let otaPhase = '';
   let otaTargetVersion = '';
   if (otaStatusRaw) {
@@ -985,7 +1124,10 @@ function RoomPageContent() {
   }
 
   // ── Chrome pieces ─────────────────────────────────────────────────────────
-  const isUpdating = otaStatus === 'deploying';
+  const isUpdating = Object.values(otaRuns).some(r => r.status === 'deploying');
+  const onlineText = multiDevice
+    ? `${onlineCount}/${roomDevices.length} ONLINE`
+    : (deviceOnline ? 'ONLINE' : 'OFFLINE');
   const onlinePill = (
     <span style={{
       display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 10px', borderRadius: 999,
@@ -994,9 +1136,9 @@ function RoomPageContent() {
       color: isUpdating ? '#fbbf24' : (deviceOnline ? '#c4b5fd' : '#8a919d'),
     }}>
       <span style={{ width: 7, height: 7, borderRadius: '50%', background: isUpdating ? '#fbbf24' : (deviceOnline ? '#a78bfa' : '#6f7787') }} />
-      {isWide
-        ? (isUpdating ? 'DEVICE UPDATING' : (deviceOnline ? 'DEVICE ONLINE' : 'DEVICE OFFLINE'))
-        : (isUpdating ? 'UPDATING' : (deviceOnline ? 'ONLINE' : 'OFFLINE'))
+      {isUpdating
+        ? (isWide ? 'DEVICE UPDATING' : 'UPDATING')
+        : (isWide && !multiDevice ? `DEVICE ${onlineText}` : onlineText)
       }
     </span>
   );
@@ -1082,6 +1224,7 @@ function RoomPageContent() {
     const on = controllable && isOnOf(c);
     const tileOn = controllable ? on : true;
     const isDragging = dragId === c.id;
+    const ctrlOk = controlEnabledFor(deviceFor(c)?.id);
     return (
       <div
         key={c.id}
@@ -1109,18 +1252,21 @@ function RoomPageContent() {
           <IconTile type={c.component_type} on={tileOn} color={color} size={36} />
           <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
             <span style={{ fontSize: 15, fontWeight: 800, color: '#f4f5f8', lineHeight: 1.2 }}>{c.label}</span>
-            <span><TypeBadge type={c.component_type} color={color} /></span>
+            <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <TypeBadge type={c.component_type} color={color} />
+              {multiDevice && deviceFor(c) && <DeviceChip name={deviceFor(c)!.name} />}
+            </span>
           </div>
           {controllable ? (
             <button
               onClick={() => toggleComponent(c)}
               aria-label="Toggle"
-              style={{ background: 'none', border: 'none', padding: 0, cursor: controlEnabled ? 'pointer' : 'default', marginLeft: 4, opacity: controlEnabled ? 1 : 0.5 }}
+              style={{ background: 'none', border: 'none', padding: 0, cursor: ctrlOk ? 'pointer' : 'default', marginLeft: 4, opacity: ctrlOk ? 1 : 0.5 }}
             >
               <TogglePill on={on} color={color} />
             </button>
           ) : (
-            <span style={{ fontSize: 14, fontWeight: 800, color, marginLeft: 4 }}>{getState(c.topic_suffix) ?? '—'}</span>
+            <span style={{ fontSize: 14, fontWeight: 800, color, marginLeft: 4 }}>{getState(c, c.topic_suffix) ?? '—'}</span>
           )}
         </div>
       </div>
@@ -1310,6 +1456,7 @@ function RoomPageContent() {
               c={c}
               color={colorOf(c)}
               tileOn={tileOn}
+              deviceName={multiDevice ? deviceFor(c)?.name : undefined}
               onGear={() => setEditingId(c.id)}
               onRemove={() => handleDeleteComponent(c.id)}
               onPersist={() => persistOrder(orderRef.current)}
@@ -1344,10 +1491,49 @@ function RoomPageContent() {
     </>
   );
 
-  const codeTab = !device ? (
-    <div style={{ padding: 40, border: '2px dashed #2c313c', borderRadius: 12, textAlign: 'center', color: '#6f7787' }}>Setting up room…</div>
+  const codeRun = codeDevice ? otaRuns[codeDevice.id] : undefined;
+  const codeTab = !codeDevice ? (
+    <div style={{ padding: 40, border: '2px dashed #2c313c', borderRadius: 12, textAlign: 'center' }}>
+      <div style={{ color: '#c6cad4', fontSize: 15, fontWeight: 800, marginBottom: 6 }}>No device to build for</div>
+      <div style={{ color: '#7b8290', fontSize: 13, marginBottom: 16 }}>Assign an ESP32 device to this room to generate and deploy its firmware.</div>
+      <button onClick={() => setTab('devices')} style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 11, padding: '10px 16px', fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit' }}>Go to devices</button>
+    </div>
   ) : (
     <div>
+      {/* Device selector — pick which device's firmware/sketch to inspect */}
+      {multiDevice && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
+          {roomDevices.map(d => {
+            const active = d.id === codeDevice.id;
+            const run = otaRuns[d.id];
+            return (
+              <button
+                key={d.id}
+                onClick={() => setCodeDeviceId(d.id)}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 7,
+                  background: active ? 'rgba(167,139,250,0.13)' : '#1b1e26',
+                  border: `2px solid ${active ? '#a78bfa' : '#2c313c'}`,
+                  color: active ? '#f4f1fd' : '#c6cad4', borderRadius: 10, padding: '8px 13px',
+                  fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
+                }}
+              >
+                <span style={{
+                  width: 7, height: 7, borderRadius: '50%',
+                  background: statusOf(d.id) === 'online' ? '#34d27b' : '#6f7787',
+                }} />
+                {d.name}
+                {run && (
+                  <span style={{ fontSize: 10.5, fontWeight: 800, color: run.status === 'error' ? '#ef7a6e' : (run.status === 'done' || run.status === 'built') ? '#6bd089' : '#fbbf24' }}>
+                    {run.status === 'building' ? 'BUILDING' : run.status === 'deploying' ? 'UPDATING' : run.status === 'built' ? 'BUILT' : run.status === 'done' ? 'DONE' : 'FAILED'}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Firmware info */}
       <div style={{
         background: '#12141a', border: '2px solid #21242c', borderRadius: 12,
@@ -1355,7 +1541,9 @@ function RoomPageContent() {
       }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
           <div>
-            <div style={{ fontSize: 14, fontWeight: 800, color: '#f4f5f8' }}>Firmware</div>
+            <div style={{ fontSize: 14, fontWeight: 800, color: '#f4f5f8' }}>
+              Firmware{multiDevice ? ` · ${codeDevice.name}` : ''}
+            </div>
             <div style={{ fontSize: 12.5, color: '#8a919d', marginTop: 2 }}>
               Running: <span style={{ color: '#c6cad4', fontWeight: 700 }}>{fwVersion ?? '—'}</span>
               {otaPhase && (
@@ -1366,27 +1554,29 @@ function RoomPageContent() {
             </div>
           </div>
           <button
-            onClick={runOta}
-            disabled={!device || otaStatus === 'building' || otaStatus === 'deploying'}
+            onClick={() => runOta()}
+            disabled={otaBusy}
             style={{
-              background: (otaStatus === 'building' || otaStatus === 'deploying') ? '#2a2e38' : '#a78bfa',
-              color: (otaStatus === 'building' || otaStatus === 'deploying') ? '#6f7787' : '#16181f',
+              background: otaBusy ? '#2a2e38' : '#a78bfa',
+              color: otaBusy ? '#6f7787' : '#16181f',
               border: 'none', borderRadius: 10, padding: '9px 16px',
-              fontSize: 13, fontWeight: 800, cursor: (otaStatus === 'building' || otaStatus === 'deploying') ? 'not-allowed' : 'pointer',
+              fontSize: 13, fontWeight: 800, cursor: otaBusy ? 'not-allowed' : 'pointer',
               fontFamily: 'inherit', whiteSpace: 'nowrap', flexShrink: 0,
             }}
           >
-            {otaStatus === 'building' ? 'Building…' : otaStatus === 'deploying' ? 'Updating…' : 'Build & Update'}
+            {otaBusy
+              ? (isUpdating ? 'Updating…' : 'Building…')
+              : (multiDevice ? `Build & Update all (${roomDevices.length})` : 'Build & Update')}
           </button>
         </div>
-        {otaLog && otaStatus === 'error' && (
+        {codeRun?.log && codeRun.status === 'error' && (
           <pre style={{
             marginTop: 8, padding: '10px 12px', borderRadius: 8,
             background: '#0b0c10', border: '1px solid #2c313c',
             fontSize: 11, lineHeight: 1.5, color: '#9aa1ad',
             maxHeight: 220, overflowY: 'auto', whiteSpace: 'pre-wrap',
             wordBreak: 'break-all', fontFamily: "ui-monospace,'SF Mono',Menlo,monospace",
-          }}>{otaLog}</pre>
+          }}>{codeRun.log}</pre>
         )}
       </div>
 
@@ -1404,9 +1594,14 @@ function RoomPageContent() {
             style={{ background: showDebug ? '#1c2e2b' : '#1b1e26', border: `2px solid ${showDebug ? '#5ed0c5' : '#2c313c'}`, color: showDebug ? '#5ed0c5' : '#9aa1ad', borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
           >Debug</button>
           <button
-            onClick={() => navigator.clipboard.writeText(generatedCode)}
-            style={{ background: '#1b1e26', border: '2px solid #2c313c', color: '#c6cad4', borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
-          >Copy</button>
+            onClick={() => {
+              navigator.clipboard.writeText(generatedCode).then(() => {
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1500);
+              }).catch(() => {});
+            }}
+            style={{ background: copied ? '#1c2e2b' : '#1b1e26', border: `2px solid ${copied ? '#5ed0c5' : '#2c313c'}`, color: copied ? '#5ed0c5' : '#c6cad4', borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
+          >{copied ? 'Copied ✓' : 'Copy'}</button>
         </div>
       </div>
       {showDebug && (
@@ -1451,15 +1646,27 @@ function RoomPageContent() {
         </div>
       ) : (
         <div style={{ display: 'grid', gap: 10 }}>
-          {roomDevices.map((d, index) => (
-            <div key={d.id} style={deviceCardStyle}>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ color: '#fff', fontSize: 15, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.name}</div>
-                <div style={{ color: '#6f7787', fontSize: 11, fontFamily: 'monospace', marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.id}</div>
+          {roomDevices.map((d, index) => {
+            const compCount = componentsForDevice(d.id).length;
+            const online = statusOf(d.id) === 'online';
+            return (
+              <div key={d.id} style={deviceCardStyle}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: online ? '#34d27b' : '#6f7787' }} />
+                    <span style={{ color: '#fff', fontSize: 15, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.name}</span>
+                  </div>
+                  <div style={{ color: '#6f7787', fontSize: 11, fontFamily: 'monospace', marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.id}</div>
+                  <div style={{ color: '#8a919d', fontSize: 12, marginTop: 4 }}>
+                    {compCount} component{compCount === 1 ? '' : 's'} in firmware
+                  </div>
+                </div>
+                {multiDevice && index === 0 && (
+                  <span title="Components without an explicit device build into this device" style={{ color: '#a78bfa', background: 'rgba(167,139,250,0.14)', borderRadius: 999, padding: '4px 9px', fontSize: 11, fontWeight: 800, flexShrink: 0 }}>DEFAULT TARGET</span>
+                )}
               </div>
-              {index === 0 && <span style={{ color: '#a78bfa', background: 'rgba(167,139,250,0.14)', borderRadius: 999, padding: '4px 9px', fontSize: 11, fontWeight: 800, flexShrink: 0 }}>CODE TARGET</span>}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -1504,34 +1711,36 @@ function RoomPageContent() {
         )}
       </div>
 
-      {/* OTA status strip */}
-      {(otaStatus !== '' || otaError) && (
-        <div style={{
+      {/* OTA status strip — one row per device build/deploy run */}
+      {Object.entries(otaRuns).map(([devId, run]) => (
+        <div key={devId} style={{
           display: 'flex', alignItems: 'center', gap: 9, flexShrink: 0,
           padding: isWide ? '7px 22px' : '6px 16px',
-          background: otaStatus === 'error' ? 'rgba(239,122,110,0.07)' : 'rgba(94,208,197,0.06)',
-          borderBottom: `1px solid ${otaStatus === 'error' ? '#3a1e1e' : '#1c2e2b'}`,
+          background: run.status === 'error' ? 'rgba(239,122,110,0.07)' : 'rgba(94,208,197,0.06)',
+          borderBottom: `1px solid ${run.status === 'error' ? '#3a1e1e' : '#1c2e2b'}`,
         }}>
-          {(otaStatus === 'building' || otaStatus === 'deploying') && (
+          {(run.status === 'building' || run.status === 'deploying') && (
             <span style={{ width: 12, height: 12, border: '2px solid #4a5268', borderTopColor: '#a78bfa', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.8s linear infinite', flexShrink: 0 }} />
           )}
           <span style={{
             fontSize: 12.5, fontWeight: 700,
-            color: otaStatus === 'error' ? '#ef7a6e' : otaStatus === 'done' ? '#6bd089' : '#c6cad4',
+            color: run.status === 'error' ? '#ef7a6e' : (run.status === 'done' || run.status === 'built') ? '#6bd089' : '#c6cad4',
           }}>
-            {otaStatus === 'building'  ? 'Building firmware…' :
-             otaStatus === 'deploying' ? 'Device updating…' :
-             otaStatus === 'done'      ? '✓ Updated' :
-             otaStatus === 'error'     ? `Build failed: ${otaError}` : ''}
+            {multiDevice ? `${deviceNameOf(devId)}: ` : ''}
+            {run.status === 'building'  ? 'Building firmware…' :
+             run.status === 'deploying' ? 'Device updating…' :
+             run.status === 'built'     ? '✓ Build success — device offline, not deployed' :
+             run.status === 'done'      ? '✓ Updated' :
+             `Build failed: ${run.error ?? 'unknown error'}`}
           </span>
-          {otaStatus === 'error' && (
+          {run.status === 'error' && (
             <button
-              onClick={() => { setOtaStatus(''); setOtaError(''); setOtaLog(''); }}
+              onClick={() => setRun(devId, null)}
               style={{ marginLeft: 'auto', background: 'none', border: 'none', color: '#8a919d', cursor: 'pointer', fontSize: 14, padding: '0 4px' }}
             >✕</button>
           )}
         </div>
-      )}
+      ))}
 
       {/* Tab bar */}
       <div style={{ flexShrink: 0 }}>{tabBar}</div>
@@ -1596,7 +1805,7 @@ function RoomPageContent() {
           )}
           <button
             onClick={applyChanges}
-            disabled={isApplying || otaStatus === 'building' || otaStatus === 'deploying'}
+            disabled={isApplying || otaBusy}
             style={{
               background: isApplying ? '#3a4150' : '#a78bfa',
               color: isApplying ? '#8a919d' : '#16181f',
@@ -1653,11 +1862,28 @@ function RoomPageContent() {
                 style={{ ...fieldStyle, marginBottom: 16, cursor: 'pointer' }}
               >
                 <option value="toggle">Toggle (ON / OFF)</option>
+                <option value="dimmer">Dimmer (brightness)</option>
+                <option value="rgb">RGB Color</option>
                 <option value="gauge">Gauge (numeric)</option>
                 <option value="sensor">Sensor (read-only text)</option>
                 <option value="ac">Air Conditioner</option>
                 <option value="tv">Television</option>
               </select>
+
+              {/* Device assignment — only relevant when the room has several devices */}
+              {multiDevice && (
+                <>
+                  <label style={labelStyle}>DEVICE</label>
+                  <select
+                    value={editDraft.deviceId}
+                    onChange={e => setEditDraft(d => ({ ...d, deviceId: e.target.value }))}
+                    style={{ ...fieldStyle, marginBottom: 16, cursor: 'pointer' }}
+                  >
+                    <option value="">Default ({roomDevices[0]?.name ?? 'first device'})</option>
+                    {roomDevices.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                  </select>
+                </>
+              )}
 
               {/* Sensor type — above pin so protocol can hide the pin row */}
               {(editDraft.type === 'sensor' || editDraft.type === 'gauge') && (
@@ -1708,11 +1934,28 @@ function RoomPageContent() {
                 (editDraft.type === 'tv' && editDraft.tvProtocol === 'lg_webos')
               ) && (
                 <>
-                  <label style={labelStyle}>GPIO PIN</label>
+                  <label style={labelStyle}>{editDraft.type === 'rgb' ? 'RED PIN' : 'GPIO PIN'}</label>
                   <input value={editDraft.pin}
                     onChange={e => setEditDraft(d => ({ ...d, pin: e.target.value.replace(/[^0-9]/g, '') }))}
-                    placeholder="e.g. 8" style={{ ...fieldStyle, marginBottom: 16 }} />
+                    placeholder="e.g. 8" style={{ ...fieldStyle, marginBottom: editDraft.type === 'rgb' ? 10 : 16 }} />
                 </>
+              )}
+
+              {editDraft.type === 'rgb' && (
+                <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
+                  <div style={{ flex: 1 }}>
+                    <label style={labelStyle}>GREEN PIN</label>
+                    <input value={editDraft.pinG}
+                      onChange={e => setEditDraft(d => ({ ...d, pinG: e.target.value.replace(/[^0-9]/g, '') }))}
+                      placeholder="e.g. 9" style={{ ...fieldStyle }} />
+                  </div>
+                  <div style={{ flex: 1 }}>
+                    <label style={labelStyle}>BLUE PIN</label>
+                    <input value={editDraft.pinB}
+                      onChange={e => setEditDraft(d => ({ ...d, pinB: e.target.value.replace(/[^0-9]/g, '') }))}
+                      placeholder="e.g. 10" style={{ ...fieldStyle }} />
+                  </div>
+                </div>
               )}
 
               {editDraft.type === 'toggle' && (
@@ -1849,6 +2092,8 @@ function RoomPageContent() {
                 <FormLabel>Type</FormLabel>
                 <Select value={form.component_type} onChange={e => setForm(f => ({ ...f, component_type: e.target.value as ComponentType }))}>
                   <option value="toggle">Toggle (ON / OFF)</option>
+                  <option value="dimmer">Dimmer (brightness)</option>
+                  <option value="rgb">RGB Color</option>
                   <option value="gauge">Gauge (numeric)</option>
                   <option value="sensor">Sensor (read-only text)</option>
                   <option value="ac">Air Conditioner</option>
@@ -1860,6 +2105,17 @@ function RoomPageContent() {
                 <Input placeholder="e.g. Main Light" value={form.label}
                   onChange={e => setForm(f => ({ ...f, label: e.target.value }))} autoFocus />
               </FormControl>
+
+              {/* Device assignment — only relevant when the room has several devices */}
+              {multiDevice && (
+                <FormControl>
+                  <FormLabel>Device</FormLabel>
+                  <Select value={form.deviceId} onChange={e => setForm(f => ({ ...f, deviceId: e.target.value }))}>
+                    <option value="">Default ({roomDevices[0]?.name ?? 'first device'})</option>
+                    {roomDevices.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                  </Select>
+                </FormControl>
+              )}
 
               {/* ── Sensor/Gauge fields ── */}
               {(form.component_type === 'sensor' || form.component_type === 'gauge') && (
@@ -1882,12 +2138,22 @@ function RoomPageContent() {
                 (form.component_type === 'tv' && form.tvProtocol === 'lg_webos')
               ) && (
                 <FormControl>
-                  <FormLabel>GPIO pin</FormLabel>
+                  <FormLabel>{form.component_type === 'rgb' ? 'Red pin' : 'GPIO pin'}</FormLabel>
                   <NumberInput min={0} max={48} value={form.pin}
                     onChange={v => setForm(f => ({ ...f, pin: v }))}>
                     <NumberInputField placeholder="e.g. 8" />
                   </NumberInput>
                 </FormControl>
+              )}
+              {form.component_type === 'rgb' && (
+                <HStack align="end">
+                  <FormControl><FormLabel>Green pin</FormLabel>
+                    <NumberInput min={0} max={48} value={form.pinG} onChange={v => setForm(f => ({ ...f, pinG: v }))}><NumberInputField placeholder="e.g. 9" /></NumberInput>
+                  </FormControl>
+                  <FormControl><FormLabel>Blue pin</FormLabel>
+                    <NumberInput min={0} max={48} value={form.pinB} onChange={v => setForm(f => ({ ...f, pinB: v }))}><NumberInputField placeholder="e.g. 10" /></NumberInput>
+                  </FormControl>
+                </HStack>
               )}
               {form.component_type === 'toggle' && (
                 <FormControl>

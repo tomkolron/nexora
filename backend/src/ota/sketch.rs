@@ -89,6 +89,30 @@ fn gauge_parts(c: &Value) -> Parts {
     }
 }
 
+fn dimmer_parts(c: &Value) -> Parts {
+    let key = c["key"].as_str().unwrap_or("");
+    let pin = c.get("pin").and_then(|v| v.as_i64()).unwrap_or(0);
+    Parts {
+        include: String::new(),
+        global: String::new(),
+        setup: String::new(),
+        reg: format!("  dev.addDimmer(\"{key}\", {pin});"),
+    }
+}
+
+fn rgb_parts(c: &Value) -> Parts {
+    let key = c["key"].as_str().unwrap_or("");
+    let pin = c.get("pin").and_then(|v| v.as_i64()).unwrap_or(0);
+    let pin_g = c.get("pinG").and_then(|v| v.as_i64()).unwrap_or(0);
+    let pin_b = c.get("pinB").and_then(|v| v.as_i64()).unwrap_or(0);
+    Parts {
+        include: String::new(),
+        global: String::new(),
+        setup: String::new(),
+        reg: format!("  dev.addRgb(\"{key}\", {pin}, {pin_g}, {pin_b});"),
+    }
+}
+
 fn ir_ac_parts(c: &Value) -> Parts {
     let key = c["key"].as_str().unwrap_or("");
     let pin = c.get("pin").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -378,6 +402,8 @@ fn component_parts(c: &Value, lg_helpers_emitted: &mut bool) -> Parts {
     match comp_type {
         "toggle" => toggle_parts(c),
         "sensor" | "gauge" => gauge_parts(c),
+        "dimmer" => dimmer_parts(c),
+        "rgb" => rgb_parts(c),
         "ac" => {
             if c.get("acProtocol").and_then(|v| v.as_str()) == Some("aux_cloud") {
                 aux_ac_parts(c)
@@ -529,3 +555,4 @@ pub fn needs_aux_cloud(cfg: &Value) -> bool {
         })
         .unwrap_or(false)
 }
+

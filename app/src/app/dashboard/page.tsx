@@ -10,8 +10,8 @@ import DraggableRoom from '@/components/DraggableRoom';
 import HomeCommands from '@/components/HomeCommands';
 import {
   DeviceDashboard, getDeviceDashboard, getTemplate, listAllIntegrationDevices,
-  listDevices, listTemplates, reorderHome,
-  IntegrationDevice, Template, TemplateComponent, useGetUser,
+  listDevices, listTemplates, reorderHome, sortRoomDevices,
+  IntegrationDevice, ManagedDevice, Template, TemplateComponent, useGetUser,
 } from '@/lib/api';
 import {
   ActionState, applyActions, applyCommand, buildCatalog, Command,
@@ -36,6 +36,9 @@ export default function DashboardPage() {
 
   const [rooms, setRooms] = useState<Template[]>([]);
   const [dashboards, setDashboards] = useState<Record<string, DeviceDashboard>>({});
+  const [managedDevices, setManagedDevices] = useState<ManagedDevice[]>([]);
+  // Last-known server state per device id — seed for widgets before live data arrives.
+  const [deviceSeedStates, setDeviceSeedStates] = useState<Record<string, Record<string, string>>>({});
   const [fallbackComponents, setFallbackComponents] = useState<Record<string, TemplateComponent[]>>({});
   const [intDevices, setIntDevices] = useState<IntegrationDevice[]>([]);
   const [optimisticStates, setOptimisticStates] = useState<Record<string, string>>({});
@@ -51,13 +54,19 @@ export default function DashboardPage() {
     .then(async ([tmpls, devices, intDevs]) => {
       setIntDevices(intDevs);
       setRooms(tmpls);
+      // Oldest-first so each room's board is its default device — matching the
+      // firmware default-target rule used by the room editor and backend.
+      const sorted = sortRoomDevices(devices);
+      setManagedDevices(sorted);
       const results = await Promise.allSettled(
-        devices.map(d => getDeviceDashboard(d.id))
+        sorted.map(d => getDeviceDashboard(d.id))
       );
       const boardMap: Record<string, DeviceDashboard> = {};
+      const seedMap: Record<string, Record<string, string>> = {};
       results.forEach((r) => {
         if (r.status === 'fulfilled') {
           const board = r.value;
+          seedMap[board.device.id] = board.states;
           const tid = board.device.template_id;
           if (tid && !boardMap[tid]) {
             boardMap[tid] = board;
@@ -65,6 +74,7 @@ export default function DashboardPage() {
         }
       });
       setDashboards(boardMap);
+      setDeviceSeedStates(seedMap);
       // For rooms with no device, fetch components so we can render them grayed out.
       const unassigned = tmpls.filter(t => !boardMap[t.id]);
       const tmplResults = await Promise.allSettled(unassigned.map(t => getTemplate(t.id)));
@@ -130,7 +140,7 @@ export default function DashboardPage() {
     ?? commandedStates[`${deviceId}/${topicSuffix}`]
     ?? messages[`home/${user?.id}/devices/${deviceId}/${topicSuffix}`]
     ?? optimisticStates[`${deviceId}/${topicSuffix}`]
-    ?? dashboards[Object.keys(dashboards).find(k => dashboards[k].device.id === deviceId) ?? '']?.states[topicSuffix];
+    ?? deviceSeedStates[deviceId]?.[topicSuffix];
 
   const getDeviceStatus = (deviceId: string): 'online' | 'offline' => {
     if (FORCE_CONNECTED) return 'online';
@@ -140,7 +150,20 @@ export default function DashboardPage() {
     return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
   };
 
-  const deviceIds = useMemo(() => Object.values(dashboards).map(b => b.device.id), [dashboards]);
+  // Ping every device assigned to a room (not just each room's board device).
+  const deviceIds = useMemo(
+    () => managedDevices.filter(d => d.template_id).map(d => d.id),
+    [managedDevices]
+  );
+
+  const roomDevicesByTemplate = useMemo(() => {
+    const map: Record<string, ManagedDevice[]> = {};
+    for (const d of managedDevices) {
+      if (!d.template_id) continue;
+      (map[d.template_id] ??= []).push(d); // managedDevices is already oldest-first
+    }
+    return map;
+  }, [managedDevices]);
   useEffect(() => {
     if (!user || !connected || deviceIds.length === 0) return;
     deviceIds.forEach(id => publish(`home/${user.id}/devices/${id}/ping`, '1'));
@@ -188,7 +211,10 @@ export default function DashboardPage() {
   }, [intDevices]);
 
   // ── Custom commands pinned to home ──────────────────────────────────────────
-  const catalog = useMemo(() => flattenCatalog(buildCatalog(rooms, dashboards)), [rooms, dashboards]);
+  const catalog = useMemo(
+    () => flattenCatalog(buildCatalog(rooms, dashboards, roomDevicesByTemplate)),
+    [rooms, dashboards, roomDevicesByTemplate]
+  );
   const homeCommands = useMemo(() => commands.filter(c => c.show_on_home), [commands]);
 
   const runCommand = (cmd: Command) => {
@@ -247,8 +273,11 @@ export default function DashboardPage() {
       {homeItems.map(it => it.kind === 'commands' ? (
         <HomeCommands key="commands" commands={homeCommands} layout={layout} appliedId={appliedCmdId} onRun={runCommand} />
       ) : (() => {
-        const devOnline = it.board ? (FORCE_CONNECTED || getDeviceStatus(it.board.device.id) === 'online') : false;
-        const devLan = it.board ? localDevices.has(it.board.device.id) : false;
+        const roomDevs = roomDevicesByTemplate[it.room.id] ?? [];
+        const isDevConnected = (devId: string) =>
+          FORCE_CONNECTED || localDevices.has(devId) || (connected && getDeviceStatus(devId) === 'online');
+        // Room dot: green when at least one of the room's devices is reachable.
+        const devOnline = roomDevs.some(d => FORCE_CONNECTED || getDeviceStatus(d.id) === 'online');
         return (
           <DraggableRoom
             key={it.room.id}
@@ -256,9 +285,11 @@ export default function DashboardPage() {
             board={it.board}
             fallbackComponents={fallbackComponents[it.room.id]}
             intDevices={intDevicesByRoom[it.room.id]}
+            roomDevices={roomDevs}
+            deviceConnected={isDevConnected}
             layout={layout}
             online={devOnline}
-            connected={FORCE_CONNECTED || devLan || (connected && devOnline)}
+            connected={roomDevs.some(d => isDevConnected(d.id))}
             getState={getState}
             onCommand={handleCommand}
             onRoomAction={runRoomAction}

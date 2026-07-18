@@ -3,10 +3,10 @@ import { useState } from 'react';
 import { Reorder, useDragControls } from 'framer-motion';
 import DeviceWidget from '@/components/DeviceWidget';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
-import { DeviceDashboard, IntegrationDevice, Template, TemplateComponent, sendIntegrationDeviceCommand } from '@/lib/api';
+import { DeviceDashboard, IntegrationDevice, ManagedDevice, Template, TemplateComponent, resolveComponentDevice, sendIntegrationDeviceCommand } from '@/lib/api';
 import { ActionState } from '@/lib/commands';
 
-const CONTROLLABLE = ['toggle', 'ac', 'tv'];
+const CONTROLLABLE = ['toggle', 'ac', 'tv', 'dimmer'];
 
 type Props = {
   room: Template;
@@ -15,6 +15,12 @@ type Props = {
   fallbackComponents?: TemplateComponent[];
   /** Integration devices assigned to this room. */
   intDevices?: IntegrationDevice[];
+  /** All ESP32 devices in this room, oldest first (index 0 = default target).
+   *  When provided, each widget routes its commands/state to the device its
+   *  component is assigned to instead of the single board device. */
+  roomDevices?: ManagedDevice[];
+  /** Per-device connectivity — falls back to the room-level `connected`. */
+  deviceConnected?: (deviceId: string) => boolean;
   layout: 'wide' | 'narrow';
   online: boolean;
   connected: boolean;
@@ -51,7 +57,7 @@ function DotsIcon() {
   );
 }
 
-export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], layout, online, connected, getState, onCommand, onRoomAction, onEditRoom }: Props) {
+export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], roomDevices, deviceConnected, layout, online, connected, getState, onCommand, onRoomAction, onEditRoom }: Props) {
   const controls = useDragControls();
   const [menuOpen, setMenuOpen] = useState(false);
   const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
@@ -62,6 +68,16 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
   ) : [];
   const hasControllable = board ? board.components.some(c => CONTROLLABLE.includes(c.component_type)) : false;
   const canOpenMenu = connected || Boolean(onEditRoom);
+
+  // Per-device breakdown when available (multi-device rooms) — otherwise fall
+  // back to the single `online` boolean the caller computed.
+  const deviceTotal = roomDevices?.length ?? 0;
+  const devicesOnline = (deviceTotal > 0 && deviceConnected)
+    ? roomDevices!.filter(d => deviceConnected(d.id)).length
+    : 0;
+  const statusColor = deviceTotal > 0
+    ? (devicesOnline === deviceTotal ? '#34d27b' : devicesOnline > 0 ? '#f5c144' : '#6f7787')
+    : (online ? '#34d27b' : '#6f7787');
 
   const runRoom = (target: ActionState) => {
     setMenuOpen(false);
@@ -124,8 +140,13 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
         <span style={{ fontSize: isWide ? 16 : 15, fontWeight: 800, color: '#ffffff' }}>{room.name}</span>
         <div style={{
           width: isWide ? 9 : 8, height: isWide ? 9 : 8, borderRadius: '50%', flexShrink: 0,
-          background: online ? '#34d27b' : '#6f7787',
+          background: statusColor,
         }} />
+        {deviceTotal > 1 && (
+          <span style={{ fontSize: 11, fontWeight: 700, color: '#9aa1ad', flexShrink: 0 }}>
+            {devicesOnline}/{deviceTotal}
+          </span>
+        )}
 
         {(hasControllable || onEditRoom) && (
           <div style={{ marginLeft: 'auto', position: 'relative', flexShrink: 0 }}>
@@ -168,6 +189,7 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
           {(fallbackComponents ?? []).length > 0 && (
              <div style={{
                display: 'grid', gap: isWide ? 12 : 10, opacity: 0.35, pointerEvents: 'none',
+               alignItems: 'start',
                gridTemplateColumns: isWide
                  ? 'repeat(auto-fit, minmax(320px, 1fr))'
                  : 'repeat(2, minmax(0, 1fr))',
@@ -184,23 +206,28 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
         </p>
       ) : (
          <div style={{
-           display: 'grid', gap: isWide ? 12 : 10,
+           display: 'grid', gap: isWide ? 12 : 10, alignItems: 'start',
            gridTemplateColumns: isWide
              ? 'repeat(auto-fit, minmax(320px, 1fr))'
              : 'repeat(2, minmax(0, 1fr))',
          }}>
-          {sortedComponents.map(c => (
-            <DeviceWidget
-              key={c.id}
-              component={c}
-              state={getState(board.device.id, c.topic_suffix)}
-              getState={(suffix) => getState(board.device.id, suffix)}
-              connected={connected}
-              onCommand={(cmd, val) => onCommand(board.device.id, cmd, val)}
-              layout={layout}
-              deviceId={board.device.id}
-            />
-          ))}
+          {sortedComponents.map(c => {
+            const devId = (roomDevices?.length
+              ? resolveComponentDevice(c, roomDevices)?.id
+              : undefined) ?? board.device.id;
+            return (
+              <DeviceWidget
+                key={c.id}
+                component={c}
+                state={getState(devId, c.topic_suffix)}
+                getState={(suffix) => getState(devId, suffix)}
+                connected={deviceConnected ? deviceConnected(devId) : connected}
+                onCommand={(cmd, val) => onCommand(devId, cmd, val)}
+                layout={layout}
+                deviceId={devId}
+              />
+            );
+          })}
         </div>
       )}
 
@@ -213,7 +240,7 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
             </div>
           )}
            <div style={{
-             display: 'grid', gap: isWide ? 12 : 10,
+             display: 'grid', gap: isWide ? 12 : 10, alignItems: 'start',
              gridTemplateColumns: isWide
                ? 'repeat(auto-fit, minmax(220px, 1fr))'
                : 'repeat(2, minmax(0, 1fr))',
