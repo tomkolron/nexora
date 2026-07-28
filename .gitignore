@@ -2,6 +2,10 @@
 .env
 .env.development
 .env.production
+# Signing keys & CI secret bundles (Tauri updater key, Android keystore, R2 creds)
+ci-vars*
+*.jks
+*.keystore
 backend/.env.development
 backend/.env.production
 backend/.env
@@ -44,6 +48,10 @@ shared/ui/node_modules
 
 # Scratch notes
 temp/
+
+# Build output / local worktrees
+dist/
+.claude/worktrees/
 
 # macOS
 .DS_Store
