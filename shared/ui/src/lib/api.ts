@@ -373,3 +373,57 @@ export const triggerOta = async (deviceId: string, buildId?: string) => {
   const res = await api.post(`/devices/${deviceId}/ota`, { build_id: buildId });
   return res.data as { ok: boolean; version: string; url: string };
 };
+
+// ── Editable firmware source + boards ─────────────────────────────────────────
+
+export type DeviceSketch = {
+  /** Full Arduino .ino with `nexora:managed` region sentinels. */
+  source: string;
+  /** PlatformIO board-profile id (see listBoards). */
+  board: string;
+  /** 'managed' = generator maintains regions | 'custom' = user owns whole file. */
+  mode: 'managed' | 'custom';
+  /** Ids of the managed regions in `source` (used to mark them read-only). */
+  managed_regions: string[];
+};
+
+export type BoardInfo = {
+  id: string;
+  label: string;
+  chip: string;
+  usbNative: boolean;
+  defaultLedPin: number;
+};
+
+/** Fetch a device's editable firmware source (server seeds one on first read). */
+export const getSketch = async (deviceId: string): Promise<DeviceSketch> => {
+  const res = await api.get(`/devices/${deviceId}/sketch`);
+  return res.data;
+};
+
+/** Save user-edited source (rejected if managed-region sentinels are unbalanced). */
+export const saveSketch = async (deviceId: string, source: string): Promise<void> => {
+  await api.put(`/devices/${deviceId}/sketch`, { source });
+};
+
+/** Merge current component regions into the stored source without saving. */
+export const mergeSketchPreview = async (
+  deviceId: string,
+): Promise<{ source: string; changed: boolean }> => {
+  const res = await api.post(`/devices/${deviceId}/sketch/merge-preview`, {});
+  return res.data;
+};
+
+/** Set the device's board and/or merge mode. */
+export const setSketchSettings = async (
+  deviceId: string,
+  settings: { board?: string; mode?: 'managed' | 'custom' },
+): Promise<void> => {
+  await api.post(`/devices/${deviceId}/sketch/settings`, settings);
+};
+
+/** The supported board registry for UI selectors. */
+export const listBoards = async (): Promise<{ default: string; boards: BoardInfo[] }> => {
+  const res = await api.get(`/boards`);
+  return res.data;
+};

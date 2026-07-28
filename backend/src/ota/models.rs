@@ -15,6 +15,7 @@ pub struct FirmwareBuild {
     pub artifact_path: Option<String>,
     pub log: Option<String>,
     pub created_at: NaiveDateTime,
+    pub board: Option<String>,
 }
 
 #[derive(Insertable)]
@@ -25,6 +26,28 @@ pub struct NewFirmwareBuild {
     pub device_id: String,
     pub version: String,
     pub status: String,
+    pub board: Option<String>,
+}
+
+/// Editable per-device firmware source (canonical sketch) + board + merge mode.
+#[derive(Queryable, Selectable, Serialize, Debug, Clone)]
+#[diesel(table_name = crate::schema::device_sketch)]
+pub struct DeviceSketch {
+    pub device_id: String,
+    pub board: String,
+    pub source: String,
+    pub mode: String,
+    pub base_hash: Option<String>,
+    pub updated_at: NaiveDateTime,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = crate::schema::device_sketch)]
+pub struct NewDeviceSketch {
+    pub device_id: String,
+    pub board: String,
+    pub source: String,
+    pub mode: String,
 }
 
 #[derive(Queryable, Selectable, Serialize, Debug, Clone)]

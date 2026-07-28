@@ -1,5 +1,5 @@
 'use client';
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   Box, Button, Checkbox, FormControl, FormLabel, HStack, Input,
   Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter,
@@ -12,13 +12,14 @@ import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
 import { parseComponentColor } from '@/components/DeviceWidget';
 import {
-  ComponentType, IntegrationDevice, ManagedDevice, TemplateComponent, TemplateWithComponents,
+  BoardInfo, ComponentType, IntegrationDevice, ManagedDevice, TemplateComponent, TemplateWithComponents,
   User, assignIntegrationDeviceRoom, buildFirmware, createComponent, createDevice, deleteComponent,
-  getDeviceDashboard, getTemplate, listDevices, listRoomIntegrationDevices, reorderIntegrationDevices,
-  resolveComponentDevice, sendIntegrationDeviceCommand, sortRoomDevices, triggerOta,
-  updateComponent, updateDevice, updateTemplate, useGetUser,
+  getDeviceDashboard, getTemplate, listBoards, listDevices, listRoomIntegrationDevices,
+  reorderIntegrationDevices, resolveComponentDevice, sendIntegrationDeviceCommand, sortRoomDevices,
+  triggerOta, updateComponent, updateDevice, updateTemplate, useGetUser,
 } from '@/lib/api';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
+import SketchPanel from '@/components/SketchPanel';
 import SideDrawer, { HamburgerIcon } from '@/components/SideDrawer';
 import { useMqtt } from '@/hooks/useMqtt';
 import { useLocalDevices } from '@/hooks/useLocalDevices';
@@ -29,6 +30,17 @@ import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } fr
 
 function slugify(s: string) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'component';
+}
+
+// Shared toolbar-button style for the code editor controls.
+function pill(active: boolean, activeColor = '#5ed0c5'): CSSProperties {
+  return {
+    background: active ? '#1c2e2b' : '#1b1e26',
+    border: `2px solid ${active ? activeColor : '#2c313c'}`,
+    color: active ? activeColor : '#9aa1ad',
+    borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 700,
+    cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap',
+  };
 }
 
 type GaugePreset = 'percentage' | 'temperature' | 'range';
@@ -245,170 +257,6 @@ function smallBtnStyle(size: number): React.CSSProperties {
   };
 }
 
-function generateCode(user: User, device: ManagedDevice, components: TemplateComponent[], roomName: string): string {
-  const brokerHost = 'iot.trackbudget.app';
-  const base = `home/${user.id}/devices/${device.id}`;
-
-  const topicLines = [
-    `const char* TOPIC_PING = "${base}/ping";`,
-    `const char* TOPIC_PONG = "${base}/pong";`,
-    ...components.flatMap(c => {
-      const pfx = c.topic_suffix.toUpperCase();
-      const p   = `${base}/${c.topic_suffix}`;
-      if (c.component_type === 'ac') return [
-        `// AC: ${c.label} — whole state arrives as one JSON message on AC_CMD`,
-        `const char* TOPIC_${pfx}_AC_CMD = "${p}/ac_cmd";`,
-        `const char* TOPIC_${pfx}_POWER  = "${p}/power";`,
-        `const char* TOPIC_${pfx}_TEMP   = "${p}/temp";`,
-        `const char* TOPIC_${pfx}_MODE   = "${p}/mode";`,
-        `const char* TOPIC_${pfx}_FAN    = "${p}/fan";`,
-        `const char* TOPIC_${pfx}_SWING  = "${p}/swing";`,
-      ];
-      if (c.component_type === 'tv') return [
-        `// TV: ${c.label}`,
-        `const char* TOPIC_${pfx}_POWER     = "${p}/power";`,
-        `const char* TOPIC_${pfx}_POWER_CMD = "${p}/power_cmd";`,
-        `const char* TOPIC_${pfx}_VOLUME    = "${p}/volume";`,
-        `const char* TOPIC_${pfx}_VOLUME_CMD = "${p}/volume_cmd";`,
-        `const char* TOPIC_${pfx}_APP       = "${p}/app";`,
-        `const char* TOPIC_${pfx}_APP_CMD   = "${p}/app_cmd";`,
-      ];
-      const lines = [`const char* TOPIC_${pfx} = "${p}";`];
-      if (c.cmd_suffix) lines.push(`const char* TOPIC_${pfx}_CMD = "${base}/${c.cmd_suffix}";`);
-      return lines;
-    }),
-  ].join('\n');
-
-  const toggles  = components.filter(c => c.component_type === 'toggle');
-  const dimmers  = components.filter(c => c.component_type === 'dimmer');
-  const rgbs     = components.filter(c => c.component_type === 'rgb');
-  const acComps  = components.filter(c => c.component_type === 'ac');
-  const tvComps  = components.filter(c => c.component_type === 'tv');
-  const readOnly = components.filter(c => c.component_type === 'gauge' || c.component_type === 'sensor');
-
-  const callbackBody = [
-    `  if (String(topic) == TOPIC_PING) { client.publish(TOPIC_PONG, "1", false); return; }`,
-    ...toggles.map(c => {
-      const v = c.topic_suffix.toUpperCase();
-      return `  if (String(topic) == TOPIC_${v}_CMD) {\n    if (msg == "ON") { /* TODO: turn on */ }\n    else             { /* TODO: turn off */ }\n    client.publish(TOPIC_${v}, msg.c_str());\n  }`;
-    }),
-    ...dimmers.map(c => {
-      const v = c.topic_suffix.toUpperCase();
-      return `  if (String(topic) == TOPIC_${v}_CMD) {\n    int pct = constrain(msg.toInt(), 0, 100);\n    // TODO: analogWrite(pin, map(pct, 0, 100, 0, 255));\n    client.publish(TOPIC_${v}, String(pct).c_str());\n  }`;
-    }),
-    ...rgbs.map(c => {
-      const v = c.topic_suffix.toUpperCase();
-      return `  if (String(topic) == TOPIC_${v}_CMD) {\n    // msg is "#RRGGBB"\n    long hex = strtol(msg.c_str() + 1, nullptr, 16);\n    // TODO: analogWrite(rPin, (hex>>16)&0xFF); analogWrite(gPin, (hex>>8)&0xFF); analogWrite(bPin, hex&0xFF);\n    client.publish(TOPIC_${v}, msg.c_str());\n  }`;
-    }),
-    ...acComps.flatMap(c => {
-      const v = c.topic_suffix.toUpperCase();
-      return [
-        `  if (String(topic) == TOPIC_${v}_AC_CMD) {`,
-        `    // Whole AC state in one JSON message → build & send ONE IR frame (one beep).`,
-        `    StaticJsonDocument<192> doc;`,
-        `    if (deserializeJson(doc, msg)) return;`,
-        `    const char* power = doc["power"] | "OFF";   // "ON" / "OFF"`,
-        `    int         temp  = doc["temp"]  | 22;       // 16-30`,
-        `    const char* mode  = doc["mode"]  | "Cool";   // Cool/Heat/Dry/Fan/Auto`,
-        `    const char* fan   = doc["fan"]   | "Auto";   // Low/Mid/High/Auto`,
-        `    const char* swing = doc["swing"] | "Off";    // Off/Horizontal/Vertical/Both`,
-        `    // TODO: send a single IR frame encoding the full state above`,
-        `    // Echo state back so the app stays in sync:`,
-        `    client.publish(TOPIC_${v}_POWER, power);`,
-        `    client.publish(TOPIC_${v}_TEMP,  String(temp).c_str());`,
-        `    client.publish(TOPIC_${v}_MODE,  mode);`,
-        `    client.publish(TOPIC_${v}_FAN,   fan);`,
-        `    client.publish(TOPIC_${v}_SWING, swing);`,
-        `  }`,
-      ];
-    }),
-    ...tvComps.flatMap(c => {
-      const v = c.topic_suffix.toUpperCase();
-      return [
-        `  if (String(topic) == TOPIC_${v}_POWER_CMD)  { /* TODO: power on/off */ client.publish(TOPIC_${v}_POWER, msg.c_str()); }`,
-        `  if (String(topic) == TOPIC_${v}_VOLUME_CMD) { /* TODO: set volume to msg.toInt() (0-30) */ client.publish(TOPIC_${v}_VOLUME, msg.c_str()); }`,
-        `  if (String(topic) == TOPIC_${v}_APP_CMD)    { /* TODO: launch app (Spotify/YouTube/Netflix) */ client.publish(TOPIC_${v}_APP, msg.c_str()); }`,
-      ];
-    }),
-    ...(!toggles.length && !dimmers.length && !rgbs.length && !acComps.length && !tvComps.length ? ['  // No command topics in this room'] : []),
-  ].join('\n');
-
-  const subscribeLines = [
-    ...toggles.map(c => `    client.subscribe(TOPIC_${c.topic_suffix.toUpperCase()}_CMD);`),
-    ...dimmers.map(c => `    client.subscribe(TOPIC_${c.topic_suffix.toUpperCase()}_CMD);`),
-    ...rgbs.map(c => `    client.subscribe(TOPIC_${c.topic_suffix.toUpperCase()}_CMD);`),
-    ...acComps.map(c => `    client.subscribe(TOPIC_${c.topic_suffix.toUpperCase()}_AC_CMD);`),
-    ...tvComps.flatMap(c => {
-      const v = c.topic_suffix.toUpperCase();
-      return [`    client.subscribe(TOPIC_${v}_POWER_CMD);`, `    client.subscribe(TOPIC_${v}_VOLUME_CMD);`,
-              `    client.subscribe(TOPIC_${v}_APP_CMD);`];
-    }),
-  ].join('\n') || '    // No subscriptions';
-
-  const publishHelpers = readOnly.map(c =>
-    `void publish${c.topic_suffix.replace(/_./g, m => m[1].toUpperCase())}(float v) {\n  client.publish(TOPIC_${c.topic_suffix.toUpperCase()}, String(v).c_str());\n}`
-  ).join('\n\n');
-
-  return `// Room: ${roomName} — Device: ${device.name}
-// Pins assigned in layout order
-// Requires: "PubSubClient" by Nick O'Leary${acComps.length ? ` and "ArduinoJson" by Benoit Blanchon` : ''} (Library Manager). WiFiClientSecure is built-in.
-#include <WiFi.h>
-#include <WiFiClientSecure.h>
-#include <PubSubClient.h>
-${acComps.length ? '#include <ArduinoJson.h>\n' : ''}
-// WiFi
-const char* WIFI_SSID = "YOUR_WIFI_SSID";
-const char* WIFI_PASS = "YOUR_WIFI_PASSWORD";
-
-// Nexora credentials — MQTTS on port 8883 (TLS, direct)
-const char* MQTT_BROKER = "${brokerHost}";
-const int   MQTT_PORT   = 8883;
-const char* MQTT_USER   = "${user.id}";
-const char* MQTT_PASS   = "${user.mqtt_secret}";
-const char* DEVICE_ID   = "${device.id}";
-
-// Suggested GPIO pins, assigned in layout order
-${components.map((c, i) => `#define ${c.topic_suffix.toUpperCase()}_PIN ${4 + i * 2}   // slot ${i + 1}`).join('\n') || '// (no components yet)'}
-
-// Topics
-${topicLines}
-
-WiFiClientSecure net;
-PubSubClient     client(net);
-
-void callback(char* topic, byte* payload, unsigned int length) {
-  String msg = "";
-  for (unsigned int i = 0; i < length; i++) msg += (char)payload[i];
-${callbackBody}
-}
-${publishHelpers ? `\n// Sensor helpers\n${publishHelpers}\n` : ''}
-void reconnect() {
-  while (!client.connected()) {
-    if (client.connect(DEVICE_ID, MQTT_USER, MQTT_PASS)) {
-      client.subscribe(TOPIC_PING);
-${subscribeLines}
-    } else { delay(2000); }
-  }
-}
-
-void setup() {
-  Serial.begin(115200);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  while (WiFi.status() != WL_CONNECTED) delay(500);
-  net.setInsecure(); // TLS encrypted, cert verification skipped
-  client.setServer(MQTT_BROKER, MQTT_PORT);
-  client.setCallback(callback);
-  client.setBufferSize(512);
-}
-
-void loop() {
-  if (!client.connected()) reconnect();
-  client.loop();
-
-  // TODO: read sensors and publish here
-}`;
-}
-
 // ── Phone row (framer Reorder.Item — whole row draggable, touch-friendly) ───────
 function PhoneRow({ c, color, tileOn, deviceName, onGear, onRemove, onPersist }: {
   c: TemplateComponent; color: string; tileOn: boolean; deviceName?: string;
@@ -561,7 +409,6 @@ function RoomPageContent() {
 
   const [debugLogs, setDebugLogs] = useState<string[]>([]);
   const [showDebug, setShowDebug] = useState(false);
-  const [copied, setCopied] = useState(false);
   const { isOpen: isCompOpen, onOpen: onCompOpen, onClose: onCompClose } = useDisclosure();
   const { isOpen: isDeviceOpen, onOpen: onDeviceOpen, onClose: onDeviceClose } = useDisclosure();
   // ── OTA: one run per device, so multi-device rooms build & deploy in parallel ──
@@ -589,6 +436,11 @@ function RoomPageContent() {
   const runOta = async (targets?: ManagedDevice[]) => {
     const devs = targets ?? roomDevices;
     if (devs.length === 0 || otaBusy) return;
+    // Persist any unsaved editor changes for the device being edited so the
+    // server compiles exactly what's on screen.
+    if (codeDevice && sketchSaveRef.current && devs.some(d => d.id === codeDevice.id)) {
+      await sketchSaveRef.current();
+    }
     await Promise.all(devs.map(async dev => {
       setRun(dev.id, { status: 'building' });
       try {
@@ -873,6 +725,14 @@ function RoomPageContent() {
   const [codeDeviceId, setCodeDeviceId] = useState('');
   const codeDevice = roomDevices.find(d => d.id === codeDeviceId) ?? device;
 
+  // ── Editable firmware source ──────────────────────────────────────────────────
+  // All editor state lives in <SketchPanel> so the room page's frequent MQTT/tick
+  // re-renders can't reset the editor. We only keep the board list (fetched once)
+  // and a ref to the panel's save fn (so Build can persist edits first).
+  const [boards, setBoards] = useState<BoardInfo[]>([]);
+  const sketchSaveRef = useRef<null | (() => Promise<void>)>(null);
+  useEffect(() => { listBoards().then(r => setBoards(r.boards)).catch(() => {}); }, []);
+
   // Append incoming log messages to the debug panel (keep last 100).
   const logTopic = user && codeDevice ? `home/${user.id}/devices/${codeDevice.id}/log` : '';
   useEffect(() => {
@@ -1106,10 +966,6 @@ function RoomPageContent() {
   const multiDevice = roomDevices.length > 1;
   const componentsForDevice = (devId: string) =>
     orderedComponents.filter(c => deviceFor(c)?.id === devId);
-  const generatedCode = user && codeDevice
-    ? generateCode(user, codeDevice, componentsForDevice(codeDevice.id), data.template.name)
-    : '';
-
   // Live OTA state, straight from the selected device's MQTT topics (already subscribed).
   const fwVersion = user && codeDevice ? messages[`home/${user.id}/devices/${codeDevice.id}/fw`] : undefined;
   const otaStatusRaw = user && codeDevice ? messages[`home/${user.id}/devices/${codeDevice.id}/ota/status`] : undefined;
@@ -1534,93 +1390,70 @@ function RoomPageContent() {
         </div>
       )}
 
-      {/* Firmware info */}
-      <div style={{
-        background: '#12141a', border: '2px solid #21242c', borderRadius: 12,
-        padding: '14px 16px', marginBottom: 14,
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+      <SketchPanel
+        key={codeDevice.id}
+        deviceId={codeDevice.id}
+        boards={boards}
+        readOnly={otaBusy}
+        isWide={isWide}
+        saveRef={sketchSaveRef}
+        showDebug={showDebug}
+        onToggleDebug={() => setShowDebug(v => !v)}
+        railTop={
           <div>
-            <div style={{ fontSize: 14, fontWeight: 800, color: '#f4f5f8' }}>
+            <div style={{ fontSize: 12.5, fontWeight: 800, color: '#f4f5f8' }}>
               Firmware{multiDevice ? ` · ${codeDevice.name}` : ''}
             </div>
-            <div style={{ fontSize: 12.5, color: '#8a919d', marginTop: 2 }}>
+            <div style={{ fontSize: 11.5, color: '#8a919d', marginTop: 3 }}>
               Running: <span style={{ color: '#c6cad4', fontWeight: 700 }}>{fwVersion ?? '—'}</span>
-              {otaPhase && (
-                <span style={{ marginLeft: 10, color: otaPhase === 'failed' ? '#ef7a6e' : '#5ed0c5', fontWeight: 700 }}>
-                  OTA: {otaPhase}{otaTargetVersion ? ` → ${otaTargetVersion}` : ''}
-                </span>
-              )}
             </div>
-          </div>
-          <button
-            onClick={() => runOta()}
-            disabled={otaBusy}
-            style={{
-              background: otaBusy ? '#2a2e38' : '#a78bfa',
-              color: otaBusy ? '#6f7787' : '#16181f',
-              border: 'none', borderRadius: 10, padding: '9px 16px',
-              fontSize: 13, fontWeight: 800, cursor: otaBusy ? 'not-allowed' : 'pointer',
-              fontFamily: 'inherit', whiteSpace: 'nowrap', flexShrink: 0,
-            }}
-          >
-            {otaBusy
-              ? (isUpdating ? 'Updating…' : 'Building…')
-              : (multiDevice ? `Build & Update all (${roomDevices.length})` : 'Build & Update')}
-          </button>
-        </div>
-        {codeRun?.log && codeRun.status === 'error' && (
-          <pre style={{
-            marginTop: 8, padding: '10px 12px', borderRadius: 8,
-            background: '#0b0c10', border: '1px solid #2c313c',
-            fontSize: 11, lineHeight: 1.5, color: '#9aa1ad',
-            maxHeight: 220, overflowY: 'auto', whiteSpace: 'pre-wrap',
-            wordBreak: 'break-all', fontFamily: "ui-monospace,'SF Mono',Menlo,monospace",
-          }}>{codeRun.log}</pre>
-        )}
-      </div>
-
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-        <span style={{ fontSize: 12.5, color: '#6f7787' }}>Generated sketch (reference)</span>
-        <div style={{ display: 'flex', gap: 8 }}>
-          {showDebug && (
+            {otaPhase && (
+              <div style={{ fontSize: 11.5, marginTop: 2, color: otaPhase === 'failed' ? '#ef7a6e' : '#5ed0c5', fontWeight: 700 }}>
+                OTA: {otaPhase}{otaTargetVersion ? ` → ${otaTargetVersion}` : ''}
+              </div>
+            )}
             <button
-              onClick={() => setDebugLogs([])}
-              style={{ background: '#1b1e26', border: '2px solid #2c313c', color: '#9aa1ad', borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
-            >Clear</button>
-          )}
-          <button
-            onClick={() => setShowDebug(v => !v)}
-            style={{ background: showDebug ? '#1c2e2b' : '#1b1e26', border: `2px solid ${showDebug ? '#5ed0c5' : '#2c313c'}`, color: showDebug ? '#5ed0c5' : '#9aa1ad', borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
-          >Debug</button>
-          <button
-            onClick={() => {
-              navigator.clipboard.writeText(generatedCode).then(() => {
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1500);
-              }).catch(() => {});
-            }}
-            style={{ background: copied ? '#1c2e2b' : '#1b1e26', border: `2px solid ${copied ? '#5ed0c5' : '#2c313c'}`, color: copied ? '#5ed0c5' : '#c6cad4', borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
-          >{copied ? 'Copied ✓' : 'Copy'}</button>
-        </div>
-      </div>
-      {showDebug && (
-        <div style={{ background: '#0b0c10', border: '2px solid #1c2e2b', borderRadius: 12, padding: '12px 16px', marginBottom: 12, maxHeight: 200, overflowY: 'auto', fontFamily: "ui-monospace,'SF Mono',Menlo,monospace", fontSize: 11, lineHeight: 1.6 }}>
-          {debugLogs.length === 0
-            ? <span style={{ color: '#3a4150' }}>No log messages received yet. Call dev.publishLog(&quot;hello&quot;) on the device.</span>
-            : debugLogs.map((m, i) => <div key={i} style={{ color: '#5ed0c5' }}>{m}</div>)
-          }
-        </div>
-      )}
-      <div style={{
-        background: '#0b0c10', border: '2px solid #21242c', borderRadius: 12, padding: '18px 20px',
-        overflowX: 'auto', maxHeight: '64vh', overflowY: 'auto',
-        fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", fontSize: isWide ? 13 : 12, lineHeight: 1.55,
-      }}>
-        {generatedCode.split('\n').map((line, i) => (
-          <div key={i} style={{ whiteSpace: 'pre', color: line.trimStart().startsWith('//') ? '#5f6675' : '#b9c0cc' }}>{line || ' '}</div>
-        ))}
-      </div>
+              onClick={() => runOta()}
+              disabled={otaBusy}
+              style={{
+                background: otaBusy ? '#2a2e38' : '#a78bfa',
+                color: otaBusy ? '#6f7787' : '#16181f',
+                border: 'none', borderRadius: 10, padding: '10px 12px', marginTop: 9,
+                fontSize: 13, fontWeight: 800, cursor: otaBusy ? 'not-allowed' : 'pointer',
+                fontFamily: 'inherit', width: '100%',
+              }}
+            >
+              {otaBusy
+                ? (isUpdating ? 'Updating…' : 'Building…')
+                : (multiDevice ? `Build & Update all (${roomDevices.length})` : 'Build & Update')}
+            </button>
+          </div>
+        }
+        belowEditor={
+          <>
+            {codeRun?.log && codeRun.status === 'error' && (
+              <pre style={{
+                marginTop: 10, padding: '10px 12px', borderRadius: 8,
+                background: '#0b0c10', border: '1px solid #2c313c',
+                fontSize: 11, lineHeight: 1.5, color: '#9aa1ad',
+                maxHeight: 220, overflowY: 'auto', whiteSpace: 'pre-wrap',
+                wordBreak: 'break-all', fontFamily: "ui-monospace,'SF Mono',Menlo,monospace",
+              }}>{codeRun.log}</pre>
+            )}
+            {showDebug && (
+              <div style={{ background: '#0b0c10', border: '2px solid #1c2e2b', borderRadius: 12, padding: '12px 16px', marginTop: 10, maxHeight: 200, overflowY: 'auto', fontFamily: "ui-monospace,'SF Mono',Menlo,monospace", fontSize: 11, lineHeight: 1.6 }}>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 6 }}>
+                  <button onClick={() => setDebugLogs([])} style={pill(false)}>Clear</button>
+                </div>
+                {debugLogs.length === 0
+                  ? <span style={{ color: '#3a4150' }}>No log messages received yet. Call dev.publishLog(&quot;hello&quot;) on the device.</span>
+                  : debugLogs.map((m, i) => <div key={i} style={{ color: '#5ed0c5' }}>{m}</div>)
+                }
+              </div>
+            )}
+          </>
+        }
+      />
     </div>
   );
 

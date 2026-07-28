@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use super::db;
+use super::regions;
 use super::sketch;
+use super::{boards, boards::Board};
 use crate::db::DbPool;
 use crate::templates::db::{get_managed_device, list_components, list_devices_for_template};
 use crate::templates::models::{ManagedDevice, TemplateComponent};
@@ -40,9 +42,6 @@ fn device_mqtt_port() -> u16 {
     env_or("NEXORA_DEVICE_MQTT_PORT", "8883")
         .parse()
         .unwrap_or(8883)
-}
-fn build_env() -> String {
-    env_or("NEXORA_BUILD_ENV", "c3_supermini")
 }
 fn pio_bin() -> String {
     env_or("NEXORA_PIO", "pio")
@@ -173,6 +172,60 @@ fn build_config_json(
     })
 }
 
+/// Components that belong to `device_id`, honouring multi-device room assignment:
+/// a component pinned via `deviceId` builds only into that device; unassigned ones
+/// build into the room's default (oldest) device.
+fn device_components(
+    conn: &mut diesel::SqliteConnection,
+    device: &ManagedDevice,
+    device_id: &str,
+    user_id: &str,
+) -> Vec<TemplateComponent> {
+    let components = device
+        .template_id
+        .as_deref()
+        .map(|tid| list_components(conn, tid).unwrap_or_default())
+        .unwrap_or_default();
+    let room_devices = device
+        .template_id
+        .as_deref()
+        .map(|tid| list_devices_for_template(conn, tid, user_id).unwrap_or_default())
+        .unwrap_or_default();
+    let default_device_id = room_devices
+        .first()
+        .map(|d| d.id.clone())
+        .unwrap_or_else(|| device.id.clone());
+    components
+        .into_iter()
+        .filter(|c| {
+            let assigned = serde_json::from_str::<Value>(&c.config)
+                .ok()
+                .and_then(|cfg| {
+                    cfg.get("deviceId")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                })
+                .filter(|id| !id.is_empty() && room_devices.iter().any(|d| &d.id == id));
+            match assigned {
+                Some(id) => id == device_id,
+                None => device_id == default_device_id,
+            }
+        })
+        .collect()
+}
+
+/// Build the config JSON the generator consumes for this device (empty WiFi →
+/// BLE provisioning). Used to seed/merge the editable sketch.
+fn current_cfg(
+    conn: &mut diesel::SqliteConnection,
+    user: &User,
+    device: &ManagedDevice,
+    device_id: &str,
+) -> Value {
+    let components = device_components(conn, device, device_id, &user.id);
+    build_config_json(user, device, &components, "", "", "0.0.0")
+}
+
 pub async fn build_firmware_api(
     pool: web::Data<DbPool>,
     mqtt: web::Data<AsyncClient>,
@@ -183,7 +236,7 @@ pub async fn build_firmware_api(
     let device_id = path.into_inner();
 
     // Gather everything from DB, then release the connection before spawning.
-    let (cfg, build_id, user_id, version) = {
+    let (source, benv, build_id, user_id, version) = {
         let conn = &mut pool.get().expect("db");
         let user = match require_auth(&req, conn) {
             Ok(u) => u,
@@ -198,40 +251,7 @@ pub async fn build_firmware_api(
                 return HttpResponse::InternalServerError().finish();
             }
         };
-        let components = device
-            .template_id
-            .as_deref()
-            .map(|tid| list_components(conn, tid).unwrap_or_default())
-            .unwrap_or_default();
-        // Multi-device rooms: a component's config may pin it to one device via
-        // `deviceId`. Unassigned components (or ones pointing at a device no
-        // longer in the room) build into the room's default (oldest) device.
-        let room_devices = device
-            .template_id
-            .as_deref()
-            .map(|tid| list_devices_for_template(conn, tid, &user.id).unwrap_or_default())
-            .unwrap_or_default();
-        let default_device_id = room_devices
-            .first()
-            .map(|d| d.id.clone())
-            .unwrap_or_else(|| device.id.clone());
-        let components: Vec<TemplateComponent> = components
-            .into_iter()
-            .filter(|c| {
-                let assigned = serde_json::from_str::<Value>(&c.config)
-                    .ok()
-                    .and_then(|cfg| {
-                        cfg.get("deviceId")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string)
-                    })
-                    .filter(|id| !id.is_empty() && room_devices.iter().any(|d| &d.id == id));
-                match assigned {
-                    Some(id) => id == device_id,
-                    None => device_id == default_device_id,
-                }
-            })
-            .collect();
+        let components = device_components(conn, &device, &device_id, &user.id);
 
         let version = body
             .version
@@ -254,11 +274,35 @@ pub async fn build_firmware_api(
             &version,
         );
         let comp_count = cfg["components"].as_array().map(|a| a.len()).unwrap_or(0);
+
+        // Compile the device's stored, editable sketch EXACTLY as saved (WYSIWYG) —
+        // seeding one from the current components only if none exists yet. Pulling
+        // new component code into the source is an explicit, non-destructive action
+        // ("Sync components"), never a silent rewrite at build time.
+        let stored = db::get_sketch(conn, &device_id).ok().flatten();
+        let board_id = stored
+            .as_ref()
+            .map(|s| s.board.clone())
+            .unwrap_or_else(|| boards::default_id().to_string());
+        let mode = stored
+            .as_ref()
+            .map(|s| s.mode.clone())
+            .unwrap_or_else(|| "managed".to_string());
+
+        let source = match stored {
+            Some(s) => s.source,
+            None => {
+                let seeded = sketch::render(&cfg);
+                db::upsert_sketch(conn, &device_id, &board_id, &seeded, "managed").ok();
+                seeded
+            }
+        };
+        let benv = boards::resolve(Some(&board_id)).pio_env.clone();
         log::info!(
-            "[ota] build queued device={device_id} version={version} components={comp_count}"
+            "[ota] build queued device={device_id} version={version} board={board_id} env={benv} mode={mode} components={comp_count}"
         );
 
-        let build = match db::create_build(conn, &user.id, &device_id, &version) {
+        let build = match db::create_build(conn, &user.id, &device_id, &version, Some(&board_id)) {
             Ok(b) => b,
             Err(e) => {
                 log::error!("[ota] db create_build: {e}");
@@ -266,7 +310,7 @@ pub async fn build_firmware_api(
             }
         };
 
-        (cfg, build.id, user.id, version)
+        (source, benv, build.id, user.id, version)
     };
 
     // Spawn compile in the background; publish outcome via MQTT.
@@ -280,12 +324,13 @@ pub async fn build_firmware_api(
         let topic = format!("home/{uid}/builds/{bid}");
         let fw_src = firmware_src_dir();
         let out_dir = firmware_dir();
-        let benv = build_env();
         let pio = pio_bin();
 
         let build_result = tokio::time::timeout(
             std::time::Duration::from_secs(300),
-            tokio::task::spawn_blocking(move || run_build(&cfg, &fw_src, &out_dir, &benv, &pio)),
+            tokio::task::spawn_blocking(move || {
+                run_build(&source, &benv, &fw_src, &out_dir, &pio)
+            }),
         )
         .await;
 
@@ -381,12 +426,13 @@ pub async fn build_firmware_api(
     HttpResponse::Ok().json(json!({ "build_id": build_id, "status": "building" }))
 }
 
+// Compile a concrete sketch `source` for PlatformIO env `benv`.
 // Returns (success, logs, firmware_bin_path).
 fn run_build(
-    cfg: &Value,
+    source: &str,
+    benv: &str,
     fw_src: &str,
     out_dir: &str,
-    benv: &str,
     pio: &str,
 ) -> (bool, String, PathBuf) {
     let sketch_path = PathBuf::from(fw_src)
@@ -399,13 +445,13 @@ fn run_build(
 
     let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
-    // Write generated sketch.
-    if let Err(e) = std::fs::write(&sketch_path, sketch::render(cfg)) {
+    // Write the exact source we intend to flash.
+    if let Err(e) = std::fs::write(&sketch_path, source) {
         return (false, format!("cannot write sketch: {e}"), PathBuf::new());
     }
 
-    // Stage NexoraAuxCloud.cpp next to the sketch when needed.
-    let aux_staged = if sketch::needs_aux_cloud(cfg) {
+    // Stage NexoraAuxCloud.cpp next to the sketch when the source references it.
+    let aux_staged = if source.contains("NexoraAuxCloud.h") {
         let src = proto_dir.join("NexoraAuxCloud.cpp");
         let dst = sketch_dir.join("NexoraAuxCloud.cpp");
         if src.exists() {
@@ -494,7 +540,7 @@ pub async fn upload_firmware_api(
         .version
         .clone()
         .unwrap_or_else(|| format!("0.0.{}", chrono::Utc::now().timestamp() % 100000));
-    let build = match db::create_build(conn, &user.id, &device_id, &version) {
+    let build = match db::create_build(conn, &user.id, &device_id, &version, None) {
         Ok(b) => b,
         Err(e) => {
             log::error!("{e}");
@@ -696,4 +742,197 @@ pub async fn download_firmware_api(
             .body(bytes),
         Err(_) => HttpResponse::NotFound().finish(),
     }
+}
+
+// ── Editable sketch API ────────────────────────────────────────────────────────
+
+fn board_json(b: &Board) -> Value {
+    json!({
+        "id": b.id, "label": b.label, "chip": b.chip,
+        "usbNative": b.usb_native, "defaultLedPin": b.default_led_pin,
+    })
+}
+
+/// GET /devices/{id}/sketch — the device's editable source (seeded on first read).
+pub async fn get_sketch_api(
+    pool: web::Data<DbPool>,
+    path: web::Path<String>,
+    req: HttpRequest,
+) -> HttpResponse {
+    let device_id = path.into_inner();
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let device = match get_managed_device(conn, &device_id, &user.id) {
+        Ok(Some(d)) => d,
+        Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
+        Err(e) => {
+            log::error!("{e}");
+            return HttpResponse::InternalServerError().finish();
+        }
+    };
+
+    let sketch = match db::get_sketch(conn, &device_id) {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            // Seed a fresh managed sketch from the current components.
+            let cfg = current_cfg(conn, &user, &device, &device_id);
+            let source = sketch::render(&cfg);
+            let board = boards::default_id();
+            match db::upsert_sketch(conn, &device_id, board, &source, "managed") {
+                Ok(s) => s,
+                Err(e) => {
+                    log::error!("[ota] seed sketch: {e}");
+                    return HttpResponse::InternalServerError().finish();
+                }
+            }
+        }
+        Err(e) => {
+            log::error!("{e}");
+            return HttpResponse::InternalServerError().finish();
+        }
+    };
+
+    HttpResponse::Ok().json(json!({
+        "source": sketch.source,
+        "board": sketch.board,
+        "mode": sketch.mode,
+        "managed_regions": regions::managed_ids(&sketch.source),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct SaveSketchBody {
+    pub source: String,
+}
+
+/// PUT /devices/{id}/sketch — save user-edited source.
+pub async fn save_sketch_api(
+    pool: web::Data<DbPool>,
+    body: web::Json<SaveSketchBody>,
+    path: web::Path<String>,
+    req: HttpRequest,
+) -> HttpResponse {
+    let device_id = path.into_inner();
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    if get_managed_device(conn, &device_id, &user.id)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        return HttpResponse::NotFound().json(json!({"error": "device not found"}));
+    }
+    if let Err(e) = regions::validate_balanced(&body.source) {
+        return HttpResponse::BadRequest().json(json!({"error": e}));
+    }
+    // Preserve the existing board/mode; only the source changes.
+    let (board, mode) = db::get_sketch(conn, &device_id)
+        .ok()
+        .flatten()
+        .map(|s| (s.board, s.mode))
+        .unwrap_or_else(|| (boards::default_id().to_string(), "managed".to_string()));
+    match db::upsert_sketch(conn, &device_id, &board, &body.source, &mode) {
+        Ok(_) => HttpResponse::Ok().json(json!({"ok": true})),
+        Err(e) => {
+            log::error!("[ota] save sketch: {e}");
+            HttpResponse::InternalServerError().finish()
+        }
+    }
+}
+
+/// POST /devices/{id}/sketch/merge-preview — merge current component regions into
+/// the stored source and return the result WITHOUT saving (editor "sync" preview).
+pub async fn merge_preview_api(
+    pool: web::Data<DbPool>,
+    path: web::Path<String>,
+    req: HttpRequest,
+) -> HttpResponse {
+    let device_id = path.into_inner();
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let device = match get_managed_device(conn, &device_id, &user.id) {
+        Ok(Some(d)) => d,
+        Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
+        Err(e) => {
+            log::error!("{e}");
+            return HttpResponse::InternalServerError().finish();
+        }
+    };
+    let cfg = current_cfg(conn, &user, &device, &device_id);
+    let base = db::get_sketch(conn, &device_id)
+        .ok()
+        .flatten()
+        .map(|s| s.source)
+        .unwrap_or_else(|| sketch::render(&cfg));
+    let merged = regions::sync(&base, &sketch::generate_regions(&cfg), sketch::is_structural);
+    HttpResponse::Ok().json(json!({ "source": merged, "changed": merged != base }))
+}
+
+#[derive(Deserialize)]
+pub struct SketchSettingsBody {
+    pub board: Option<String>,
+    pub mode: Option<String>,
+}
+
+/// POST /devices/{id}/sketch/settings — set board and/or merge mode.
+pub async fn sketch_settings_api(
+    pool: web::Data<DbPool>,
+    body: web::Json<SketchSettingsBody>,
+    path: web::Path<String>,
+    req: HttpRequest,
+) -> HttpResponse {
+    let device_id = path.into_inner();
+    let conn = &mut pool.get().expect("db");
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let device = match get_managed_device(conn, &device_id, &user.id) {
+        Ok(Some(d)) => d,
+        Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
+        Err(e) => {
+            log::error!("{e}");
+            return HttpResponse::InternalServerError().finish();
+        }
+    };
+    // Ensure a row exists to update.
+    if db::get_sketch(conn, &device_id).ok().flatten().is_none() {
+        let cfg = current_cfg(conn, &user, &device, &device_id);
+        db::upsert_sketch(
+            conn,
+            &device_id,
+            boards::default_id(),
+            &sketch::render(&cfg),
+            "managed",
+        )
+        .ok();
+    }
+    if let Some(board) = &body.board {
+        if boards::get(board).is_none() {
+            return HttpResponse::BadRequest().json(json!({"error": "unknown board"}));
+        }
+        db::set_sketch_board(conn, &device_id, board).ok();
+    }
+    if let Some(mode) = &body.mode {
+        if mode != "managed" && mode != "custom" {
+            return HttpResponse::BadRequest().json(json!({"error": "mode must be managed|custom"}));
+        }
+        db::set_sketch_mode(conn, &device_id, mode).ok();
+    }
+    HttpResponse::Ok().json(json!({"ok": true}))
+}
+
+/// GET /boards — the supported board registry for UI selectors.
+pub async fn boards_api() -> HttpResponse {
+    let list: Vec<Value> = boards::all().iter().map(board_json).collect();
+    HttpResponse::Ok().json(json!({ "default": boards::default_id(), "boards": list }))
 }

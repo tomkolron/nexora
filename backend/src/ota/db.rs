@@ -4,9 +4,10 @@ use diesel::sqlite::SqliteConnection;
 use uuid::Uuid;
 
 use super::models::{
-    DeviceFirmware, FirmwareBuild, NewDeviceFirmware, NewFirmwareBuild, NewOtaEvent, OtaEvent,
+    DeviceFirmware, DeviceSketch, FirmwareBuild, NewDeviceFirmware, NewDeviceSketch,
+    NewFirmwareBuild, NewOtaEvent, OtaEvent,
 };
-use crate::schema::{device_firmware, firmware_builds, ota_events};
+use crate::schema::{device_firmware, device_sketch, firmware_builds, ota_events};
 
 // ── Builds ────────────────────────────────────────────────────────────────────
 
@@ -15,6 +16,7 @@ pub fn create_build(
     user_id: &str,
     device_id: &str,
     version: &str,
+    board: Option<&str>,
 ) -> QueryResult<FirmwareBuild> {
     let new = NewFirmwareBuild {
         id: Uuid::new_v4().to_string(),
@@ -22,6 +24,7 @@ pub fn create_build(
         device_id: device_id.to_string(),
         version: version.to_string(),
         status: "building".to_string(),
+        board: board.map(str::to_string),
     };
     diesel::insert_into(firmware_builds::table)
         .values(&new)
@@ -172,6 +175,7 @@ pub fn record_report(
         return Ok(true);
     }
 
+    // (device_sketch helpers live at the bottom of this file)
     if suffix == "ota/status" {
         // payload: {"phase":"downloading","version":"0.3.0","detail":"..."}
         let v: serde_json::Value = serde_json::from_str(payload).unwrap_or_default();
@@ -199,4 +203,82 @@ pub fn record_report(
     }
 
     Ok(false)
+}
+
+// ── Editable per-device sketch ─────────────────────────────────────────────────
+
+pub fn get_sketch(
+    conn: &mut SqliteConnection,
+    device_id: &str,
+) -> QueryResult<Option<DeviceSketch>> {
+    device_sketch::table.find(device_id).first(conn).optional()
+}
+
+/// Insert or replace the stored sketch for a device.
+pub fn upsert_sketch(
+    conn: &mut SqliteConnection,
+    device_id: &str,
+    board: &str,
+    source: &str,
+    mode: &str,
+) -> QueryResult<DeviceSketch> {
+    diesel::replace_into(device_sketch::table)
+        .values(NewDeviceSketch {
+            device_id: device_id.to_string(),
+            board: board.to_string(),
+            source: source.to_string(),
+            mode: mode.to_string(),
+        })
+        .execute(conn)?;
+    device_sketch::table.find(device_id).first(conn)
+}
+
+/// Update only the source (used when merging component regions / saving edits).
+pub fn set_sketch_source(
+    conn: &mut SqliteConnection,
+    device_id: &str,
+    source: &str,
+) -> QueryResult<usize> {
+    diesel::update(device_sketch::table.find(device_id))
+        .set((
+            device_sketch::source.eq(source),
+            device_sketch::updated_at.eq(Utc::now().naive_utc()),
+        ))
+        .execute(conn)
+}
+
+pub fn set_sketch_board(
+    conn: &mut SqliteConnection,
+    device_id: &str,
+    board: &str,
+) -> QueryResult<usize> {
+    diesel::update(device_sketch::table.find(device_id))
+        .set((
+            device_sketch::board.eq(board),
+            device_sketch::updated_at.eq(Utc::now().naive_utc()),
+        ))
+        .execute(conn)
+}
+
+pub fn set_sketch_mode(
+    conn: &mut SqliteConnection,
+    device_id: &str,
+    mode: &str,
+) -> QueryResult<usize> {
+    diesel::update(device_sketch::table.find(device_id))
+        .set((
+            device_sketch::mode.eq(mode),
+            device_sketch::updated_at.eq(Utc::now().naive_utc()),
+        ))
+        .execute(conn)
+}
+
+pub fn set_sketch_base_hash(
+    conn: &mut SqliteConnection,
+    device_id: &str,
+    base_hash: &str,
+) -> QueryResult<usize> {
+    diesel::update(device_sketch::table.find(device_id))
+        .set(device_sketch::base_hash.eq(base_hash))
+        .execute(conn)
 }

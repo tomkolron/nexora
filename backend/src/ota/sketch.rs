@@ -429,52 +429,70 @@ fn component_parts(c: &Value, lg_helpers_emitted: &mut bool) -> Parts {
     }
 }
 
-pub fn render(cfg: &Value) -> String {
+/// Generate the managed regions for a device config.
+///
+/// Region ids:
+/// - `includes` / `identity` / `bringup` — **structural**: regenerated wholesale
+///   (mechanical or credential content the user shouldn't hand-own).
+/// - `cg:<key>` — a component's file-scope globals (workers/helpers), when any.
+/// - `cs:<key>` — a component's setup lines (tasks + `dev.addX(...)` registration).
+///
+/// Per-component ids are what make "Sync components" conflict-free: adding a
+/// component only inserts its `cg:`/`cs:` regions; removing one drops just those;
+/// existing components' regions (and everything between them) are left untouched.
+pub fn generate_regions(cfg: &Value) -> Vec<super::regions::Region> {
+    use super::regions::Region;
     let comps = cfg
         .get("components")
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
+
     let mut lg_helpers_emitted = false;
-    let parts: Vec<Parts> = comps
-        .iter()
-        .map(|c| component_parts(c, &mut lg_helpers_emitted))
-        .collect();
+    let mut inc_seen = std::collections::HashSet::new();
+    let mut inc_lines: Vec<String> = Vec::new();
+    let mut comp_regions: Vec<Region> = Vec::new();
 
-    // Deduplicate includes
-    let mut seen = std::collections::HashSet::new();
-    let inc_block: String = parts
-        .iter()
-        .flat_map(|p| p.include.lines().map(str::to_string).collect::<Vec<_>>())
-        .filter(|line| !line.is_empty() && seen.insert(line.clone()))
-        .collect::<Vec<_>>()
-        .join("\n");
+    for c in &comps {
+        let key = c.get("key").and_then(|v| v.as_str()).unwrap_or("");
+        let p = component_parts(c, &mut lg_helpers_emitted);
 
-    let global_block = parts
-        .iter()
-        .filter(|p| !p.global.is_empty())
-        .map(|p| p.global.as_str())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-
-    let setup_block = parts
-        .iter()
-        .filter(|p| !p.setup.is_empty())
-        .map(|p| p.setup.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    let reg_block = {
-        let lines: Vec<&str> = parts.iter().map(|p| p.reg.as_str()).collect();
-        if lines.is_empty() {
-            "  // no components".to_string()
-        } else {
-            lines.join("\n")
+        for line in p.include.lines() {
+            if !line.is_empty() && inc_seen.insert(line.to_string()) {
+                inc_lines.push(line.to_string());
+            }
         }
-    };
+        if !p.global.is_empty() {
+            comp_regions.push(Region::new(format!("cg:{key}"), p.global));
+        }
+        let mut setup = String::new();
+        if !p.setup.is_empty() {
+            setup.push_str(&p.setup);
+            setup.push('\n');
+        }
+        setup.push_str(&p.reg);
+        comp_regions.push(Region::new(format!("cs:{key}"), setup));
+    }
 
-    let wifi_ssid = cfg.get("wifiSsid").and_then(|v| v.as_str()).unwrap_or("");
-    let wifi_pass = cfg.get("wifiPass").and_then(|v| v.as_str()).unwrap_or("");
+    let mut regions = vec![
+        Region::new("includes", inc_lines.join("\n")),
+        Region::new("identity", identity_block(cfg)),
+    ];
+    regions.extend(comp_regions);
+    regions.push(Region::new("bringup", "  dev.enableLan();\n  dev.begin();"));
+    regions
+}
+
+/// True if a region id names structural content that is safe to regenerate
+/// wholesale on every sync (as opposed to per-component code the user may edit).
+pub fn is_structural(id: &str) -> bool {
+    matches!(id, "includes" | "identity" | "bringup")
+}
+
+/// Build the `DeviceOptions`/`NexoraDevice` identity block from the config.
+/// Wi-Fi credentials are intentionally omitted — they aren't stored in the sketch;
+/// the device receives them at runtime via BLE provisioning.
+fn identity_block(cfg: &Value) -> String {
     let broker = cfg
         .get("broker")
         .and_then(|v| v.as_str())
@@ -507,15 +525,7 @@ pub fn render(cfg: &Value) -> String {
     };
 
     format!(
-        "// GENERATED — do not edit.
-#include <NexoraDevice.h>
-#include \"ota_public_key.h\"
-{inc_block}
-using namespace nexora;
-
-static const DeviceOptions OPTS = {{
-  .wifiSsid   = \"{wifi_ssid}\",
-  .wifiPass   = \"{wifi_pass}\",
+        "static const DeviceOptions OPTS = {{
   .broker     = \"{broker}\",
   .mqttPort   = {mqtt_port},
   .userId     = \"{user_id}\",
@@ -528,19 +538,72 @@ static const DeviceOptions OPTS = {{
   .statusLedActiveLow = {led_low},
 }};
 
-NexoraDevice dev(OPTS);
+NexoraDevice dev(OPTS);"
+    )
+}
 
-{global_block}
+/// Render a fresh sketch that seeds a device's editable source. The generated
+/// component regions are laid out with user-editable gaps between them; every
+/// line is editable — `regions::sync` later inserts/removes component regions
+/// without disturbing the user's code.
+pub fn render(cfg: &Value) -> String {
+    use super::regions::wrap;
+    let regs = generate_regions(cfg);
+    let body = |id: &str| {
+        regs.iter()
+            .find(|r| r.id == id)
+            .map(|r| r.body.clone())
+            .unwrap_or_default()
+    };
+    let wrapped = |id: &str| wrap(id, &body(id));
+
+    let globals = regs
+        .iter()
+        .filter(|r| r.id.starts_with("cg:"))
+        .map(|r| wrap(&r.id, &r.body))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    let setup = {
+        let mut blocks: Vec<String> = regs
+            .iter()
+            .filter(|r| r.id.starts_with("cs:"))
+            .map(|r| wrap(&r.id, &r.body))
+            .collect();
+        blocks.push(wrapped("bringup"));
+        blocks.join("\n")
+    };
+
+    format!(
+        "// Nexora firmware — shaded \"nexora:managed\" regions are maintained by \"Sync components\".
+// You can edit anything, including generated code; adding a component won't touch your edits.
+#include <NexoraDevice.h>
+#include \"ota_public_key.h\"
+{includes}
+using namespace nexora;
+
+{identity}
+
+{globals}
+
+// ─── Your code: add helpers, globals and callbacks here ───────────────────────
 
 void setup() {{
-{setup_block}
-{reg_block}
-  dev.enableLan();
-  dev.begin();
+{setup}
+
+  // Your setup code here (runs once, after Nexora is initialised).
 }}
 
-void loop() {{ dev.loop(); }}
-"
+void loop() {{
+  dev.loop();
+
+  // Your loop code here (runs continuously).
+}}
+",
+        includes = wrapped("includes"),
+        identity = wrapped("identity"),
+        globals = globals,
+        setup = setup,
     )
 }
 
@@ -554,5 +617,68 @@ pub fn needs_aux_cloud(cfg: &Value) -> bool {
             })
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::regions::sync;
+    use super::*;
+    use serde_json::json;
+
+    fn cfg(components: Value) -> Value {
+        json!({
+            "wifiSsid": "net", "wifiPass": "pw", "deviceId": "dev1",
+            "userId": "u1", "mqttSecret": "sec", "fwVersion": "1.0.0",
+            "components": components,
+        })
+    }
+
+    #[test]
+    fn rendered_sketch_is_a_fixed_point_of_sync() {
+        let c = cfg(json!([
+            { "type": "toggle", "key": "led", "pin": 4, "activeLow": false },
+            { "type": "sensor", "key": "temp", "sensorType": "dht22", "pin": 15 },
+        ]));
+        let seed = render(&c);
+        let synced = sync(&seed, &generate_regions(&c), is_structural);
+        assert_eq!(seed, synced, "seeding then syncing must be a no-op");
+    }
+
+    #[test]
+    fn adding_a_component_preserves_user_edits_including_generated_code() {
+        let base = cfg(json!([{ "type": "toggle", "key": "led", "pin": 4 }]));
+        // User edits their own code AND a generated component line.
+        let edited = render(&base)
+            .replace(
+                "  // Your loop code here (runs continuously).",
+                "  myCustomTick();  // user edit",
+            )
+            .replace(
+                "dev.addToggle(\"led\", 4, false);",
+                "dev.addToggle(\"led\", 4, false);  // hand-tuned",
+            );
+        // Now they add a second component and sync.
+        let with_two = cfg(json!([
+            { "type": "toggle", "key": "led", "pin": 4 },
+            { "type": "dimmer", "key": "fan", "pin": 7 },
+        ]));
+        let out = sync(&edited, &generate_regions(&with_two), is_structural);
+        assert!(out.contains("myCustomTick();"), "user code preserved");
+        assert!(out.contains("// hand-tuned"), "edit to generated code preserved");
+        assert!(out.contains("dev.addDimmer(\"fan\", 7);"), "new component inserted");
+    }
+
+    #[test]
+    fn removing_a_component_drops_only_its_region() {
+        let two = cfg(json!([
+            { "type": "toggle", "key": "led", "pin": 4 },
+            { "type": "dimmer", "key": "fan", "pin": 7 },
+        ]));
+        let seed = render(&two);
+        let one = cfg(json!([{ "type": "toggle", "key": "led", "pin": 4 }]));
+        let out = sync(&seed, &generate_regions(&one), is_structural);
+        assert!(!out.contains("dev.addDimmer"), "removed component gone");
+        assert!(out.contains("dev.addToggle(\"led\", 4"), "kept component stays");
+    }
 }
 

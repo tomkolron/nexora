@@ -98,6 +98,18 @@ diesel::table! {
         artifact_path -> Nullable<Text>,
         log -> Nullable<Text>,
         created_at -> Timestamp,
+        board -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    device_sketch (device_id) {
+        device_id -> Text,
+        board -> Text,
+        source -> Text,
+        mode -> Text,
+        base_hash -> Nullable<Text>,
+        updated_at -> Timestamp,
     }
 }
 
@@ -128,6 +140,7 @@ diesel::table! {
 
 diesel::joinable!(commands -> users (user_id));
 diesel::joinable!(device_firmware -> managed_devices (device_id));
+diesel::joinable!(device_sketch -> managed_devices (device_id));
 diesel::joinable!(firmware_builds -> managed_devices (device_id));
 diesel::joinable!(firmware_builds -> users (user_id));
 diesel::joinable!(device_states -> users (user_id));
@@ -182,6 +195,7 @@ diesel::joinable!(integration_devices -> templates (room_id));
 diesel::allow_tables_to_appear_in_same_query!(
     commands,
     device_firmware,
+    device_sketch,
     device_states,
     firmware_builds,
     integration_devices,

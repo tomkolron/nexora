@@ -1,0 +1,36 @@
+{
+  "$comment": "Single source of truth for supported boards. Consumed by the backend build service (pioEnv → `pio run -e`), the USB flash flow (chip/offsets/baud), and the app UI (labels, pin hints). Keep `pioEnv` in sync with firmware/platformio.ini env names.",
+  "default": "c3_supermini",
+  "boards": [
+    {
+      "id": "c3_supermini",
+      "label": "ESP32-C3 Supermini",
+      "pioEnv": "c3_supermini",
+      "chip": "esp32c3",
+      "usbNative": true,
+      "defaultLedPin": 8,
+      "flashBaud": 460800,
+      "offsets": { "bootloader": "0x0", "partitions": "0x8000", "app": "0x10000" }
+    },
+    {
+      "id": "esp32dev",
+      "label": "ESP32 DevKit (classic)",
+      "pioEnv": "esp32dev",
+      "chip": "esp32",
+      "usbNative": false,
+      "defaultLedPin": 2,
+      "flashBaud": 460800,
+      "offsets": { "bootloader": "0x1000", "partitions": "0x8000", "app": "0x10000" }
+    },
+    {
+      "id": "esp32s3",
+      "label": "ESP32-S3 DevKitC-1",
+      "pioEnv": "esp32s3",
+      "chip": "esp32s3",
+      "usbNative": true,
+      "defaultLedPin": 48,
+      "flashBaud": 460800,
+      "offsets": { "bootloader": "0x0", "partitions": "0x8000", "app": "0x10000" }
+    }
+  ]
+}
