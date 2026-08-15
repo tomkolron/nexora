@@ -153,8 +153,31 @@ fn build_config_json(
             }
         }
 
+        // Baked-in time-of-day startup states. Passed through as-is: the shape is
+        // owned by the app (see shared/ui/src/lib/startup.ts) and validated there,
+        // and sketch.rs skips any rule missing from/to/value.
+        if let Some(startup) = cfg.get("startup") {
+            entry["startup"] = startup.clone();
+        }
+
         comps.push(entry);
     }
+
+    // The startup rules are in local time, so the device needs the zone. It is
+    // stored per component (the component config is the only free-form store we
+    // have), and the app writes the same value to every component it edits — so
+    // take the first one that has it.
+    let tz = components
+        .iter()
+        .filter_map(|c| serde_json::from_str::<Value>(&c.config).ok())
+        .find_map(|cfg| {
+            cfg.get("startup")
+                .and_then(|s| s.get("tz"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "UTC0".to_string());
 
     json!({
         "wifiSsid": wifi_ssid,
@@ -168,6 +191,7 @@ fn build_config_json(
         "mqttTls": device_mqtt_tls(),
         "statusLedPin": status_led_pin(),
         "statusLedActiveLow": true,
+        "tz": tz,
         "components": comps,
     })
 }

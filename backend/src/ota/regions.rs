@@ -156,9 +156,12 @@ pub fn sync(source: &str, regions: &[Region], structural: impl Fn(&str) -> bool)
         }
     }
 
-    // 2. Drop managed component regions whose component no longer exists.
+    // 2. Drop managed regions that are no longer generated — a deleted component,
+    //    or a schedule the user emptied out. Structural-ness is deliberately not
+    //    consulted here: it says *how* a region is updated, not whether it still
+    //    belongs. (The always-present structural ids are in `regions` anyway.)
     spans.retain(|s| match s {
-        Span::Managed { id, .. } => structural(id) || gen_ids.contains(id.as_str()),
+        Span::Managed { id, .. } => gen_ids.contains(id.as_str()),
         Span::User(_) => true,
     });
 
@@ -179,15 +182,19 @@ pub fn sync(source: &str, regions: &[Region], structural: impl Fn(&str) -> bool)
     render_spans(&spans)
 }
 
-/// Anchor a not-yet-present region. Setup-scoped regions (`bringup`, `cs:*`) go
-/// inside `void setup() {` (component registrations just before `bringup`);
-/// everything else goes just before `void setup(`. Falls back to appending.
+/// Anchor a not-yet-present region. Setup-scoped regions (`clock`, `bringup`,
+/// `cs:*`) go inside `void setup() {` (everything lands just before `bringup`,
+/// which is where `dev.begin()` lives); everything else goes just before
+/// `void setup(`. Falls back to appending.
 fn insert_region(spans: &mut Vec<Span>, r: &Region) {
     let new = Span::Managed {
         id: r.id.clone(),
         body: r.body.clone(),
     };
-    let setup_scoped = r.id == "bringup" || r.id.starts_with("cs:");
+    let setup_scoped = r.id == "bringup"
+        || r.id == "clock"
+        || r.id.starts_with("cs:")
+        || r.id.starts_with("cst:");
 
     if setup_scoped {
         // Prefer inserting right before the `bringup` region so registrations run

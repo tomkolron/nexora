@@ -26,6 +26,8 @@ import { useMqtt } from '@/hooks/useMqtt';
 import { useDeviceTransport } from '@/lib/transport';
 import { AC_CMD_SUFFIX, acCommandPayload, acStateEntries, readAcState } from '@/lib/ac';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
+import StartupScheduleEditor from '@/components/StartupScheduleEditor';
+import { StartupSchedule, applySchedule, parseSchedule, supportsStartup } from '@/lib/startup';
 import { useIsWide } from '@/hooks/useIsWide';
 
 function slugify(s: string) {
@@ -75,6 +77,8 @@ type EditDraftState = {
   trackHistory: boolean;
   /** Rgb only — green/blue pins (red reuses `pin` above). */
   pinG: string; pinB: string;
+  /** Time-of-day states baked into the firmware; null = none configured. */
+  startup: StartupSchedule | null;
 };
 
 const defaultForm = {
@@ -106,6 +110,8 @@ const defaultForm = {
   // Rgb — green/blue pins (red reuses `pin` above)
   pinG: '' as string,
   pinB: '' as string,
+  // Baked-in startup states
+  startup: null as StartupSchedule | null,
 };
 
 // Build the component's config JSON. Carries hardware mapping + display config.
@@ -155,6 +161,8 @@ function buildConfig(form: typeof defaultForm) {
       base.lgTvKey  = form.lgTvKey;
     }
   }
+
+  applySchedule(base, supportsStartup(form.component_type) ? form.startup : null);
 
   if (form.component_type !== 'gauge') return JSON.stringify(base);
   if (form.gaugePreset === 'percentage') return JSON.stringify({ ...base, preset: 'percentage' });
@@ -334,6 +342,9 @@ function buildComponentUpdate(draft: EditDraftState, original: TemplateComponent
       cfg.lgTvMac = draft.lgTvMac; cfg.lgTvKey = draft.lgTvKey;
     } else { delete cfg.lgTvIp; delete cfg.lgTvPort; delete cfg.lgTvMac; delete cfg.lgTvKey; }
   } else { delete cfg.tvProtocol; delete cfg.lgTvIp; delete cfg.lgTvPort; delete cfg.lgTvMac; delete cfg.lgTvKey; }
+  // Changing a component to a type that can't hold a state drops its schedule,
+  // the same way it drops the pins it no longer has.
+  applySchedule(cfg, supportsStartup(draft.type) ? draft.startup : null);
   return {
     component_type: draft.type, label: draft.label.trim(),
     topic_suffix: original.topic_suffix, cmd_suffix,
@@ -397,7 +408,7 @@ function RoomPageContent() {
     acProtocol: 'ir', auxEmail: '', auxPassword: '', auxRegion: 'usa',
     tvProtocol: 'ir', lgTvIp: '', lgTvPort: '3001', lgTvMac: '', lgTvKey: '',
     trackHistory: false,
-    pinG: '', pinB: '',
+    pinG: '', pinB: '', startup: null,
   });
 
   // Order = the persisted artifact (mapped onto grid_y so the dashboard renders it).
@@ -631,6 +642,7 @@ function RoomPageContent() {
         trackHistory: Boolean(cfg.trackHistory),
         pinG: cfg.pinG !== undefined ? String(cfg.pinG) : '',
         pinB: cfg.pinB !== undefined ? String(cfg.pinB) : '',
+        startup: parseSchedule(cfg),
       });
     }
   }, [editingId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1813,6 +1825,14 @@ function RoomPageContent() {
                 </label>
               )}
 
+              {supportsStartup(editDraft.type) && (
+                <StartupScheduleEditor
+                  type={editDraft.type}
+                  value={editDraft.startup}
+                  onChange={s => setEditDraft(d => ({ ...d, startup: s }))}
+                />
+              )}
+
               {/* SHTC3 I²C config */}
               {(editDraft.type === 'sensor' || editDraft.type === 'gauge') && editDraft.sensorType === 'shtc3' && (
                 <>
@@ -2009,6 +2029,13 @@ function RoomPageContent() {
                     Active-low (ON drives the pin LOW — e.g. C3 onboard LED)
                   </Checkbox>
                 </FormControl>
+              )}
+              {supportsStartup(form.component_type) && (
+                <StartupScheduleEditor
+                  type={form.component_type}
+                  value={form.startup}
+                  onChange={s => setForm(f => ({ ...f, startup: s }))}
+                />
               )}
               {/* SHTC3 I²C pins + output selector */}
               {(form.component_type === 'sensor' || form.component_type === 'gauge') && form.sensorType === 'shtc3' && (

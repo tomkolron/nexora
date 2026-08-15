@@ -13,6 +13,17 @@
 #define NEXORA_MAX_COMPONENTS 16
 #endif
 
+// Startup rules across all components (see NexoraSchedule.h).
+#ifndef NEXORA_MAX_STARTUP_RULES
+#define NEXORA_MAX_STARTUP_RULES 24
+#endif
+
+// Below this the system clock is uninitialised rather than merely wrong.
+// Matches the threshold NTP sync waits on (2023-11-14).
+#ifndef NEXORA_TIME_VALID_EPOCH
+#define NEXORA_TIME_VALID_EPOCH 1700000000UL
+#endif
+
 namespace nexora {
 
 // Component kinds — 1:1 with the web app's ComponentType.
@@ -90,6 +101,16 @@ struct DeviceOptions {
 
   uint32_t sensorIntervalMs = 15000; // how often sensors publish
   uint32_t reconnectDelayMs = 2000;
+
+  // How often the wall clock is checkpointed to NVS so that startup rules still
+  // have a time reference after a power cut (see NexoraSchedule.h). Longer =
+  // less flash wear, but the restored clock lags by up to this much.
+  //
+  // 0 means "use the default", not "disable" — the generated sketch builds this
+  // struct with designated initializers, where an omitted member is
+  // zero-initialised rather than taking the value below, and silently disabled
+  // checkpointing would look exactly like the feature not working.
+  uint32_t clockPersistMs = 600000; // 10 minutes
 
   // Optional status LED for at-a-glance diagnostics (great on bare boards):
   //   fast blink = connecting Wi-Fi, slow blink = Wi-Fi up / MQTT down, solid = connected.

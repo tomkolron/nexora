@@ -10,6 +10,7 @@
 #include "NexoraBLEProv.h"
 #include "NexoraBridge.h"
 #include "NexoraLan.h"
+#include "NexoraSchedule.h"
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
 
@@ -37,6 +38,19 @@ public:
   // Rgb — three PWM pins, one per channel. Commands/state are "#RRGGBB" hex strings.
   void addRgb         (const String& key, uint8_t rPin, uint8_t gPin, uint8_t bPin);
 
+  // ── Startup states (call before begin()) ──────────────────────────────────
+  // Time-of-day states applied at boot from data baked into the firmware, so a
+  // device that comes back from a power cut with no network still does the
+  // right thing. See NexoraSchedule.h for the semantics and the caveats about
+  // knowing the time offline.
+  //
+  //   dev.setTimezone("GMT0BST,M3.5.0/1,M10.5.0");
+  //   dev.addStartupRule("led", "18:00", "23:30", "ON");
+  //   dev.setStartupFallback("led", "OFF");
+  void setTimezone       (const char* posixTz);
+  bool addStartupRule    (const String& key, const String& from, const String& to, const String& value);
+  void setStartupFallback(const String& key, const String& value);
+
   // ── Lifecycle ─────────────────────────────────────────────────────────────
   void begin();
   void loop();
@@ -53,6 +67,10 @@ public:
   PubSubClient& mqtt() { return _client; }
   const DeviceOptions& options() const { return _opts; }
 
+  // The resolved device id — NVS-provisioned value if present, else the
+  // compiled-in one. Prefer this over options().deviceId.
+  const String& deviceId() const { return _deviceId; }
+
   // Topic helpers — base = home/<uid>/devices/<did>.
   String base() const;
   String topic(const String& suffix) const;
@@ -61,7 +79,17 @@ public:
   void onMqttMessage(char* topic, uint8_t* payload, unsigned int length);
 
   // Command dispatch — public so NexoraLan can reuse it for local commands.
+  // Marks the component as user-commanded, which suppresses any later startup-rule
+  // re-evaluation for it (see NexoraSchedule.h).
   void handleCommand(const String& suffix, const String& msg);
+
+  // Drive a component to a value without recording it as a user command.
+  // Used by the startup schedule; `value` is the same payload a command would
+  // carry. Returns false if no component has that key.
+  bool applyState(const String& key, const String& value);
+
+  // True once a command for `key` has arrived from MQTT, LAN or a button.
+  bool userCommanded(const String& key) const;
 
   // Enable HTTP-over-MQTT bridge mode. Call before begin().
   // The device will forward HTTP requests arriving on bridge/req to local LAN
@@ -79,6 +107,13 @@ private:
   void reconnect();
   void subscribeAll();
   void registerComponent(const Component& c);
+
+  // Drive one component's hardware and echo its state. Shared by inbound
+  // commands and the startup schedule so both take exactly the same path.
+  // False when the component's type has no driveable state (sensors, TV).
+  bool actuate(const Component& c, size_t idx, const String& value);
+  int  indexOf(const String& key) const; // -1 when unknown
+  void republishStates();
 
   void echoAc(const Component& c, const AcState& s);
   void readSensors();
@@ -108,9 +143,14 @@ private:
   NexoraBLEProv*   _bleProv = nullptr;
   NexoraBridge*    _bridge = nullptr;
   NexoraLan*       _lan = nullptr;
+  NexoraSchedule*  _schedule = nullptr;
   PhysicalButton   _buttons[NEXORA_MAX_COMPONENTS];
   size_t           _buttonCount = 0;
-  String           _toggleStates[NEXORA_MAX_COMPONENTS]; // parallel to _components; "ON"/"OFF"
+  // Parallel to _components. _lastState is the value last driven onto the
+  // hardware — republished on every MQTT (re)connect so the dashboard reflects
+  // states applied while the broker was unreachable, e.g. by a startup rule.
+  String           _lastState[NEXORA_MAX_COMPONENTS];
+  bool             _userCommanded[NEXORA_MAX_COMPONENTS] = {};
   // Resolved credentials — NVS values (from BLE provisioning) take priority over
   // compiled-in opts; all populated in begin() before startWifi() is called.
   String           _wifiSsid;
