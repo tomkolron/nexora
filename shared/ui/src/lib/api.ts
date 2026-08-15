@@ -47,7 +47,10 @@ export const useGetUser = () => {
         return res.data;
       } catch (err: unknown) {
         if (axios.isAxiosError(err) && err.response?.status === 401) {
-          if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+          // trailingSlash: true (Next static export) means the URL can be
+          // '/login/' as well as '/login' — compare loosely or this reloads
+          // to '/login' while already there, forever.
+          if (typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') !== '/login') {
             window.location.replace('/login');
           }
         }
@@ -82,7 +85,7 @@ export type Template = {
   position: number;
 };
 
-export type ComponentType = 'toggle' | 'gauge' | 'sensor' | 'ac' | 'tv';
+export type ComponentType = 'toggle' | 'gauge' | 'sensor' | 'ac' | 'tv' | 'rgb' | 'dimmer';
 
 export type TemplateComponent = {
   id: string;
@@ -159,6 +162,35 @@ export type ManagedDevice = {
   template_id: string | null;
   name: string;
   created_at: string;
+};
+
+/** Device id a component's config explicitly pins it to, or null when unassigned. */
+export const componentDeviceId = (c: Pick<TemplateComponent, 'config'>): string | null => {
+  try {
+    const cfg = JSON.parse(c.config) as Record<string, unknown>;
+    return typeof cfg.deviceId === 'string' && cfg.deviceId ? cfg.deviceId : null;
+  } catch {
+    return null;
+  }
+};
+
+/** Room devices oldest-first. Index 0 is the default firmware target — components
+ *  without an explicit deviceId build into it (must match the backend's rule). */
+export const sortRoomDevices = (devices: ManagedDevice[]): ManagedDevice[] =>
+  [...devices].sort((a, b) => a.created_at.localeCompare(b.created_at));
+
+/** Device a component belongs to: its pinned device when that device is still in
+ *  the room, otherwise the room's default (oldest) device. */
+export const resolveComponentDevice = (
+  c: Pick<TemplateComponent, 'config'>,
+  roomDevices: ManagedDevice[],
+): ManagedDevice | null => {
+  const pinned = componentDeviceId(c);
+  if (pinned) {
+    const dev = roomDevices.find(d => d.id === pinned);
+    if (dev) return dev;
+  }
+  return roomDevices[0] ?? null;
 };
 
 export type DeviceDashboard = {
@@ -340,4 +372,58 @@ export const uploadFirmware = async (
 export const triggerOta = async (deviceId: string, buildId?: string) => {
   const res = await api.post(`/devices/${deviceId}/ota`, { build_id: buildId });
   return res.data as { ok: boolean; version: string; url: string };
+};
+
+// ── Editable firmware source + boards ─────────────────────────────────────────
+
+export type DeviceSketch = {
+  /** Full Arduino .ino with `nexora:managed` region sentinels. */
+  source: string;
+  /** PlatformIO board-profile id (see listBoards). */
+  board: string;
+  /** 'managed' = generator maintains regions | 'custom' = user owns whole file. */
+  mode: 'managed' | 'custom';
+  /** Ids of the managed regions in `source` (used to mark them read-only). */
+  managed_regions: string[];
+};
+
+export type BoardInfo = {
+  id: string;
+  label: string;
+  chip: string;
+  usbNative: boolean;
+  defaultLedPin: number;
+};
+
+/** Fetch a device's editable firmware source (server seeds one on first read). */
+export const getSketch = async (deviceId: string): Promise<DeviceSketch> => {
+  const res = await api.get(`/devices/${deviceId}/sketch`);
+  return res.data;
+};
+
+/** Save user-edited source (rejected if managed-region sentinels are unbalanced). */
+export const saveSketch = async (deviceId: string, source: string): Promise<void> => {
+  await api.put(`/devices/${deviceId}/sketch`, { source });
+};
+
+/** Merge current component regions into the stored source without saving. */
+export const mergeSketchPreview = async (
+  deviceId: string,
+): Promise<{ source: string; changed: boolean }> => {
+  const res = await api.post(`/devices/${deviceId}/sketch/merge-preview`, {});
+  return res.data;
+};
+
+/** Set the device's board and/or merge mode. */
+export const setSketchSettings = async (
+  deviceId: string,
+  settings: { board?: string; mode?: 'managed' | 'custom' },
+): Promise<void> => {
+  await api.post(`/devices/${deviceId}/sketch/settings`, settings);
+};
+
+/** The supported board registry for UI selectors. */
+export const listBoards = async (): Promise<{ default: string; boards: BoardInfo[] }> => {
+  const res = await api.get(`/boards`);
+  return res.data;
 };

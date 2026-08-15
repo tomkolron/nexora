@@ -1,8 +1,11 @@
+pub mod boards;
 pub mod db;
 pub mod models;
+pub mod regions;
 pub mod sketch;
 pub mod web;
 
 pub use web::{
-    build_firmware_api, download_firmware_api, ota_status_api, trigger_ota_api, upload_firmware_api,
+    boards_api, build_firmware_api, download_firmware_api, get_sketch_api, merge_preview_api,
+    ota_status_api, save_sketch_api, sketch_settings_api, trigger_ota_api, upload_firmware_api,
 };

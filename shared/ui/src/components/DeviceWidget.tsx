@@ -16,6 +16,20 @@ function parseConfig(raw: string): Record<string, unknown> {
   try { return JSON.parse(raw) ?? {}; } catch { return {}; }
 }
 
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+
+/** Live rgb color: the device's last-reported hex state, falling back to the
+ *  component's static accent color until a state message arrives. */
+function resolveRgbColor(state: string | undefined, fallback: string): string {
+  return state && HEX_RE.test(state) ? state : fallback;
+}
+
+/** Dimmer brightness 0-100 parsed from the device's state string. */
+function resolveDimmerPct(state: string | undefined): number {
+  const n = state !== undefined ? parseInt(state, 10) : NaN;
+  return isNaN(n) ? 0 : Math.min(100, Math.max(0, n));
+}
+
 
 type Props = {
   component: TemplateComponent;
@@ -50,6 +64,44 @@ function PillToggle({ isOn, color }: { isOn: boolean; color: string }) {
         transform: isOn ? 'translateX(24px)' : 'translateX(0)',
       }} />
     </div>
+  );
+}
+
+// ─── Brightness slider (dimmer) ───────────────────────────────────────────────
+function BrightnessSlider({ pct, color, disabled, onChange, width }: {
+  pct: number; color: string; disabled: boolean; onChange: (v: number) => void; width?: number | string;
+}) {
+  return (
+    <input
+      type="range" min={0} max={100} step={1} value={pct} disabled={disabled}
+      onClick={e => e.stopPropagation()}
+      onChange={e => onChange(Number(e.target.value))}
+      style={{
+        width: width ?? '100%', accentColor: color, cursor: disabled ? 'default' : 'pointer', flexShrink: 0,
+      }}
+    />
+  );
+}
+
+// ─── Color swatch (rgb) — native color input, custom-painted button ─────────
+function ColorSwatch({ hex, disabled, onChange, size = 40 }: {
+  hex: string; disabled: boolean; onChange: (v: string) => void; size?: number;
+}) {
+  return (
+    <label
+      onClick={e => e.stopPropagation()}
+      style={{
+        position: 'relative', width: size, height: size, borderRadius: size >= 36 ? 10 : 999,
+        background: hex, border: '2px solid #2c313c', flexShrink: 0,
+        display: 'block', cursor: disabled ? 'default' : 'pointer', overflow: 'hidden',
+      }}
+    >
+      <input
+        type="color" value={hex} disabled={disabled}
+        onChange={e => onChange(e.target.value)}
+        style={{ position: 'absolute', inset: -4, width: 'calc(100% + 8px)', height: 'calc(100% + 8px)', opacity: 0, cursor: disabled ? 'default' : 'pointer', border: 'none', padding: 0 }}
+      />
+    </label>
   );
 }
 
@@ -414,6 +466,54 @@ export default function DeviceWidget({ component, state, getState, connected, on
       );
     }
 
+    if (component.component_type === 'dimmer') {
+      const pct = resolveDimmerPct(state);
+      return (
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: 14,
+          padding: '15px 18px', borderRadius: 12,
+          background: '#15171d', border: '2px solid #2c313c',
+          opacity: connected ? 1 : 0.45, transition: 'opacity 0.18s ease',
+        }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5, flex: 1, minWidth: 0 }}>
+            <span style={{ fontSize: 15, fontWeight: 700, color: '#e8eaf0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {component.label}
+            </span>
+            <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: '0.1em', color: pct > 0 ? color : '#6f7787', transition: 'color 0.18s ease' }}>
+              {pct}%
+            </span>
+          </div>
+          <BrightnessSlider
+            pct={pct} color={color} disabled={!connected} width={130}
+            onChange={v => onCommand(component.cmd_suffix ?? 'cmd', String(v))}
+          />
+        </div>
+      );
+    }
+
+    if (component.component_type === 'rgb') {
+      const hex = resolveRgbColor(state, color);
+      return (
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: 14,
+          padding: '15px 18px', borderRadius: 12,
+          background: '#15171d', border: '2px solid #2c313c',
+          opacity: connected ? 1 : 0.45, transition: 'opacity 0.18s ease',
+        }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5, flex: 1, minWidth: 0 }}>
+            <span style={{ fontSize: 15, fontWeight: 700, color: '#e8eaf0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {component.label}
+            </span>
+            <span style={{ fontSize: 12, fontWeight: 700, color: '#8a919d', textTransform: 'uppercase' }}>{hex}</span>
+          </div>
+          <ColorSwatch
+            hex={hex} disabled={!connected}
+            onChange={v => onCommand(component.cmd_suffix ?? 'cmd', v)}
+          />
+        </div>
+      );
+    }
+
     if (component.component_type === 'gauge') {
       const { label, fraction, lo, hi } = resolveGauge(cfg, state);
       return (
@@ -528,6 +628,48 @@ export default function DeviceWidget({ component, state, getState, connected, on
       );
     }
 
+    if (component.component_type === 'dimmer') {
+      const pct = resolveDimmerPct(state);
+      return (
+        <div style={{
+          display: 'flex', flexDirection: 'column', alignItems: 'flex-start',
+          justifyContent: 'space-between', gap: 10,
+          padding: 14, borderRadius: 14, minHeight: 118, width: '100%',
+          background: pct > 0 ? hexToRgba(color, 0.10) : '#15171d',
+          border: `2px solid ${pct > 0 ? color : '#2c313c'}`,
+          opacity: connected ? 1 : 0.45,
+          transition: 'background 0.18s ease, border-color 0.18s ease, opacity 0.18s ease',
+        }}>
+          <div style={{ width: 38, height: 38, borderRadius: 11, flexShrink: 0, background: pct > 0 ? color : '#272b34', transition: 'background 0.18s ease' }} />
+          <span style={{ fontSize: 15, fontWeight: 700, whiteSpace: 'nowrap', color: pct > 0 ? '#f4f1fd' : '#c6cad4', transition: 'color 0.18s ease' }}>
+            {component.label}
+          </span>
+          <BrightnessSlider
+            pct={pct} color={color} disabled={!connected}
+            onChange={v => onCommand(component.cmd_suffix ?? 'cmd', String(v))}
+          />
+        </div>
+      );
+    }
+
+    if (component.component_type === 'rgb') {
+      const hex = resolveRgbColor(state, color);
+      return (
+        <div style={{
+          display: 'flex', flexDirection: 'column', alignItems: 'flex-start',
+          justifyContent: 'space-between', gap: 10,
+          padding: 14, borderRadius: 14, minHeight: 118, width: '100%',
+          background: '#15171d', border: '2px solid #2c313c',
+          opacity: connected ? 1 : 0.45,
+        }}>
+          <ColorSwatch hex={hex} disabled={!connected} onChange={v => onCommand(component.cmd_suffix ?? 'cmd', v)} size={38} />
+          <span style={{ fontSize: 15, fontWeight: 700, whiteSpace: 'nowrap', color: '#f4f1fd' }}>
+            {component.label}
+          </span>
+        </div>
+      );
+    }
+
     if (component.component_type === 'gauge') {
       const { label, fraction, lo, hi } = resolveGauge(cfg, state);
       return (
@@ -587,6 +729,38 @@ export default function DeviceWidget({ component, state, getState, connected, on
               transition="left 0.2s" boxShadow="0 2px 4px rgba(0,0,0,0.4)"
             />
           </Box>
+        </Box>
+      </Box>
+    );
+  }
+
+  if (component.component_type === 'dimmer') {
+    const pct = resolveDimmerPct(state);
+    return (
+      <Box h="full" px={3} pt={2} pb={3} display="flex" flexDirection="column">
+        <Text fontSize="xs" color="gray.400" fontWeight="medium" noOfLines={1} mb={1}>
+          {component.label}
+        </Text>
+        <Box flex={1} display="flex" flexDirection="column" justifyContent="center" alignItems="center" gap={3}>
+          <Text fontSize="sm" fontWeight="semibold" color={pct > 0 ? color : 'gray.500'}>{pct}%</Text>
+          <BrightnessSlider
+            pct={pct} color={color} disabled={!connected} width="90%"
+            onChange={v => onCommand(component.cmd_suffix ?? 'cmd', String(v))}
+          />
+        </Box>
+      </Box>
+    );
+  }
+
+  if (component.component_type === 'rgb') {
+    const hex = resolveRgbColor(state, color);
+    return (
+      <Box h="full" px={3} pt={2} pb={3} display="flex" flexDirection="column">
+        <Text fontSize="xs" color="gray.400" fontWeight="medium" noOfLines={1} mb={1}>
+          {component.label}
+        </Text>
+        <Box flex={1} display="flex" flexDirection="column" justifyContent="center" alignItems="center" gap={3}>
+          <ColorSwatch hex={hex} disabled={!connected} onChange={v => onCommand(component.cmd_suffix ?? 'cmd', v)} />
         </Box>
       </Box>
     );

@@ -127,6 +127,14 @@ pub async fn sync_now(
     }
 
     *sync_state.status.lock().await = SyncStatus::Syncing;
+    let user_id = match user_id_from_token(&token) {
+        Ok(user_id) => user_id,
+        Err(e) => {
+            log::warn!("[sync] invalid session token: {e}");
+            *sync_state.status.lock().await = SyncStatus::Offline;
+            return Ok(SyncStatus::Offline);
+        }
+    };
 
     // Push dirty records first so the server has our local changes before we
     // overwrite anything with the pull.
@@ -136,12 +144,13 @@ pub async fn sync_now(
         return Ok(SyncStatus::Offline);
     }
 
-    let since = db::get_meta(&pool, "last_synced_at").await;
+    let sync_key = format!("last_synced_at:{user_id}");
+    let since = db::get_meta(&pool, &sync_key).await;
     let result = pull_from_backend(&client, &api_base, &token, &pool, since.as_deref()).await;
 
     let status = match result {
         Ok(server_time) => {
-            let _ = db::set_meta(&pool, "last_synced_at", &server_time).await;
+            let _ = db::set_meta(&pool, &sync_key, &server_time).await;
             SyncStatus::Online
         }
         Err(e) => {
@@ -180,11 +189,22 @@ async fn push_dirty_to_backend(
     token: &str,
     pool: &sqlx::Pool<sqlx::Sqlite>,
 ) -> Result<(), String> {
-    let rooms = db::get_dirty_rooms(pool).await.map_err(|e| e.to_string())?;
-    let components = db::get_dirty_components(pool).await.map_err(|e| e.to_string())?;
-    let devices = db::get_dirty_devices(pool).await.map_err(|e| e.to_string())?;
-    let commands = db::get_dirty_commands(pool).await.map_err(|e| e.to_string())?;
-    let deletes = db::get_dirty_deletes(pool).await.map_err(|e| e.to_string())?;
+    let user_id = user_id_from_token(token)?;
+    let rooms = db::get_dirty_rooms(pool, &user_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let components = db::get_dirty_components(pool, &user_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let devices = db::get_dirty_devices(pool, &user_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let commands = db::get_dirty_commands(pool, &user_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let deletes = db::get_dirty_deletes(pool, &user_id)
+        .await
+        .map_err(|e| e.to_string())?;
 
     let total = rooms.len() + components.len() + devices.len() + commands.len() + deletes.len();
     if total == 0 {
@@ -193,7 +213,10 @@ async fn push_dirty_to_backend(
 
     log::info!(
         "[sync] pushing {total} dirty records (rooms={}, components={}, devices={}, commands={})",
-        rooms.len(), components.len(), devices.len(), commands.len()
+        rooms.len(),
+        components.len(),
+        devices.len(),
+        commands.len()
     );
 
     let body = PushRequest {
@@ -216,9 +239,17 @@ async fn push_dirty_to_backend(
         return Err(format!("push returned {}", res.status()));
     }
 
-    db::clear_pushed_dirty(pool, &rooms, &components, &devices, &commands, &deletes)
-        .await
-        .map_err(|e| e.to_string())?;
+    db::clear_pushed_dirty(
+        pool,
+        &user_id,
+        &rooms,
+        &components,
+        &devices,
+        &commands,
+        &deletes,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     log::info!("[sync] push complete, dirty cleared");
     Ok(())
 }
@@ -234,8 +265,11 @@ async fn pull_from_backend(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     since: Option<&str>,
 ) -> Result<String, String> {
+    let user_id = user_id_from_token(token)?;
     let request = if let Some(since) = since {
-        client.get(format!("{api_base}/sync/changes")).query(&[("since", since)])
+        client
+            .get(format!("{api_base}/sync/changes"))
+            .query(&[("since", since)])
     } else {
         client.get(format!("{api_base}/sync/snapshot"))
     };
@@ -253,12 +287,21 @@ async fn pull_from_backend(
     let mut remote_room_ids: Vec<String> = Vec::with_capacity(snap.templates.len());
     for t in &snap.templates {
         remote_room_ids.push(t.id.clone());
-        db::upsert_room(pool, &Room { id: t.id.clone(), user_id: t.user_id.clone(), name: t.name.clone(), position: t.position }, &t.user_id)
-            .await
-            .map_err(|e| e.to_string())?;
+        db::upsert_room(
+            pool,
+            &Room {
+                id: t.id.clone(),
+                user_id: t.user_id.clone(),
+                name: t.name.clone(),
+                position: t.position,
+            },
+            &t.user_id,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
     }
     if since.is_none() {
-        db::delete_stale_rooms(pool, &remote_room_ids)
+        db::delete_stale_rooms(pool, &user_id, &remote_room_ids)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -268,24 +311,27 @@ async fn pull_from_backend(
     let mut remote_component_ids: Vec<String> = Vec::with_capacity(snap.components.len());
     for c in &snap.components {
         remote_component_ids.push(c.id.clone());
-        db::upsert_room_component(pool, &RoomComponent {
-            id: c.id.clone(),
-            room_id: c.template_id.clone(),
-            component_type: c.component_type.clone(),
-            label: c.label.clone(),
-            topic_suffix: c.topic_suffix.clone(),
-            cmd_suffix: c.cmd_suffix.clone(),
-            config: c.config.clone(),
-            grid_x: c.grid_x,
-            grid_y: c.grid_y,
-            grid_w: c.grid_w,
-            grid_h: c.grid_h,
-        })
+        db::upsert_room_component(
+            pool,
+            &RoomComponent {
+                id: c.id.clone(),
+                room_id: c.template_id.clone(),
+                component_type: c.component_type.clone(),
+                label: c.label.clone(),
+                topic_suffix: c.topic_suffix.clone(),
+                cmd_suffix: c.cmd_suffix.clone(),
+                config: c.config.clone(),
+                grid_x: c.grid_x,
+                grid_y: c.grid_y,
+                grid_w: c.grid_w,
+                grid_h: c.grid_h,
+            },
+        )
         .await
         .map_err(|e| e.to_string())?;
     }
     if since.is_none() {
-        db::delete_stale_room_components(pool, &remote_component_ids)
+        db::delete_stale_room_components(pool, &user_id, &remote_component_ids)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -295,12 +341,20 @@ async fn pull_from_backend(
     let mut remote_device_ids: Vec<String> = Vec::with_capacity(snap.devices.len());
     for d in &snap.devices {
         remote_device_ids.push(d.id.clone());
-        db::upsert_device(pool, &Device { id: d.id.clone(), user_id: d.user_id.clone(), room_id: d.template_id.clone(), name: d.name.clone() })
-            .await
-            .map_err(|e| e.to_string())?;
+        db::upsert_device(
+            pool,
+            &Device {
+                id: d.id.clone(),
+                user_id: d.user_id.clone(),
+                room_id: d.template_id.clone(),
+                name: d.name.clone(),
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
     }
     if since.is_none() {
-        db::delete_stale_devices(pool, &remote_device_ids)
+        db::delete_stale_devices(pool, &user_id, &remote_device_ids)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -310,29 +364,61 @@ async fn pull_from_backend(
     let mut remote_command_ids: Vec<String> = Vec::with_capacity(snap.commands.len());
     for c in &snap.commands {
         remote_command_ids.push(c.id.clone());
-        db::upsert_command(pool, &Command {
-            id: c.id.clone(),
-            user_id: c.user_id.clone(),
-            name: c.name.clone(),
-            icon: c.icon.clone(),
-            color: c.color.clone(),
-            actions: serde_json::from_str(&c.actions).unwrap_or_default(),
-            show_on_home: c.show_on_home,
-        }, c.created_at.as_deref())
+        db::upsert_command(
+            pool,
+            &Command {
+                id: c.id.clone(),
+                user_id: c.user_id.clone(),
+                name: c.name.clone(),
+                icon: c.icon.clone(),
+                color: c.color.clone(),
+                actions: serde_json::from_str(&c.actions).unwrap_or_default(),
+                show_on_home: c.show_on_home,
+            },
+            c.created_at.as_deref(),
+        )
         .await
         .map_err(|e| e.to_string())?;
     }
     if since.is_none() {
-        db::delete_stale_commands(pool, &remote_command_ids)
+        db::delete_stale_commands(pool, &user_id, &remote_command_ids)
             .await
             .map_err(|e| e.to_string())?;
     }
 
     for tombstone in &snap.tombstones {
-        db::apply_tombstone(pool, &tombstone.kind, &tombstone.entity_id)
+        db::apply_tombstone(pool, &user_id, &tombstone.kind, &tombstone.entity_id)
             .await
             .map_err(|e| e.to_string())?;
     }
 
     Ok(snap.server_time)
+}
+
+fn user_id_from_token(token: &str) -> Result<String, String> {
+    use base64::{
+        engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
+        Engine as _,
+    };
+
+    // Session tokens are this app's own `{payload}.{signature}` format from
+    // backend/src/tokens.rs::create_token — 2 parts, not a 3-part JWT. Part 0 is
+    // base64(JSON {user_id, exp}); part 1 is the HMAC signature, not a JWT payload.
+    let payload = token
+        .split('.')
+        .next()
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| "session token has no payload segment".to_string())?;
+    let decoded = URL_SAFE_NO_PAD
+        .decode(payload)
+        .or_else(|_| URL_SAFE.decode(payload))
+        .map_err(|e| format!("failed to decode session token: {e}"))?;
+    let value: serde_json::Value = serde_json::from_slice(&decoded)
+        .map_err(|e| format!("failed to parse session token: {e}"))?;
+    value
+        .get("user_id")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .map(ToString::to_string)
+        .ok_or_else(|| "session token is missing user_id".to_string())
 }

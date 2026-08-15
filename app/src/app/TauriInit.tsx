@@ -143,7 +143,10 @@ export default function TauriInit() {
     };
   }, [router]);
 
-  const isPublicRoute = pathname === '/login' || pathname === '/signup';
+  // next.config.js sets trailingSlash: true, so pathname can be '/login/' as
+  // well as '/login' depending on how the route was reached — compare loosely.
+  const normalizedPath = pathname?.replace(/\/+$/, '') || '/';
+  const isPublicRoute = normalizedPath === '/login' || normalizedPath === '/signup';
   return isPublicRoute ? null : <TauriSyncEventListener runSyncRef={runSyncRef} />;
 }
 

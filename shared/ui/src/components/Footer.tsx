@@ -1,5 +1,6 @@
 import { Box, HStack, Link as ChakraLink, useColorModeValue } from '@chakra-ui/react';
 import NextLink from 'next/link';
+import type { ElementType } from 'react';
 import SocialLink from './SocialLink';
 
 type FooterProps = {
@@ -23,7 +24,9 @@ export default function Footer({ show_social_links = true }: FooterProps) {
         {/* Social Media Links */}
         {show_social_links && <SocialLink />}
         <HStack spacing={4} justify="center" mb={4}>
-          <ChakraLink as={NextLink} href="/privacy" color={linkColor} _hover={{ textDecoration: 'underline' }}>
+          {/* Cast: shared/ui type-checks against the *consumer's* @types/react, so
+              NextLink's ReactNode differs nominally from Chakra's ElementType. */}
+          <ChakraLink as={NextLink as ElementType} href="/privacy" color={linkColor} _hover={{ textDecoration: 'underline' }}>
             Privacy Policy
           </ChakraLink>
           <Box>•</Box>

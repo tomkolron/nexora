@@ -103,12 +103,32 @@ pub fn update_template(
 
 pub fn delete_template(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<usize> {
     conn.transaction(|conn| {
+        let now = Utc::now().naive_utc();
+        // Unassign (not delete) devices referencing this room first — the FK has
+        // no ON DELETE action, so a straight delete would fail while devices are
+        // attached. Bumping updated_at lets clients pick up the unassignment.
+        let none: Option<&str> = None;
+        diesel::update(
+            managed_devices::table.filter(
+                managed_devices::template_id
+                    .eq(id)
+                    .and(managed_devices::user_id.eq(user_id)),
+            ),
+        )
+        .set((
+            managed_devices::template_id.eq(none),
+            managed_devices::updated_at.eq(now),
+        ))
+        .execute(conn)?;
+        // Integration devices also reference the room; keep them, drop the link.
+        crate::integrations::db::unassign_integration_devices_from_room(conn, id)?;
+
         let deleted = diesel::delete(
             templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))),
         )
         .execute(conn)?;
         if deleted > 0 {
-            record_tombstone(conn, user_id, "templates", id, Utc::now().naive_utc())?;
+            record_tombstone(conn, user_id, "templates", id, now)?;
         }
         Ok(deleted)
     })
@@ -244,6 +264,24 @@ pub fn list_managed_devices(
         .load(conn)
 }
 
+/// Devices assigned to a template, oldest first. The first entry is the room's
+/// default firmware target: components without an explicit `deviceId` in their
+/// config build into it.
+pub fn list_devices_for_template(
+    conn: &mut SqliteConnection,
+    template_id: &str,
+    user_id: &str,
+) -> QueryResult<Vec<ManagedDevice>> {
+    managed_devices::table
+        .filter(
+            managed_devices::template_id
+                .eq(template_id)
+                .and(managed_devices::user_id.eq(user_id)),
+        )
+        .order(managed_devices::created_at.asc())
+        .load(conn)
+}
+
 pub fn get_managed_device(
     conn: &mut SqliteConnection,
     id: &str,
@@ -307,6 +345,20 @@ pub fn delete_managed_device(
     user_id: &str,
 ) -> QueryResult<usize> {
     conn.transaction(|conn| {
+        // firmware_builds.device_id and device_firmware.device_id both reference
+        // managed_devices(id) with no ON DELETE action — a device that has ever
+        // had an OTA build would otherwise throw FOREIGN KEY constraint failed.
+        diesel::sql_query("DELETE FROM firmware_builds WHERE device_id = ? AND user_id = ?")
+            .bind::<diesel::sql_types::Text, _>(id)
+            .bind::<diesel::sql_types::Text, _>(user_id)
+            .execute(conn)?;
+        diesel::sql_query(
+            "DELETE FROM device_firmware WHERE device_id = ?
+               AND device_id IN (SELECT id FROM managed_devices WHERE user_id = ?)",
+        )
+        .bind::<diesel::sql_types::Text, _>(id)
+        .bind::<diesel::sql_types::Text, _>(user_id)
+        .execute(conn)?;
         let deleted = diesel::delete(
             managed_devices::table.filter(
                 managed_devices::id

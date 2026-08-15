@@ -19,7 +19,8 @@ use crate::integrations::{
     send_device_command_api, sync_integration_api,
 };
 use crate::ota::{
-    build_firmware_api, download_firmware_api, ota_status_api, trigger_ota_api, upload_firmware_api,
+    boards_api, build_firmware_api, download_firmware_api, get_sketch_api, merge_preview_api,
+    ota_status_api, save_sketch_api, sketch_settings_api, trigger_ota_api, upload_firmware_api,
 };
 use crate::templates::{
     create_component_api, create_device_api, create_template_api, decommission_device_api,
@@ -309,6 +310,18 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                 "/firmware/{build_id}/binary",
                 web::get().to(download_firmware_api),
             )
+            // Editable sketch + board registry
+            .route("/devices/{id}/sketch", web::get().to(get_sketch_api))
+            .route("/devices/{id}/sketch", web::put().to(save_sketch_api))
+            .route(
+                "/devices/{id}/sketch/merge-preview",
+                web::post().to(merge_preview_api),
+            )
+            .route(
+                "/devices/{id}/sketch/settings",
+                web::post().to(sketch_settings_api),
+            )
+            .route("/boards", web::get().to(boards_api))
             // Commands (cross-room scenes)
             .route("/commands", web::get().to(list_commands_api))
             .route("/commands", web::post().to(create_command_api))

@@ -16,6 +16,65 @@ fn sensor_type_enum(s: &str) -> &'static str {
     }
 }
 
+/// Escape a value for a C string literal. Startup rule payloads can be whole-AC
+/// JSON, which is full of quotes — everything else in this file is a key or a
+/// pin and never needed it.
+fn c_str_lit(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `dev.addStartupRule(...)` / `dev.setStartupFallback(...)` lines for one
+/// component, from its `startup` config. Empty when the component has none,
+/// which is the default — a device only pays for what it was given.
+///
+/// Rules are emitted in the order the user arranged them, because the firmware
+/// takes the first window that matches; reordering in the UI is how overlaps
+/// are resolved.
+fn startup_lines(key: &str, c: &Value) -> String {
+    let Some(startup) = c.get("startup") else {
+        return String::new();
+    };
+    let mut lines: Vec<String> = Vec::new();
+
+    if let Some(rules) = startup.get("rules").and_then(|v| v.as_array()) {
+        for r in rules {
+            let (Some(from), Some(to), Some(value)) = (
+                r.get("from").and_then(|v| v.as_str()),
+                r.get("to").and_then(|v| v.as_str()),
+                r.get("value").and_then(|v| v.as_str()),
+            ) else {
+                continue;
+            };
+            lines.push(format!(
+                "  dev.addStartupRule(\"{key}\", \"{from}\", \"{to}\", \"{}\");",
+                c_str_lit(value)
+            ));
+        }
+    }
+
+    if let Some(fallback) = startup.get("fallback").and_then(|v| v.as_str()) {
+        if !fallback.is_empty() {
+            lines.push(format!(
+                "  dev.setStartupFallback(\"{key}\", \"{}\");",
+                c_str_lit(fallback)
+            ));
+        }
+    }
+
+    lines.join("\n")
+}
+
 fn mac_bytes(mac: &str) -> String {
     let normalized = mac.replace('-', ":");
     let parts: Vec<&str> = normalized.split(':').collect();
@@ -86,6 +145,30 @@ fn gauge_parts(c: &Value) -> Parts {
         global: String::new(),
         setup: String::new(),
         reg: format!("  dev.{func}(\"{key}\", {st_enum}, {pin});"),
+    }
+}
+
+fn dimmer_parts(c: &Value) -> Parts {
+    let key = c["key"].as_str().unwrap_or("");
+    let pin = c.get("pin").and_then(|v| v.as_i64()).unwrap_or(0);
+    Parts {
+        include: String::new(),
+        global: String::new(),
+        setup: String::new(),
+        reg: format!("  dev.addDimmer(\"{key}\", {pin});"),
+    }
+}
+
+fn rgb_parts(c: &Value) -> Parts {
+    let key = c["key"].as_str().unwrap_or("");
+    let pin = c.get("pin").and_then(|v| v.as_i64()).unwrap_or(0);
+    let pin_g = c.get("pinG").and_then(|v| v.as_i64()).unwrap_or(0);
+    let pin_b = c.get("pinB").and_then(|v| v.as_i64()).unwrap_or(0);
+    Parts {
+        include: String::new(),
+        global: String::new(),
+        setup: String::new(),
+        reg: format!("  dev.addRgb(\"{key}\", {pin}, {pin_g}, {pin_b});"),
     }
 }
 
@@ -378,6 +461,8 @@ fn component_parts(c: &Value, lg_helpers_emitted: &mut bool) -> Parts {
     match comp_type {
         "toggle" => toggle_parts(c),
         "sensor" | "gauge" => gauge_parts(c),
+        "dimmer" => dimmer_parts(c),
+        "rgb" => rgb_parts(c),
         "ac" => {
             if c.get("acProtocol").and_then(|v| v.as_str()) == Some("aux_cloud") {
                 aux_ac_parts(c)
@@ -403,52 +488,88 @@ fn component_parts(c: &Value, lg_helpers_emitted: &mut bool) -> Parts {
     }
 }
 
-pub fn render(cfg: &Value) -> String {
+/// Generate the managed regions for a device config.
+///
+/// Region ids:
+/// - `includes` / `identity` / `bringup` — **structural**: regenerated wholesale
+///   (mechanical or credential content the user shouldn't hand-own).
+/// - `cg:<key>` — a component's file-scope globals (workers/helpers), when any.
+/// - `cs:<key>` — a component's setup lines (tasks + `dev.addX(...)` registration).
+///
+/// Per-component ids are what make "Sync components" conflict-free: adding a
+/// component only inserts its `cg:`/`cs:` regions; removing one drops just those;
+/// existing components' regions (and everything between them) are left untouched.
+pub fn generate_regions(cfg: &Value) -> Vec<super::regions::Region> {
+    use super::regions::Region;
     let comps = cfg
         .get("components")
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
+
     let mut lg_helpers_emitted = false;
-    let parts: Vec<Parts> = comps
-        .iter()
-        .map(|c| component_parts(c, &mut lg_helpers_emitted))
-        .collect();
+    let mut inc_seen = std::collections::HashSet::new();
+    let mut inc_lines: Vec<String> = Vec::new();
+    let mut comp_regions: Vec<Region> = Vec::new();
 
-    // Deduplicate includes
-    let mut seen = std::collections::HashSet::new();
-    let inc_block: String = parts
-        .iter()
-        .flat_map(|p| p.include.lines().map(str::to_string).collect::<Vec<_>>())
-        .filter(|line| !line.is_empty() && seen.insert(line.clone()))
-        .collect::<Vec<_>>()
-        .join("\n");
+    for c in &comps {
+        let key = c.get("key").and_then(|v| v.as_str()).unwrap_or("");
+        let p = component_parts(c, &mut lg_helpers_emitted);
 
-    let global_block = parts
-        .iter()
-        .filter(|p| !p.global.is_empty())
-        .map(|p| p.global.as_str())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-
-    let setup_block = parts
-        .iter()
-        .filter(|p| !p.setup.is_empty())
-        .map(|p| p.setup.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    let reg_block = {
-        let lines: Vec<&str> = parts.iter().map(|p| p.reg.as_str()).collect();
-        if lines.is_empty() {
-            "  // no components".to_string()
-        } else {
-            lines.join("\n")
+        for line in p.include.lines() {
+            if !line.is_empty() && inc_seen.insert(line.to_string()) {
+                inc_lines.push(line.to_string());
+            }
         }
-    };
+        if !p.global.is_empty() {
+            comp_regions.push(Region::new(format!("cg:{key}"), p.global));
+        }
+        let mut setup = String::new();
+        if !p.setup.is_empty() {
+            setup.push_str(&p.setup);
+            setup.push('\n');
+        }
+        setup.push_str(&p.reg);
+        comp_regions.push(Region::new(format!("cs:{key}"), setup));
 
-    let wifi_ssid = cfg.get("wifiSsid").and_then(|v| v.as_str()).unwrap_or("");
-    let wifi_pass = cfg.get("wifiPass").and_then(|v| v.as_str()).unwrap_or("");
+        // The schedule gets its own region because, unlike `cs:`, it is data the
+        // app owns end to end — editing a window in the UI has to reach an
+        // already-seeded sketch, which a user-editable region would never allow.
+        // Emitted only when there is a schedule, so sketches without one stay clean.
+        let startup = startup_lines(key, c);
+        if !startup.is_empty() {
+            comp_regions.push(Region::new(format!("cst:{key}"), startup));
+        }
+    }
+
+    let mut regions = vec![
+        Region::new("includes", inc_lines.join("\n")),
+        Region::new("identity", identity_block(cfg)),
+        Region::new("clock", clock_block(cfg)),
+    ];
+    regions.extend(comp_regions);
+    regions.push(Region::new("bringup", "  dev.enableLan();\n  dev.begin();"));
+    regions
+}
+
+/// Timezone for the startup rules. A POSIX TZ string, not an IANA name: newlib
+/// on the ESP32 has no tz database, so the DST transition dates have to travel
+/// with it. The app derives it from the browser's zone (see startup.ts).
+fn clock_block(cfg: &Value) -> String {
+    let tz = cfg.get("tz").and_then(|v| v.as_str()).unwrap_or("UTC0");
+    format!("  dev.setTimezone(\"{}\");", c_str_lit(tz))
+}
+
+/// True if a region id names structural content that is safe to regenerate
+/// wholesale on every sync (as opposed to per-component code the user may edit).
+pub fn is_structural(id: &str) -> bool {
+    matches!(id, "includes" | "identity" | "clock" | "bringup") || id.starts_with("cst:")
+}
+
+/// Build the `DeviceOptions`/`NexoraDevice` identity block from the config.
+/// Wi-Fi credentials are intentionally omitted — they aren't stored in the sketch;
+/// the device receives them at runtime via BLE provisioning.
+fn identity_block(cfg: &Value) -> String {
     let broker = cfg
         .get("broker")
         .and_then(|v| v.as_str())
@@ -481,15 +602,7 @@ pub fn render(cfg: &Value) -> String {
     };
 
     format!(
-        "// GENERATED — do not edit.
-#include <NexoraDevice.h>
-#include \"ota_public_key.h\"
-{inc_block}
-using namespace nexora;
-
-static const DeviceOptions OPTS = {{
-  .wifiSsid   = \"{wifi_ssid}\",
-  .wifiPass   = \"{wifi_pass}\",
+        "static const DeviceOptions OPTS = {{
   .broker     = \"{broker}\",
   .mqttPort   = {mqtt_port},
   .userId     = \"{user_id}\",
@@ -502,19 +615,75 @@ static const DeviceOptions OPTS = {{
   .statusLedActiveLow = {led_low},
 }};
 
-NexoraDevice dev(OPTS);
+NexoraDevice dev(OPTS);"
+    )
+}
 
-{global_block}
+/// Render a fresh sketch that seeds a device's editable source. The generated
+/// component regions are laid out with user-editable gaps between them; every
+/// line is editable — `regions::sync` later inserts/removes component regions
+/// without disturbing the user's code.
+pub fn render(cfg: &Value) -> String {
+    use super::regions::wrap;
+    let regs = generate_regions(cfg);
+    let body = |id: &str| {
+        regs.iter()
+            .find(|r| r.id == id)
+            .map(|r| r.body.clone())
+            .unwrap_or_default()
+    };
+    let wrapped = |id: &str| wrap(id, &body(id));
+
+    let globals = regs
+        .iter()
+        .filter(|r| r.id.starts_with("cg:"))
+        .map(|r| wrap(&r.id, &r.body))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    let setup = {
+        // The timezone has to be set before any startup rule is evaluated, and
+        // evaluation happens inside begin() — so: clock, registrations, bringup.
+        let mut blocks: Vec<String> = vec![wrapped("clock")];
+        blocks.extend(
+            regs.iter()
+                .filter(|r| r.id.starts_with("cs:") || r.id.starts_with("cst:"))
+                .map(|r| wrap(&r.id, &r.body)),
+        );
+        blocks.push(wrapped("bringup"));
+        blocks.join("\n")
+    };
+
+    format!(
+        "// Nexora firmware — shaded \"nexora:managed\" regions are maintained by \"Sync components\".
+// You can edit anything, including generated code; adding a component won't touch your edits.
+#include <NexoraDevice.h>
+#include \"ota_public_key.h\"
+{includes}
+using namespace nexora;
+
+{identity}
+
+{globals}
+
+// ─── Your code: add helpers, globals and callbacks here ───────────────────────
 
 void setup() {{
-{setup_block}
-{reg_block}
-  dev.enableLan();
-  dev.begin();
+{setup}
+
+  // Your setup code here (runs once, after Nexora is initialised).
 }}
 
-void loop() {{ dev.loop(); }}
-"
+void loop() {{
+  dev.loop();
+
+  // Your loop code here (runs continuously).
+}}
+",
+        includes = wrapped("includes"),
+        identity = wrapped("identity"),
+        globals = globals,
+        setup = setup,
     )
 }
 
@@ -529,3 +698,220 @@ pub fn needs_aux_cloud(cfg: &Value) -> bool {
         })
         .unwrap_or(false)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::regions::sync;
+    use super::*;
+    use serde_json::json;
+
+    fn cfg(components: Value) -> Value {
+        json!({
+            "wifiSsid": "net", "wifiPass": "pw", "deviceId": "dev1",
+            "userId": "u1", "mqttSecret": "sec", "fwVersion": "1.0.0",
+            "components": components,
+        })
+    }
+
+    #[test]
+    fn rendered_sketch_is_a_fixed_point_of_sync() {
+        let c = cfg(json!([
+            { "type": "toggle", "key": "led", "pin": 4, "activeLow": false },
+            { "type": "sensor", "key": "temp", "sensorType": "dht22", "pin": 15 },
+        ]));
+        let seed = render(&c);
+        let synced = sync(&seed, &generate_regions(&c), is_structural);
+        assert_eq!(seed, synced, "seeding then syncing must be a no-op");
+    }
+
+    #[test]
+    fn adding_a_component_preserves_user_edits_including_generated_code() {
+        let base = cfg(json!([{ "type": "toggle", "key": "led", "pin": 4 }]));
+        // User edits their own code AND a generated component line.
+        let edited = render(&base)
+            .replace(
+                "  // Your loop code here (runs continuously).",
+                "  myCustomTick();  // user edit",
+            )
+            .replace(
+                "dev.addToggle(\"led\", 4, false);",
+                "dev.addToggle(\"led\", 4, false);  // hand-tuned",
+            );
+        // Now they add a second component and sync.
+        let with_two = cfg(json!([
+            { "type": "toggle", "key": "led", "pin": 4 },
+            { "type": "dimmer", "key": "fan", "pin": 7 },
+        ]));
+        let out = sync(&edited, &generate_regions(&with_two), is_structural);
+        assert!(out.contains("myCustomTick();"), "user code preserved");
+        assert!(out.contains("// hand-tuned"), "edit to generated code preserved");
+        assert!(out.contains("dev.addDimmer(\"fan\", 7);"), "new component inserted");
+    }
+
+    #[test]
+    fn startup_rules_are_emitted_into_the_components_region() {
+        let c = cfg(json!([{
+            "type": "toggle", "key": "led", "pin": 4,
+            "startup": {
+                "tz": "GMT0BST,M3.5.0/1,M10.5.0",
+                "fallback": "ON",
+                "rules": [
+                    { "from": "18:00", "to": "23:30", "value": "ON" },
+                    { "from": "23:30", "to": "18:00", "value": "OFF" },
+                ],
+            },
+        }]));
+        let out = render(&c);
+        assert!(out.contains("dev.addStartupRule(\"led\", \"18:00\", \"23:30\", \"ON\");"));
+        assert!(out.contains("dev.addStartupRule(\"led\", \"23:30\", \"18:00\", \"OFF\");"));
+        assert!(out.contains("dev.setStartupFallback(\"led\", \"ON\");"));
+        // Registration must come before the rule that refers to it.
+        assert!(
+            out.find("dev.addToggle(\"led\"").unwrap() < out.find("dev.addStartupRule").unwrap()
+        );
+    }
+
+    #[test]
+    fn timezone_is_set_before_bringup() {
+        let mut c = cfg(json!([{ "type": "toggle", "key": "led", "pin": 4 }]));
+        c["tz"] = json!("EST5EDT,M3.2.0,M11.1.0");
+        let out = render(&c);
+        assert!(out.contains("dev.setTimezone(\"EST5EDT,M3.2.0,M11.1.0\");"));
+        assert!(out.find("dev.setTimezone").unwrap() < out.find("dev.begin();").unwrap());
+    }
+
+    #[test]
+    fn timezone_defaults_to_utc_when_absent() {
+        let out = render(&cfg(json!([])));
+        assert!(out.contains("dev.setTimezone(\"UTC0\");"));
+    }
+
+    #[test]
+    fn ac_startup_payload_is_escaped() {
+        let c = cfg(json!([{
+            "type": "ac", "key": "ac", "pin": 23,
+            "startup": { "rules": [
+                { "from": "00:00", "to": "00:00", "value": "{\"power\":\"OFF\"}" },
+            ]},
+        }]));
+        let out = render(&c);
+        assert!(out.contains(r#"dev.addStartupRule("ac", "00:00", "00:00", "{\"power\":\"OFF\"}");"#));
+    }
+
+    #[test]
+    fn components_without_startup_config_emit_no_rules() {
+        let out = render(&cfg(json!([{ "type": "toggle", "key": "led", "pin": 4 }])));
+        assert!(!out.contains("addStartupRule"));
+        assert!(!out.contains("setStartupFallback"));
+    }
+
+    #[test]
+    fn editing_a_schedule_rewrites_only_that_components_region() {
+        let before = cfg(json!([
+            { "type": "toggle", "key": "led", "pin": 4 },
+            { "type": "dimmer", "key": "fan", "pin": 7 },
+        ]));
+        let edited = render(&before).replace(
+            "  // Your loop code here (runs continuously).",
+            "  myCustomTick();  // user edit",
+        );
+
+        let after = cfg(json!([
+            { "type": "toggle", "key": "led", "pin": 4,
+              "startup": { "rules": [{ "from": "18:00", "to": "23:00", "value": "ON" }] } },
+            { "type": "dimmer", "key": "fan", "pin": 7 },
+        ]));
+        let out = sync(&edited, &generate_regions(&after), is_structural);
+
+        assert!(out.contains("dev.addStartupRule(\"led\", \"18:00\", \"23:00\", \"ON\");"));
+        assert!(out.contains("myCustomTick();"), "user code preserved");
+        assert!(out.contains("dev.addDimmer(\"fan\", 7);"), "other component untouched");
+    }
+
+    /// Pins the app→codegen contract with config captured verbatim from the
+    /// editor in a browser (Asia/Jerusalem, a toggle with an evening window and
+    /// a wrap-midnight night window). If the UI's shape drifts, this fails.
+    #[test]
+    fn config_captured_from_the_editor_renders() {
+        // r##"…"## because the colour literal contains `"#`, which would close a
+        // plain raw string early.
+        let component: Value = serde_json::from_str(
+            r##"{
+              "color": "#a78bfa",
+              "pin": 4,
+              "startup": {
+                "tz": "STD-2DST-3,M3.4.4/26,M10.5.0",
+                "fallback": "ON",
+                "rules": [
+                  { "from": "18:00", "to": "23:00", "value": "ON" },
+                  { "from": "23:00", "to": "06:00", "value": "OFF" }
+                ]
+              }
+            }"##,
+        )
+        .unwrap();
+
+        // What build_config_json makes of that row.
+        let mut entry = json!({ "type": "toggle", "key": "led", "pin": 4, "activeLow": false });
+        entry["startup"] = component["startup"].clone();
+        let mut cfg = cfg(json!([entry]));
+        cfg["tz"] = component["startup"]["tz"].clone();
+
+        let out = render(&cfg);
+        assert!(out.contains(r#"dev.setTimezone("STD-2DST-3,M3.4.4/26,M10.5.0");"#));
+        assert!(out.contains(r#"dev.addStartupRule("led", "18:00", "23:00", "ON");"#));
+        assert!(out.contains(r#"dev.addStartupRule("led", "23:00", "06:00", "OFF");"#));
+        assert!(out.contains(r#"dev.setStartupFallback("led", "ON");"#));
+        // And the whole thing is still a fixed point of a sync.
+        assert_eq!(out, sync(&out, &generate_regions(&cfg), is_structural));
+    }
+
+    #[test]
+    fn clearing_a_schedule_removes_its_region() {
+        let with = cfg(json!([{
+            "type": "toggle", "key": "led", "pin": 4,
+            "startup": { "rules": [{ "from": "18:00", "to": "23:00", "value": "ON" }] },
+        }]));
+        let seed = render(&with);
+        assert!(seed.contains("addStartupRule"));
+
+        let without = cfg(json!([{ "type": "toggle", "key": "led", "pin": 4 }]));
+        let out = sync(&seed, &generate_regions(&without), is_structural);
+        assert!(!out.contains("addStartupRule"), "emptied schedule is gone");
+        assert!(!out.contains("id=cst:led"), "and so is its region");
+        assert!(out.contains("dev.addToggle(\"led\", 4"), "component itself stays");
+    }
+
+    #[test]
+    fn clock_region_is_added_to_a_sketch_that_predates_it() {
+        // A sketch seeded before startup states existed: no `clock` region.
+        let c = cfg(json!([{ "type": "toggle", "key": "led", "pin": 4 }]));
+        let legacy = render(&c).replace(
+            &crate::ota::regions::wrap("clock", "  dev.setTimezone(\"UTC0\");"),
+            "",
+        );
+        assert!(!legacy.contains("setTimezone"), "precondition: region removed");
+
+        let out = sync(&legacy, &generate_regions(&c), is_structural);
+        assert!(out.contains("dev.setTimezone(\"UTC0\");"), "clock region inserted");
+        // It must land inside setup(), before begin() — not at file scope.
+        let tz = out.find("dev.setTimezone").unwrap();
+        assert!(out.find("void setup(").unwrap() < tz);
+        assert!(tz < out.find("dev.begin();").unwrap());
+    }
+
+    #[test]
+    fn removing_a_component_drops_only_its_region() {
+        let two = cfg(json!([
+            { "type": "toggle", "key": "led", "pin": 4 },
+            { "type": "dimmer", "key": "fan", "pin": 7 },
+        ]));
+        let seed = render(&two);
+        let one = cfg(json!([{ "type": "toggle", "key": "led", "pin": 4 }]));
+        let out = sync(&seed, &generate_regions(&one), is_structural);
+        assert!(!out.contains("dev.addDimmer"), "removed component gone");
+        assert!(out.contains("dev.addToggle(\"led\", 4"), "kept component stays");
+    }
+}
+
+

@@ -13,10 +13,21 @@
 #define NEXORA_MAX_COMPONENTS 16
 #endif
 
+// Startup rules across all components (see NexoraSchedule.h).
+#ifndef NEXORA_MAX_STARTUP_RULES
+#define NEXORA_MAX_STARTUP_RULES 24
+#endif
+
+// Below this the system clock is uninitialised rather than merely wrong.
+// Matches the threshold NTP sync waits on (2023-11-14).
+#ifndef NEXORA_TIME_VALID_EPOCH
+#define NEXORA_TIME_VALID_EPOCH 1700000000UL
+#endif
+
 namespace nexora {
 
 // Component kinds — 1:1 with the web app's ComponentType.
-enum class ComponentType : uint8_t { Toggle, Sensor, Gauge, AC, TV };
+enum class ComponentType : uint8_t { Toggle, Sensor, Gauge, AC, TV, Dimmer, Rgb };
 
 // How a Sensor/Gauge reads its value.
 enum class SensorType : uint8_t { Analog, DHT11, DHT22, DS18B20, SHTC3 };
@@ -46,7 +57,7 @@ using TvHandler = std::function<void(const TvCommand&)>;
 struct Component {
   ComponentType type = ComponentType::Toggle;
   String        key;                          // topic suffix, e.g. "led", "temp", "ac"
-  uint8_t       pin = 0;                      // relay pin / sensor pin / IR pin
+  uint8_t       pin = 0;                      // relay pin / sensor pin / IR pin / Dimmer PWM pin / Rgb red pin
   bool          activeLow = false;            // Toggle: drive LOW for "ON" (e.g. C3 onboard LED)
   SensorType    sensor = SensorType::Analog;  // Sensor/Gauge only
   AcHandler     ac;                           // AC only
@@ -55,6 +66,9 @@ struct Component {
   uint8_t       sdaPin = 0;
   uint8_t       sclPin = 0;
   bool          shtc3Humidity = false;        // false = temperature output, true = humidity
+  // Rgb only — green/blue PWM pins (red uses `pin` above)
+  uint8_t       pinG = 0;
+  uint8_t       pinB = 0;
 };
 
 // A physical button that toggles a registered component (not visible in the UI).
@@ -87,6 +101,16 @@ struct DeviceOptions {
 
   uint32_t sensorIntervalMs = 15000; // how often sensors publish
   uint32_t reconnectDelayMs = 2000;
+
+  // How often the wall clock is checkpointed to NVS so that startup rules still
+  // have a time reference after a power cut (see NexoraSchedule.h). Longer =
+  // less flash wear, but the restored clock lags by up to this much.
+  //
+  // 0 means "use the default", not "disable" — the generated sketch builds this
+  // struct with designated initializers, where an omitted member is
+  // zero-initialised rather than taking the value below, and silently disabled
+  // checkpointing would look exactly like the feature not working.
+  uint32_t clockPersistMs = 600000; // 10 minutes
 
   // Optional status LED for at-a-glance diagnostics (great on bare boards):
   //   fast blink = connecting Wi-Fi, slow blink = Wi-Fi up / MQTT down, solid = connected.

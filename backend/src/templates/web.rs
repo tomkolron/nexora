@@ -204,8 +204,7 @@ pub async fn delete_template_api(
         Err(r) => return r,
     };
     let template_id = path.into_inner();
-    // Unassign integration devices so they survive room deletion.
-    crate::integrations::db::unassign_integration_devices_from_room(conn, &template_id).ok();
+    // delete_template unassigns attached devices + integration devices itself.
     match delete_template(conn, &template_id, &user.id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {

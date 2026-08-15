@@ -70,6 +70,7 @@ NexoraDevice::NexoraDevice(const DeviceOptions& opts)
   if (_opts.fwVersion == nullptr)   _opts.fwVersion = "0.0.0";
   if (_opts.sensorIntervalMs == 0)  _opts.sensorIntervalMs = 15000;
   if (_opts.reconnectDelayMs == 0)  _opts.reconnectDelayMs = 2000;
+  if (_opts.clockPersistMs   == 0)  _opts.clockPersistMs = 600000;
 }
 
 // ── Bridge ────────────────────────────────────────────────────────────────────
@@ -80,6 +81,26 @@ void NexoraDevice::enableBridge() {
 
 void NexoraDevice::enableLan() {
   if (!_lan) _lan = new NexoraLan(*this);
+}
+
+// ── Startup states ────────────────────────────────────────────────────────────
+// The schedule is allocated on first use, so a device with no rules configured
+// pays nothing for the feature.
+
+void NexoraDevice::setTimezone(const char* posixTz) {
+  if (!_schedule) _schedule = new NexoraSchedule(*this);
+  _schedule->setTimezone(posixTz);
+}
+
+bool NexoraDevice::addStartupRule(const String& key, const String& from, const String& to,
+                                  const String& value) {
+  if (!_schedule) _schedule = new NexoraSchedule(*this);
+  return _schedule->addRule(key, from, to, value);
+}
+
+void NexoraDevice::setStartupFallback(const String& key, const String& value) {
+  if (!_schedule) _schedule = new NexoraSchedule(*this);
+  _schedule->setFallback(key, value);
 }
 
 // ── Component registration ────────────────────────────────────────────────────
@@ -123,6 +144,14 @@ void NexoraDevice::addTV(const String& key, uint8_t irPin, TvHandler handler) {
   Component c; c.type = ComponentType::TV; c.key = key; c.pin = irPin; c.tv = handler;
   registerComponent(c);
 }
+void NexoraDevice::addDimmer(const String& key, uint8_t pin) {
+  Component c; c.type = ComponentType::Dimmer; c.key = key; c.pin = pin;
+  registerComponent(c);
+}
+void NexoraDevice::addRgb(const String& key, uint8_t rPin, uint8_t gPin, uint8_t bPin) {
+  Component c; c.type = ComponentType::Rgb; c.key = key; c.pin = rPin; c.pinG = gPin; c.pinB = bPin;
+  registerComponent(c);
+}
 
 // ── Topic helpers ─────────────────────────────────────────────────────────────
 
@@ -142,6 +171,31 @@ void NexoraDevice::begin() {
   Serial.printf("\n[nexora] NexoraDevice fw=%s\n", _opts.fwVersion);
 
   if (_opts.statusLedPin >= 0) { pinMode(_opts.statusLedPin, OUTPUT); setLed(false); }
+
+  // Drive toggle pins as outputs (default OFF, honoring active-low); sensors as inputs.
+  // Done before anything network-shaped: pin state is the one thing that must not
+  // wait on credentials, a broker, or a router that hasn't finished booting.
+  for (size_t i = 0; i < _count; i++) {
+    const Component& c = _components[i];
+    if (c.type == ComponentType::Toggle) {
+      pinMode(c.pin, OUTPUT);
+      digitalWrite(c.pin, c.activeLow ? HIGH : LOW); // OFF
+    } else if (c.type == ComponentType::Sensor || c.type == ComponentType::Gauge) {
+      pinMode(c.pin, INPUT);
+    } else if (c.type == ComponentType::Dimmer) {
+      pinMode(c.pin, OUTPUT);
+      analogWrite(c.pin, 0);
+    } else if (c.type == ComponentType::Rgb) {
+      pinMode(c.pin, OUTPUT); pinMode(c.pinG, OUTPUT); pinMode(c.pinB, OUTPUT);
+      analogWrite(c.pin, 0); analogWrite(c.pinG, 0); analogWrite(c.pinB, 0);
+    }
+  }
+
+  // Baked-in time-of-day states, applied off the restored clock. This runs even
+  // when the device is about to drop into BLE provisioning below: an unclaimed
+  // or de-provisioned device is exactly the one that most needs its lights to
+  // come on by itself.
+  if (_schedule) _schedule->applyAtBoot();
 
   // ── Resolve credentials (NVS from BLE provisioning > compiled-in opts) ──────
   // All five fields are loaded here; NVS wins when present (set by NexoraBLEProv).
@@ -192,17 +246,6 @@ void NexoraDevice::begin() {
     return; // unreachable — run() calls ESP.restart()
   }
 
-  // Drive toggle pins as outputs (default OFF, honoring active-low); sensors as inputs.
-  for (size_t i = 0; i < _count; i++) {
-    const Component& c = _components[i];
-    if (c.type == ComponentType::Toggle) {
-      pinMode(c.pin, OUTPUT);
-      digitalWrite(c.pin, c.activeLow ? HIGH : LOW); // OFF
-    } else if (c.type == ComponentType::Sensor || c.type == ComponentType::Gauge) {
-      pinMode(c.pin, INPUT);
-    }
-  }
-
   // Infer TLS from the resolved port (standard MQTT convention: 8883 = MQTTS, 1883 = plain).
   // Falls back to compiled-in opts only for non-standard ports so that BLE-provisioned
   // devices automatically use the right transport without a separate TLS characteristic.
@@ -231,6 +274,11 @@ void NexoraDevice::begin() {
 
 void NexoraDevice::loop() {
   updateStatusLed();
+
+  // Ahead of the Wi-Fi gate: checkpointing the clock is the one thing that has
+  // to keep happening while the link is down, since that checkpoint is what the
+  // next cold boot reads.
+  if (_schedule) _schedule->loop();
 
   // Wi-Fi gate — everything downstream needs the link. Non-blocking so a bare
   // board (or a flaky network) keeps running, blinking, and logging.
@@ -291,7 +339,7 @@ void NexoraDevice::onWifiConnected() {
   if (_lan) {
     // Build caps string from registered components
     String caps;
-    bool hasToggle = false, hasSensor = false, hasAc = false, hasTv = false;
+    bool hasToggle = false, hasSensor = false, hasAc = false, hasTv = false, hasDimmer = false, hasRgb = false;
     for (size_t i = 0; i < _count; i++) {
       switch (_components[i].type) {
         case ComponentType::Toggle: hasToggle = true; break;
@@ -299,12 +347,16 @@ void NexoraDevice::onWifiConnected() {
         case ComponentType::Gauge:  hasSensor = true; break;
         case ComponentType::AC:     hasAc = true; break;
         case ComponentType::TV:     hasTv = true; break;
+        case ComponentType::Dimmer: hasDimmer = true; break;
+        case ComponentType::Rgb:    hasRgb = true; break;
       }
     }
     if (hasToggle) caps += "toggle,";
     if (hasSensor) caps += "sensor,";
     if (hasAc)     caps += "ac,";
     if (hasTv)     caps += "tv,";
+    if (hasDimmer) caps += "dimmer,";
+    if (hasRgb)    caps += "rgb,";
     if (caps.endsWith(",")) caps.remove(caps.length() - 1);
 
     _lan->begin(_deviceId, _userId, _mqttSecret, _opts.fwVersion, caps.c_str());
@@ -317,8 +369,13 @@ void NexoraDevice::syncTime() {
   configTime(0, 0, "pool.ntp.org", "time.google.com");
   Serial.print("[nexora] syncing time");
   time_t now = time(nullptr);
-  for (int i = 0; i < 40 && now < 1700000000; i++) { delay(250); Serial.print('.'); now = time(nullptr); }
+  for (int i = 0; i < 40 && now < (time_t)NEXORA_TIME_VALID_EPOCH; i++) {
+    delay(250); Serial.print('.'); now = time(nullptr);
+  }
   Serial.printf("\n[nexora] time: %ld\n", (long)now);
+  // configTime() overwrites TZ, and the real time may disagree with the clock
+  // the startup rules were evaluated against — the schedule handles both.
+  if (_schedule && now >= (time_t)NEXORA_TIME_VALID_EPOCH) _schedule->onTimeSynced();
 }
 
 void NexoraDevice::reconnect() {
@@ -339,6 +396,9 @@ void NexoraDevice::reconnect() {
     // Report identity/version (retained so the dashboard always knows the build).
     _client.publish(topic("fw").c_str(), _opts.fwVersion, true);
     _client.publish(topic("status").c_str(), "online", true);
+    // Anything driven while the broker was unreachable — a startup rule, a LAN
+    // command, a button — is invisible to the app until we say so.
+    republishStates();
   } else {
     Serial.printf("failed rc=%d\n", _client.state());
     _mqttFailCount++;
@@ -357,6 +417,8 @@ void NexoraDevice::subscribeAll() {
     const Component& c = _components[i];
     switch (c.type) {
       case ComponentType::Toggle:
+      case ComponentType::Dimmer:
+      case ComponentType::Rgb:
         _client.subscribe(topic(c.key + "_cmd").c_str());
         break;
       case ComponentType::AC:
@@ -404,25 +466,16 @@ void NexoraDevice::handleCommand(const String& suffix, const String& msg) {
   for (size_t i = 0; i < _count; i++) {
     const Component& c = _components[i];
 
-    if (c.type == ComponentType::Toggle && suffix == c.key + "_cmd") {
-      bool on = (msg == "ON");
-      digitalWrite(c.pin, (on != c.activeLow) ? HIGH : LOW);
-      publishState(c.key, on ? "ON" : "OFF"); // echo for the app
-      return;
-    }
+    bool simple = c.type == ComponentType::Toggle
+               || c.type == ComponentType::Dimmer
+               || c.type == ComponentType::Rgb;
 
-    if (c.type == ComponentType::AC && suffix == c.key + "/ac_cmd") {
-      // Whole AC state arrives as one JSON message → one IR frame (one beep).
-      JsonDocument doc;
-      if (deserializeJson(doc, msg)) return;
-      AcState s;
-      s.power = (const char*)(doc["power"] | "OFF");
-      s.temp  = doc["temp"] | 22;
-      s.mode  = (const char*)(doc["mode"] | "Cool");
-      s.fan   = (const char*)(doc["fan"] | "Auto");
-      s.swing = (const char*)(doc["swing"] | "Off");
-      if (c.ac) c.ac(s);   // user-supplied IR transmission
-      echoAc(c, s);        // echo individual state topics for the app
+    if ((simple && suffix == c.key + "_cmd") ||
+        (c.type == ComponentType::AC && suffix == c.key + "/ac_cmd")) {
+      // A command outranks any baked-in startup rule from here on: the schedule
+      // will not re-apply over a component the user has actually touched.
+      _userCommanded[i] = true;
+      actuate(c, i, msg);
       return;
     }
 
@@ -432,10 +485,98 @@ void NexoraDevice::handleCommand(const String& suffix, const String& msg) {
       else if (suffix == c.key + "/volume_cmd") kind = "volume";
       else if (suffix == c.key + "/app_cmd")    kind = "app";
       if (kind) {
+        _userCommanded[i] = true;
         if (c.tv) c.tv(TvCommand{ String(kind), msg });
         publishState(c.key + "/" + kind, msg); // echo
         return;
       }
+    }
+  }
+}
+
+// Parse the whole-AC-state JSON the app and the startup rules both speak.
+static bool parseAcState(const String& json, AcState& s) {
+  JsonDocument doc;
+  if (deserializeJson(doc, json)) return false;
+  s.power = (const char*)(doc["power"] | "OFF");
+  s.temp  = doc["temp"] | 22;
+  s.mode  = (const char*)(doc["mode"] | "Cool");
+  s.fan   = (const char*)(doc["fan"] | "Auto");
+  s.swing = (const char*)(doc["swing"] | "Off");
+  return true;
+}
+
+bool NexoraDevice::actuate(const Component& c, size_t idx, const String& value) {
+  switch (c.type) {
+    case ComponentType::Toggle: {
+      bool on = (value == "ON");
+      digitalWrite(c.pin, (on != c.activeLow) ? HIGH : LOW);
+      _lastState[idx] = on ? "ON" : "OFF";
+      publishState(c.key, _lastState[idx]); // echo for the app
+      return true;
+    }
+
+    case ComponentType::Dimmer: {
+      int pct = constrain(value.toInt(), 0, 100);
+      analogWrite(c.pin, map(pct, 0, 100, 0, 255));
+      _lastState[idx] = String(pct);
+      publishState(c.key, _lastState[idx]); // echo for the app
+      return true;
+    }
+
+    case ComponentType::Rgb: {
+      // value is "#RRGGBB"
+      long hex = strtol(value.c_str() + (value.startsWith("#") ? 1 : 0), nullptr, 16);
+      analogWrite(c.pin,  (hex >> 16) & 0xFF);
+      analogWrite(c.pinG, (hex >> 8)  & 0xFF);
+      analogWrite(c.pinB, hex & 0xFF);
+      _lastState[idx] = value;
+      publishState(c.key, value); // echo for the app
+      return true;
+    }
+
+    case ComponentType::AC: {
+      // Whole AC state arrives as one JSON message → one IR frame (one beep).
+      AcState s;
+      if (!parseAcState(value, s)) return false;
+      _lastState[idx] = value;
+      if (c.ac) c.ac(s);   // user-supplied IR transmission
+      echoAc(c, s);        // echo individual state topics for the app
+      return true;
+    }
+
+    default:
+      return false; // sensors publish, TVs are stateless commands
+  }
+}
+
+int NexoraDevice::indexOf(const String& key) const {
+  for (size_t i = 0; i < _count; i++) {
+    if (_components[i].key == key) return (int)i;
+  }
+  return -1;
+}
+
+bool NexoraDevice::applyState(const String& key, const String& value) {
+  int idx = indexOf(key);
+  if (idx < 0) return false;
+  return actuate(_components[idx], (size_t)idx, value);
+}
+
+bool NexoraDevice::userCommanded(const String& key) const {
+  int idx = indexOf(key);
+  return idx >= 0 && _userCommanded[idx];
+}
+
+void NexoraDevice::republishStates() {
+  for (size_t i = 0; i < _count; i++) {
+    if (_lastState[i].length() == 0) continue;
+    const Component& c = _components[i];
+    if (c.type == ComponentType::AC) {
+      AcState s;
+      if (parseAcState(_lastState[i], s)) echoAc(c, s);
+    } else {
+      publishState(c.key, _lastState[i]);
     }
   }
 }

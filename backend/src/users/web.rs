@@ -1,7 +1,6 @@
 use actix_web::{
-    HttpRequest, HttpResponse,
-    cookie::{Cookie, SameSite, time::Duration},
-    web,
+    cookie::{time::Duration, Cookie, SameSite},
+    web, HttpRequest, HttpResponse,
 };
 use diesel::sqlite::SqliteConnection;
 use log::{error, info};
@@ -274,7 +273,7 @@ pub async fn google_auth_callback(
 
         // Primary redirect: intent:// URL that Chrome follows without a user gesture.
         let intent_url = format!(
-            "intent://callback?code={code}#Intent;scheme=com.nexora.app;package=com.nexora.app;S.browser_fallback_url=https%3A%2F%2Fnexora.app;end"
+            "intent://callback?code={code}#Intent;scheme=com.nexora.app;package=com.nexora.app;S.browser_fallback_url=https%3A%2F%2Fmqtt.trackbudget.app;end"
         );
         // Fallback deep-link for non-Chrome browsers (Firefox, etc.) or manual tap.
         let deep_link = format!("com.nexora.app://callback?code={code}");

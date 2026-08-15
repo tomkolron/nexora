@@ -6,7 +6,8 @@ import CommandModal from '@/components/CommandModal';
 import { CommandGlyph } from '@/components/CommandIcons';
 import { useIsWide } from '@/hooks/useIsWide';
 import {
-  DeviceDashboard, getDeviceDashboard, listDevices, listTemplates, Template, useGetUser,
+  DeviceDashboard, ManagedDevice, getDeviceDashboard, listDevices, listTemplates,
+  sortRoomDevices, Template, useGetUser,
 } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
 import {
@@ -20,6 +21,8 @@ export default function CommandsPage() {
 
   const [rooms, setRooms] = useState<Template[]>([]);
   const [dashboards, setDashboards] = useState<Record<string, DeviceDashboard>>({});
+  const [managedDevices, setManagedDevices] = useState<ManagedDevice[]>([]);
+  const [deviceSeedStates, setDeviceSeedStates] = useState<Record<string, Record<string, string>>>({});
   const [loading, setLoading] = useState(true);
 
   const [commands, setCommands] = useState<Command[]>([]);
@@ -34,16 +37,22 @@ export default function CommandsPage() {
   const loadCatalog = () => Promise.all([listTemplates(), listDevices()])
     .then(async ([tmpls, devices]) => {
       setRooms(tmpls);
-      const results = await Promise.allSettled(devices.map(d => getDeviceDashboard(d.id)));
+      // Oldest-first so each room's board is its default device (matches dashboard).
+      const sorted = sortRoomDevices(devices);
+      setManagedDevices(sorted);
+      const results = await Promise.allSettled(sorted.map(d => getDeviceDashboard(d.id)));
       const boardMap: Record<string, DeviceDashboard> = {};
+      const seedMap: Record<string, Record<string, string>> = {};
       results.forEach(r => {
         if (r.status === 'fulfilled') {
           const board = r.value;
+          seedMap[board.device.id] = board.states;
           const tid = board.device.template_id;
           if (tid && !boardMap[tid]) boardMap[tid] = board;
         }
       });
       setDashboards(boardMap);
+      setDeviceSeedStates(seedMap);
     });
 
   const loadCommands = () =>
@@ -73,12 +82,24 @@ export default function CommandsPage() {
 
   useEffect(() => () => { if (appliedTimer.current) clearTimeout(appliedTimer.current); }, []);
 
-  const catalog = useMemo(() => buildCatalog(rooms, dashboards), [rooms, dashboards]);
+  const roomDevicesByTemplate = useMemo(() => {
+    const map: Record<string, ManagedDevice[]> = {};
+    for (const d of managedDevices) {
+      if (!d.template_id) continue;
+      (map[d.template_id] ??= []).push(d); // managedDevices is already oldest-first
+    }
+    return map;
+  }, [managedDevices]);
+
+  const catalog = useMemo(
+    () => buildCatalog(rooms, dashboards, roomDevicesByTemplate),
+    [rooms, dashboards, roomDevicesByTemplate]
+  );
   const flatCatalog = useMemo(() => flattenCatalog(catalog), [catalog]);
 
   const getState = (deviceId: string, topicSuffix: string): string | undefined =>
     messages[`home/${user?.id}/devices/${deviceId}/${topicSuffix}`]
-    ?? dashboards[Object.keys(dashboards).find(k => dashboards[k].device.id === deviceId) ?? '']?.states[topicSuffix];
+    ?? deviceSeedStates[deviceId]?.[topicSuffix];
 
   const sendCommand = (deviceId: string, cmdSuffix: string, value: string) => {
     if (!user) return;
