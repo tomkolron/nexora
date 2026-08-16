@@ -6,6 +6,17 @@
 #include <Preferences.h>
 #include <time.h>
 
+// SNTP's sync status is the only trustworthy "has the clock been set from the
+// network" signal. Guarded because the header moved between ESP32 core versions;
+// without it we fall back to detecting the step change a sync produces.
+#if __has_include(<esp_sntp.h>)
+#include <esp_sntp.h>
+#define NEXORA_HAS_ESP_SNTP 1
+#elif __has_include(<sntp.h>)
+#include <sntp.h>
+#define NEXORA_HAS_ESP_SNTP 1
+#endif
+
 // Optional sensor drivers — compiled in only if the libraries are installed.
 #if __has_include(<DHT.h>)
 #include <DHT.h>
@@ -59,6 +70,27 @@ static void shtc3Refresh(uint8_t sda, uint8_t scl) {
 #endif
 static void mqttTrampoline(char* topic, uint8_t* payload, unsigned int length) {
   if (s_self) s_self->onMqttMessage(topic, payload, length);
+}
+
+// Has SNTP actually set the clock from the network?
+//
+// "The clock looks plausible" is not the same question, and answering that one
+// instead is what made a restored clock masquerade as an authoritative sync.
+// `baseline`/`startedMs` describe the clock just before configTime() so the
+// fallback path can spot the step change a real sync produces.
+static bool timeIsSynced(time_t baseline, uint32_t startedMs) {
+#ifdef NEXORA_HAS_ESP_SNTP
+  (void)baseline; (void)startedMs;
+  return sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED;
+#else
+  time_t now = time(nullptr);
+  if (now < (time_t)NEXORA_TIME_VALID_EPOCH) return false;
+  // Coming up from 1970 is unambiguous.
+  if (baseline < (time_t)NEXORA_TIME_VALID_EPOCH) return true;
+  // Otherwise a sync is the clock departing from where free running would leave it.
+  long expected = (long)baseline + (long)((millis() - startedMs) / 1000);
+  return labs((long)now - expected) > 2;
+#endif
 }
 
 NexoraDevice::NexoraDevice(const DeviceOptions& opts)
@@ -366,16 +398,31 @@ void NexoraDevice::onWifiConnected() {
 // Correct wall-clock time is required for TLS certificate validity checks and
 // for the OTA manifest expiry.
 void NexoraDevice::syncTime() {
+  const time_t baseline = time(nullptr);
+  const uint32_t startedMs = millis();
   configTime(0, 0, "pool.ntp.org", "time.google.com");
+  // configTime() sets TZ to UTC; put ours back before anything reads local time.
+  if (_schedule) _schedule->applyTimezone();
+
   Serial.print("[nexora] syncing time");
-  time_t now = time(nullptr);
-  for (int i = 0; i < 40 && now < (time_t)NEXORA_TIME_VALID_EPOCH; i++) {
-    delay(250); Serial.print('.'); now = time(nullptr);
+
+  // Wait on SNTP's own status, not on the clock merely *looking* plausible.
+  // A clock restored from NVS is already past the validity threshold, so a
+  // value-based test returns instantly and hands the schedule a stale estimate
+  // labelled as authoritative — which is exactly the bug this replaced.
+  bool synced = false;
+  for (int i = 0; i < 40 && !synced; i++) {
+    delay(250);
+    Serial.print('.');
+    synced = timeIsSynced(baseline, startedMs);
   }
-  Serial.printf("\n[nexora] time: %ld\n", (long)now);
-  // configTime() overwrites TZ, and the real time may disagree with the clock
-  // the startup rules were evaluated against — the schedule handles both.
-  if (_schedule && now >= (time_t)NEXORA_TIME_VALID_EPOCH) _schedule->onTimeSynced();
+
+  time_t now = time(nullptr);
+  Serial.printf("\n[nexora] time: %ld%s\n", (long)now, synced ? "" : "  (NTP did not answer)");
+
+  // Only a real sync may correct the startup states; a stale restored clock
+  // must keep its "restored" standing so a later sync can still fix it.
+  if (_schedule && synced) _schedule->onTimeSynced();
 }
 
 void NexoraDevice::reconnect() {

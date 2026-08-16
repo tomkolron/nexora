@@ -96,12 +96,15 @@ public:
   /// Called after a successful NTP sync so the clock can be re-checked.
   void onTimeSynced();
 
+  /// Re-assert the TZ environment. configTime() sets TZ itself, so this has to
+  /// run after every call to it or local-time rules get evaluated against UTC.
+  void applyTimezone() const;
+
   ClockSource source() const { return _source; }
   /// Local minutes since midnight, or -1 when the clock is unknown.
   int nowMinutes() const;
 
 private:
-  void applyTimezone() const;
   void apply(bool skipUserCommanded);
   bool valueFor(const String& key, int nowMin, String& out) const;
   void checkpointClock();
