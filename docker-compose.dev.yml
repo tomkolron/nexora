@@ -17,8 +17,10 @@ services:
 
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      # Root context: the crate depends on shared/nexora-types by path.
+      # backend/Dockerfile.dockerignore narrows it back down.
+      context: .
+      dockerfile: backend/Dockerfile
     ports:
       - "8080:8080"
     depends_on:
@@ -37,6 +39,10 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
       REDIRECT_URI: ${REDIRECT_URI:-http://localhost:8080/auth/google/callback}
+      # Password-less login for local dev / demo recordings: typing an email is
+      # enough to get a session (account is created on first use). Off unless
+      # set — never enable on a public deployment.
+      NEXORA_DEV_LOGIN: ${NEXORA_DEV_LOGIN:-true}
       # OTA: where firmware is stored + the URL the device downloads from.
       # Must be the Mac's LAN IP (the device reaches the backend there), not localhost.
       NEXORA_FIRMWARE_DIR: /data/firmware
@@ -52,6 +58,15 @@ services:
       # Native MQTT URL returned to the Tauri app. Build scripts override this
       # to point at the local broker so the APK uses the same broker as the web app.
       NEXORA_MQTT_URL: ${NEXORA_MQTT_URL:-mqtts://iot.trackbudget.app:8883}
+      # Presence detection (backend/src/presence/config.rs). Listed here so they
+      # can be set in .env.development — without a passthrough the container
+      # never sees them and the defaults are the only reachable values.
+      # Worth lowering while testing with scripts/fake-probe-node: the shipped
+      # numbers are tuned for a house, where a five-minute wait costs nothing.
+      PRESENCE_POLL_HOME_SECS: ${PRESENCE_POLL_HOME_SECS:-30}
+      PRESENCE_POLL_LEAVING_SECS: ${PRESENCE_POLL_LEAVING_SECS:-10}
+      PRESENCE_ARP_TIMEOUT_MS: ${PRESENCE_ARP_TIMEOUT_MS:-1500}
+      PRESENCE_MIN_ABSENCE_SECS: ${PRESENCE_MIN_ABSENCE_SECS:-300}
     volumes:
       - db_data_dev:/data
       - ./firmware:/firmware                     # library + build script + generated sketch
@@ -86,7 +101,9 @@ services:
         NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
         NEXT_PUBLIC_REDIRECT_SIGN_IN: http://localhost:3000
         NEXT_PUBLIC_REDIRECT_SIGN_OUT: http://localhost:3000
-        NEXT_PUBLIC_FORCE_CONNECTED: "false"
+        # Demo/dev: treat every device as connected so widgets stay live even
+        # with no ESP32 on the network. Set in .env.development.
+        NEXT_PUBLIC_FORCE_CONNECTED: "${NEXT_PUBLIC_FORCE_CONNECTED:-false}"
         NEXT_PUBLIC_DEVICE_MQTT_PORT: "1883"
         NEXT_PUBLIC_DEVICE_MQTT_BROKER: ${NEXORA_DEVICE_BROKER:-192.168.1.38}
         NEXT_PUBLIC_RELEASES_MANIFEST_URL: ${NEXT_PUBLIC_RELEASES_MANIFEST_URL}

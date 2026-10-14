@@ -43,6 +43,7 @@ build:backend:
     - if: '$CI_COMMIT_BRANCH'
       changes:
         - backend/**/*
+        - shared/nexora-types/**/*
         - docker-compose.yml
         - docker-compose.dev.yml
         - .gitlab-ci.yml
@@ -52,7 +53,9 @@ build:backend:
     - IMAGE="$CI_REGISTRY_IMAGE/backend"
     - TAG="$CI_COMMIT_SHA"
     - LABEL_ARGS="--label org.opencontainers.image.source=$CI_PROJECT_URL --label org.opencontainers.image.revision=$CI_COMMIT_SHA --label nexora.managed=true"
-    - docker build --pull $LABEL_ARGS -t "$IMAGE:$TAG" backend
+    # Root context — the crate depends on shared/nexora-types by path.
+    # backend/Dockerfile.dockerignore narrows what is actually sent.
+    - docker build --pull $LABEL_ARGS -t "$IMAGE:$TAG" -f backend/Dockerfile .
     - docker push "$IMAGE:$TAG"
     - |
       if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then

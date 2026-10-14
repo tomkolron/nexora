@@ -10,12 +10,24 @@ const allLinks = [
   { href: '/rooms', label: 'Rooms' },
   { href: '/devices', label: 'Devices' },
   { href: '/integrations', label: 'Integrations' },
+  { href: '/automations', label: 'Automations' },
   { href: '/download', label: 'Download' },
 ];
 
-export default function NavBar({ hideDownload = false }: { hideDownload?: boolean }) {
+/**
+ * `showAutomations` is opt-in because the route only exists in the native app.
+ * Presence detection is Android-only for now — pairing needs a local address the
+ * browser cannot read — so linking it unconditionally would put a dead entry in
+ * the web build's nav.
+ */
+export default function NavBar(
+  { hideDownload = false, showAutomations = false }:
+  { hideDownload?: boolean; showAutomations?: boolean },
+) {
   const pathname = usePathname();
-  const links = hideDownload ? allLinks.filter(l => l.href !== '/download') : allLinks;
+  const links = allLinks.filter(l =>
+    (l.href !== '/download' || !hideDownload) &&
+    (l.href !== '/automations' || showAutomations));
   return (
     <nav style={{
       display: 'flex', alignItems: 'center',

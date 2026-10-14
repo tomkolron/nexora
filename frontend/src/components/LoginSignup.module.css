@@ -68,3 +68,71 @@
 .googleIcon {
   flex-shrink: 0;
 }
+
+/* ── Dev / demo login (NEXORA_DEV_LOGIN) ─────────────────────────────────── */
+
+.divider {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: -12px 0;
+  color: #6b7280;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+}
+
+.divider::before,
+.divider::after {
+  content: '';
+  flex: 1;
+  height: 2px;
+  background: #2c313c;
+}
+
+.devForm {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.devInput {
+  width: 100%;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 2px solid #2c313c;
+  background: #0e0f13;
+  color: #e8eaf0;
+  font-size: 15px;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  outline: none;
+  transition: border-color 0.18s ease;
+}
+
+.devInput::placeholder {
+  color: #6b7280;
+}
+
+.devInput:focus {
+  border-color: #a78bfa;
+}
+
+.devError {
+  margin: 0;
+  font-size: 13px;
+  color: #f87171;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  text-align: center;
+}
+
+.devHint {
+  margin: 0;
+  font-size: 12px;
+  color: #6b7280;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  text-align: center;
+}

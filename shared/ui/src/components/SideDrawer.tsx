@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { href: '/rooms', label: 'Rooms' },
   { href: '/devices', label: 'Devices' },
   { href: '/integrations', label: 'Integrations' },
+  { href: '/automations', label: 'Automations' },
   { href: '/download', label: 'Download' },
 ];
 
@@ -23,7 +24,11 @@ export function HamburgerIcon({ color = '#9aa1ad' }: { color?: string }) {
   );
 }
 
-export default function SideDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+/** `showAutomations` is opt-in — see the note on NavBar. */
+export default function SideDrawer(
+  { open, onClose, showAutomations = false }:
+  { open: boolean; onClose: () => void; showAutomations?: boolean },
+) {
   const pathname = usePathname();
   const router = useRouter();
   const [loading, setLoading] = useState(false);
@@ -78,7 +83,7 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
           >✕</button>
         </div>
         <nav style={{ flex: 1, padding: '8px 0', display: 'flex', flexDirection: 'column' }}>
-          {NAV_ITEMS.map(item => {
+          {NAV_ITEMS.filter(i => i.href !== '/automations' || showAutomations).map(item => {
             const active = pathname.startsWith(item.href);
             return (
               <NextLink

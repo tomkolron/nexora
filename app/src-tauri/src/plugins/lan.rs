@@ -287,6 +287,28 @@ async fn discovery_loop(inner: Arc<LanInner>, app: AppHandle) {
     }
 }
 
+/// This device's own address on the home network, if it has one.
+///
+/// An Android app cannot read its own MAC — `WifiManager.getMacAddress()` has
+/// returned the constant `02:00:00:00:00:00` since Android 6.0 and no permission
+/// lifts that — so pairing reports the one thing the app *can* see, and the ESP
+/// nodes resolve it to a hardware address by ARP.
+///
+/// Only RFC1918 addresses are returned. Anything else means the phone is not on
+/// the home LAN (mobile data, a VPN, or a link-local address with no lease), and
+/// reporting it would send the backend probing for something unreachable.
+#[tauri::command]
+pub fn lan_local_ip() -> Option<String> {
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| !i.is_loopback())
+        .find_map(|i| match i.addr {
+            if_addrs::IfAddr::V4(v4) if v4.ip.is_private() => Some(v4.ip.to_string()),
+            _ => None,
+        })
+}
+
 /// Returns all subnet-directed broadcast addresses for non-loopback IPv4 interfaces.
 /// Falls back to the limited broadcast (255.255.255.255) if none are found.
 /// On Android, 255.255.255.255 is often silently dropped by the WiFi stack; using

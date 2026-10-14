@@ -188,6 +188,36 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    presence_subjects (user_id, subject) {
+        user_id -> Text,
+        subject -> Text,
+        mac -> Text,
+        last_known_ip -> Text,
+        last_seen -> Nullable<Timestamp>,
+        state -> Text,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    presence_automations (user_id, subject) {
+        user_id -> Text,
+        subject -> Text,
+        enabled -> Bool,
+        turn_off_on_away -> Text,
+        turn_on_on_home -> Text,
+        away_delay_secs -> Integer,
+        require_dark -> Bool,
+        require_room_empty -> Bool,
+        latitude -> Nullable<Double>,
+        longitude -> Nullable<Double>,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::joinable!(presence_subjects -> users (user_id));
+diesel::joinable!(presence_automations -> users (user_id));
 diesel::joinable!(integrations -> users (user_id));
 diesel::joinable!(integration_devices -> integrations (integration_id));
 diesel::joinable!(integration_devices -> templates (room_id));
@@ -202,6 +232,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     integrations,
     managed_devices,
     ota_events,
+    presence_automations,
+    presence_subjects,
     sensor_readings,
     sync_tombstones,
     template_components,

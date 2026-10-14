@@ -10,7 +10,8 @@ const tabs = [
   { href: '/commands', label: 'Commands' },
 ];
 
-export default function MobileTabBar() {
+/** `showAutomations` is opt-in — see the note on NavBar. */
+export default function MobileTabBar({ showAutomations = false }: { showAutomations?: boolean }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
 
@@ -78,7 +79,7 @@ export default function MobileTabBar() {
           </span>
         </button>
       </div>
-      <SideDrawer open={open} onClose={() => setOpen(false)} />
+      <SideDrawer open={open} onClose={() => setOpen(false)} showAutomations={showAutomations} />
     </>
   );
 }

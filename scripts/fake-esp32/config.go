@@ -12,6 +12,9 @@ type config struct {
 	UserID     string   `json:"user_id"`
 	MqttSecret string   `json:"mqtt_secret"`
 	DeviceIDs  []string `json:"device_ids"`
+	// Display names, keyed by device id. Only -discover fills this in; devices
+	// added by hand are shown by id, as before.
+	DeviceNames map[string]string `json:"device_names,omitempty"`
 }
 
 func configPath() (string, error) {

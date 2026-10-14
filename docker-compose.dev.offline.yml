@@ -1,0 +1,16 @@
+# Dev compose — run with:
+# docker compose --env-file .env.development -f docker-compose.dev.offline.yml up -d --build
+
+services:
+  mosquitto:
+    image: iegomez/mosquitto-go-auth:latest
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - ./mosquitto/config/mosquitto.conf:/etc/mosquitto/mosquitto.conf
+    restart: unless-stopped
+
+volumes:
+  db_data_dev:
+  pio_cache:

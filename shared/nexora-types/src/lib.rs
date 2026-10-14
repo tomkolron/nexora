@@ -2,6 +2,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use ts_rs::TS;
 
+pub mod presence;
+
+pub use presence::{
+    ArpEntry, MacAddr, PresenceAutomation, PresenceState, PresenceSubject, ProbeCmd, ProbeReply,
+};
+
 // ── Rooms (called Templates in the backend DB) ────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -167,5 +173,11 @@ mod tests {
         MqttMessage::export_all().unwrap();
         SyncStatus::export_all().unwrap();
         BleDevice::export_all().unwrap();
+        MacAddr::export_all().unwrap();
+        ArpEntry::export_all().unwrap();
+        ProbeReply::export_all().unwrap();
+        PresenceState::export_all().unwrap();
+        PresenceSubject::export_all().unwrap();
+        PresenceAutomation::export_all().unwrap();
     }
 }

@@ -90,6 +90,105 @@ pub fn require_auth(req: &HttpRequest, conn: &mut SqliteConnection) -> Result<Us
     })))
 }
 
+// ── Dev / demo login (no OAuth) ───────────────────────────────────────────────
+
+/// Password-less login for local development and demo recordings: typing an
+/// email is enough to get a session. Hard-gated behind NEXORA_DEV_LOGIN so it
+/// can never be reachable on a deployed backend unless someone deliberately
+/// turns it on.
+pub fn dev_login_enabled() -> bool {
+    matches!(
+        std::env::var("NEXORA_DEV_LOGIN")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+/// Vendor recorded on accounts created this way, so a dev/demo account is never
+/// confused with (or reused as) a real Google one.
+const DEV_VENDOR: &str = "Dev";
+
+#[derive(Deserialize)]
+pub struct DevLoginBody {
+    pub email: String,
+    /// Optional display name; defaults to the local part of the email.
+    pub name: Option<String>,
+}
+
+/// Lets the login UI decide whether to render the dev email form.
+pub async fn dev_login_status() -> HttpResponse {
+    HttpResponse::Ok().json(json!({ "enabled": dev_login_enabled() }))
+}
+
+pub async fn dev_login(pool: web::Data<DbPool>, body: web::Json<DevLoginBody>) -> HttpResponse {
+    if !dev_login_enabled() {
+        return HttpResponse::NotFound().json(json!({ "error": "dev login is disabled" }));
+    }
+
+    let email = body.email.trim().to_ascii_lowercase();
+    if email.is_empty() || !email.contains('@') {
+        return HttpResponse::BadRequest().json(json!({ "error": "a valid email is required" }));
+    }
+
+    let conn = &mut pool.get().expect("Failed to get DB connection");
+
+    let user = match get_user_by_email_and_vendor(conn, &email, DEV_VENDOR) {
+        Ok(Some(u)) => {
+            info!("[dev-login] existing dev user logged in: {}", u.email);
+            u
+        }
+        Ok(None) => {
+            let name = body
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| email.split('@').next().unwrap_or("Demo").to_string());
+            let new_user = NewUser::new(name, email.clone(), None, Some(DEV_VENDOR.to_string()));
+            match create_user(conn, new_user) {
+                Ok(u) => {
+                    info!("[dev-login] new dev user created: {}", u.email);
+                    u
+                }
+                Err(e) => {
+                    error!("[dev-login] failed to create user: {}", e);
+                    return HttpResponse::InternalServerError()
+                        .json(json!({ "error": "failed to create user" }));
+                }
+            }
+        }
+        Err(e) => {
+            error!("[dev-login] DB error: {}", e);
+            return HttpResponse::InternalServerError().json(json!({ "error": "database error" }));
+        }
+    };
+
+    let token = create_token(&user.id);
+
+    // Same-site Lax works across localhost ports (site ignores the port), and
+    // avoids the Secure requirement that SameSite=None carries over plain HTTP.
+    let secure = std::env::var("FRONTEND_URL")
+        .map(|u| u.starts_with("https://"))
+        .unwrap_or(false);
+    let cookie = Cookie::build("session_token", token.clone())
+        .http_only(true)
+        .same_site(if secure { SameSite::None } else { SameSite::Lax })
+        .secure(secure)
+        .max_age(Duration::days(7))
+        .path("/")
+        .finish();
+
+    // The token is returned in the body too — native clients (Tauri) store it
+    // themselves and send it as a Bearer header instead of using cookies.
+    HttpResponse::Ok().cookie(cookie).json(json!({
+        "token": token,
+        "user": { "id": user.id, "name": user.name, "email": user.email },
+    }))
+}
+
 // ── Google OAuth ──────────────────────────────────────────────────────────────
 
 #[derive(Deserialize, Debug)]

@@ -5,6 +5,7 @@ pub mod db;
 pub mod devices;
 pub mod integrations;
 pub mod ota;
+pub mod presence;
 pub mod schema;
 pub mod sync;
 pub mod templates;

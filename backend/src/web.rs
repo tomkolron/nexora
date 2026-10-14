@@ -28,8 +28,14 @@ use crate::templates::{
     list_devices_api, list_templates_api, reorder_templates_api, update_component_api,
     update_device_api, update_template_api,
 };
+use crate::presence::{
+    get_presence_api, pair_api, pick_api, refresh_api, save_automation_api, sweep_api, unpair_api,
+};
 use crate::sync::web::{changes_api, push_api, snapshot_api};
-use crate::users::{exchange_code, get_user_api, google_auth_callback, google_auth_start, signout};
+use crate::users::{
+    dev_login, dev_login_enabled, dev_login_status, exchange_code, get_user_api,
+    google_auth_callback, google_auth_start, signout,
+};
 
 async fn health(pool: web::Data<DbPool>) -> HttpResponse {
     // Verify DB connectivity: try to get a connection from the pool.
@@ -53,6 +59,12 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     if std::env::var("NEXORA_ENCRYPTION_KEY").is_err() {
         log::warn!(
             "[crypto] NEXORA_ENCRYPTION_KEY not set — integration credentials will be stored in plaintext"
+        );
+    }
+
+    if dev_login_enabled() {
+        log::warn!(
+            "[auth] NEXORA_DEV_LOGIN is enabled — POST /auth/dev-login grants a session for ANY email. Dev/demo only, never enable this on a public deployment."
         );
     }
 
@@ -91,6 +103,11 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     let subscriber = mqtt_client.clone();
     let pool_for_mqtt = pool.clone();
 
+    // Correlates probe replies with the tasks waiting on them. Shared between
+    // the event loop (which receives) and the probing tasks (which wait).
+    let probe_registry = std::sync::Arc::new(crate::presence::ProbeRegistry::new());
+    let registry_for_mqtt = probe_registry.clone();
+
     tokio::spawn(async move {
         loop {
             match eventloop.poll().await {
@@ -104,6 +121,28 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                         let device_id = parts[3];
                         let suffix = parts[4];
                         let payload = std::str::from_utf8(&msg.payload).unwrap_or("").trim();
+
+                        // The whole probe namespace is transient correlation
+                        // traffic, not device state. It has to be routed before
+                        // the generic handling below, which would otherwise
+                        // persist every message as "<device>/probe/...". The
+                        // subscription is "home/#", so that includes the
+                        // commands this process publishes itself — one row per
+                        // node per poll, rewritten every cycle, forever.
+                        if let Some(kind) = suffix.strip_prefix("probe/") {
+                            if kind == "reply" {
+                                match serde_json::from_str::<nexora_types::presence::ProbeReply>(
+                                    payload,
+                                ) {
+                                    Ok(reply) => registry_for_mqtt.deliver(reply),
+                                    Err(e) => log::warn!(
+                                        "[probe] unparseable reply from {device_id}: {e}"
+                                    ),
+                                }
+                            }
+                            continue;
+                        }
+
                         if let Ok(mut conn) = pool_for_mqtt.get() {
                             // OTA reports (fw / ota/status) feed device_firmware + ota_events.
                             match crate::ota::db::record_report(
@@ -217,6 +256,21 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     // Start background integration polling (every 30 s)
     crate::integrations::start_polling(pool.clone());
 
+    // Presence detection. Only subjects whose automation is switched on get a
+    // polling task, so this is inert until the user enables it.
+    let presence_cfg = crate::presence::PresenceConfig::from_env();
+    crate::presence::start(
+        pool.clone(),
+        crate::presence::Prober::new(mqtt_client.clone(), probe_registry.clone()),
+        mqtt_client.clone(),
+        presence_cfg,
+    );
+
+    let prober = web::Data::new(crate::presence::Prober::new(
+        mqtt_client.clone(),
+        probe_registry.clone(),
+    ));
+    let presence_config = web::Data::new(crate::presence::PresenceConfig::from_env());
     let mqtt_data = web::Data::new(mqtt_client);
 
     log::info!("Starting Nexora API at http://{}:{}", host, port);
@@ -250,6 +304,8 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .wrap(cors)
             .app_data(web::Data::new(pool.clone()))
             .app_data(mqtt_data.clone())
+            .app_data(prober.clone())
+            .app_data(presence_config.clone())
             .app_data(pending_codes.clone())
             .app_data(web::PayloadConfig::new(16 * 1024 * 1024)) // firmware uploads (~1MB)
             .route("/health", web::get().to(health))
@@ -257,6 +313,12 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             // swallow it. The UUID code is single-use and unguessable, so no
             // rate-limiter is needed.
             .route("/exchange", web::get().to(exchange_code))
+            // Dev/demo login. Registered before the /auth scope so it matches
+            // ahead of it and stays outside the OAuth rate limiter — reloading
+            // the login page in a demo shouldn't 429 the form out of existence.
+            // The handlers 404 unless NEXORA_DEV_LOGIN is set.
+            .route("/auth/dev-login", web::get().to(dev_login_status))
+            .route("/auth/dev-login", web::post().to(dev_login))
             // Auth — rate-limited (OAuth initiation and callback only)
             .service(
                 web::scope("/auth")
@@ -363,6 +425,14 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                 "/rooms/{room_id}/integration-devices/order",
                 web::put().to(reorder_room_integration_devices_api),
             )
+            // Presence detection
+            .route("/presence", web::get().to(get_presence_api))
+            .route("/presence/pair", web::post().to(pair_api))
+            .route("/presence/refresh", web::post().to(refresh_api))
+            .route("/presence/subject", web::delete().to(unpair_api))
+            .route("/presence/automation", web::put().to(save_automation_api))
+            .route("/presence/sweep", web::post().to(sweep_api))
+            .route("/presence/pick", web::post().to(pick_api))
             // Sync (local-first clients)
             .route("/sync/snapshot", web::get().to(snapshot_api))
             .route("/sync/changes", web::get().to(changes_api))

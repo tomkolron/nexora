@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import NexoraLogo from '@/components/NexoraLogo';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { invoke } from '@tauri-apps/api/core';
+import { useDevLogin, type UseDevLogin } from '@nexora/ui/lib/devLogin';
 import styles from './LoginSignup.module.css';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
@@ -29,6 +30,7 @@ const GoogleIcon = ({ className }: { className?: string }) => (
 
 export default function LoginSignup() {
   const [waiting, setWaiting] = useState(false);
+  const devLogin = useDevLogin('/');
 
   useEffect(() => {
     const reset = () => setWaiting(false);
@@ -74,8 +76,45 @@ export default function LoginSignup() {
         </p>
 
         <GoogleButton onClick={handleGoogleLogin} waiting={waiting} />
+
+        {devLogin.enabled && (
+          <>
+            <div className={styles.divider}>or</div>
+            <DevLoginForm {...devLogin} />
+          </>
+        )}
       </div>
     </div>
+  );
+}
+
+/** Dev/demo only: any email gets a session. Hidden unless the backend says so. */
+export function DevLoginForm({ email, setEmail, busy, error, submit }: UseDevLogin) {
+  return (
+    <form
+      className={styles.devForm}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      <input
+        className={styles.devInput}
+        type="email"
+        inputMode="email"
+        autoComplete="email"
+        placeholder="you@example.com"
+        aria-label="Email address"
+        value={email}
+        onChange={(e) => setEmail(e.target.value)}
+        disabled={busy}
+      />
+      <button type="submit" className={styles.button} disabled={busy || !email.trim()}>
+        {busy ? 'Signing in…' : 'Continue with email'}
+      </button>
+      {error && <p className={styles.devError}>{error}</p>}
+      <p className={styles.devHint}>Dev login — no password, creates the account if new.</p>
+    </form>
   );
 }
 

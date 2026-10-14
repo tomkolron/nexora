@@ -378,6 +378,15 @@ pub async fn get_meta(pool: &Pool<Sqlite>, key: &str) -> Option<String> {
         .map(|r| r.get("value"))
 }
 
+/// Every room id currently stored locally. `room_components.room_id` has a
+/// foreign key onto `rooms`, so the pull uses this to drop components whose
+/// parent room isn't present rather than letting one bad row abort the sync.
+pub async fn all_room_ids(pool: &Pool<Sqlite>) -> Result<Vec<String>, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query("SELECT id FROM rooms").fetch_all(pool).await?;
+    Ok(rows.iter().map(|r| r.get("id")).collect())
+}
+
 pub async fn set_meta(pool: &Pool<Sqlite>, key: &str, value: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO sync_meta (key, value) VALUES (?, ?)

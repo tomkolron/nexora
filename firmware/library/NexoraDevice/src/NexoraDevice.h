@@ -10,6 +10,7 @@
 #include "NexoraBLEProv.h"
 #include "NexoraBridge.h"
 #include "NexoraLan.h"
+#include "NexoraProbe.h"
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
 
@@ -52,6 +53,10 @@ public:
 
   PubSubClient& mqtt() { return _client; }
   const DeviceOptions& options() const { return _opts; }
+
+  // The resolved device id — NVS-provisioned value if present, else the
+  // compiled-in one. Prefer this over options().deviceId.
+  const String& deviceId() const { return _deviceId; }
 
   // Topic helpers — base = home/<uid>/devices/<did>.
   String base() const;
@@ -108,6 +113,7 @@ private:
   NexoraBLEProv*   _bleProv = nullptr;
   NexoraBridge*    _bridge = nullptr;
   NexoraLan*       _lan = nullptr;
+  NexoraProbe*     _probe = nullptr;
   PhysicalButton   _buttons[NEXORA_MAX_COMPONENTS];
   size_t           _buttonCount = 0;
   String           _toggleStates[NEXORA_MAX_COMPONENTS]; // parallel to _components; "ON"/"OFF"

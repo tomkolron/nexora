@@ -146,7 +146,16 @@ pub async fn sync_now(
 
     let sync_key = format!("last_synced_at:{user_id}");
     let since = db::get_meta(&pool, &sync_key).await;
-    let result = pull_from_backend(&client, &api_base, &token, &pool, since.as_deref()).await;
+    let mut result = pull_from_backend(&client, &api_base, &token, &pool, since.as_deref()).await;
+
+    // A failed pull never advances last_synced_at, so an incremental request the
+    // local database can't apply would fail identically on every future sync and
+    // strand the user on stale or empty data. A full snapshot is always
+    // self-consistent, so fall back to one instead of retrying the same window.
+    if let (Err(e), Some(_)) = (&result, &since) {
+        log::warn!("[sync] incremental pull failed ({e}); retrying with a full snapshot");
+        result = pull_from_backend(&client, &api_base, &token, &pool, None).await;
+    }
 
     let status = match result {
         Ok(server_time) => {
@@ -273,14 +282,18 @@ async fn pull_from_backend(
     } else {
         client.get(format!("{api_base}/sync/snapshot"))
     };
-    let snap: SnapshotResponse = request
+    let resp = request
         .header("Authorization", format!("Bearer {token}"))
         .send()
         .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
         .map_err(|e| e.to_string())?;
+    // Report a clear cause instead of a confusing "error decoding response body"
+    // when the server answers with a non-JSON error (e.g. 401 on a stale token).
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("sync pull: HTTP {status}"));
+    }
+    let snap: SnapshotResponse = resp.json().await.map_err(|e| e.to_string())?;
 
     // ── Rooms ─────────────────────────────────────────────────────────────────
 
@@ -308,8 +321,27 @@ async fn pull_from_backend(
 
     // ── Components ────────────────────────────────────────────────────────────
 
+    // `room_components.room_id` is a foreign key onto `rooms`, so a component
+    // whose room we don't have would abort the whole pull — and since a failed
+    // pull never advances last_synced_at, the same request would fail on every
+    // subsequent sync, leaving the user permanently stuck on stale data. Skip
+    // those rows instead; the next full snapshot reconciles them.
+    let known_room_ids: std::collections::HashSet<String> = db::all_room_ids(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .collect();
+
     let mut remote_component_ids: Vec<String> = Vec::with_capacity(snap.components.len());
     for c in &snap.components {
+        if !known_room_ids.contains(&c.template_id) {
+            log::warn!(
+                "[sync] skipping component {} — its room {} is not in the local database",
+                c.id,
+                c.template_id
+            );
+            continue;
+        }
         remote_component_ids.push(c.id.clone());
         db::upsert_room_component(
             pool,

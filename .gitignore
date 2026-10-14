@@ -66,3 +66,6 @@ firmware/keys/ota_public_key.h
 
 # Claude artifacts
 claude_design/
+
+# Built test harness binary (scripts/fake-probe-node/README.md builds it in place)
+scripts/fake-probe-node/fake-probe-node

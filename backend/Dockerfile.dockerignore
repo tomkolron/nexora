@@ -1,0 +1,19 @@
+# Context for backend/Dockerfile only. BuildKit prefers <dockerfile>.dockerignore
+# over the root .dockerignore, which is written for the frontend build and
+# excludes backend/ outright.
+#
+# The context has to be the repository root so that shared/nexora-types (a path
+# dependency of the backend crate) is reachable, so start from nothing and admit
+# only the two directories the build reads.
+*
+!backend
+!shared/nexora-types
+
+# Host build output and the dev database would otherwise be copied in and
+# invalidate the cargo cache layer on every build.
+backend/target
+backend/nexora.db*
+backend/integration_runner
+shared/nexora-types/bindings
+**/node_modules
+**/.DS_Store

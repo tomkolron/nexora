@@ -3511,6 +3511,7 @@ dependencies = [
  "env_logger",
  "hmac",
  "log",
+ "nexora-types",
  "r2d2",
  "rand 0.8.6",
  "reqwest 0.11.27",

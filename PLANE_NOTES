@@ -1,0 +1,1 @@
+Split device widget into multiple content components. instead of one files with a bunch of if branches.

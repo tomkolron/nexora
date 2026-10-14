@@ -238,6 +238,11 @@ void NexoraDevice::begin() {
   _client.setBufferSize(_bridge ? 8192 : 1024);
 
   _ota = new NexoraOTA(*this);
+  // Always available: it is a generic network capability with no per-device
+  // configuration, so enabling it per sketch would only mean regenerating every
+  // sketch to gain it. A probe reply tops out around 500 bytes, well inside the
+  // buffer set above.
+  _probe = new NexoraProbe(*this);
 
   _wifiDownMs = millis(); // start WiFi-down timer from boot
   startWifi(); // non-blocking; loop() drives the rest
@@ -271,6 +276,7 @@ void NexoraDevice::loop() {
   _client.loop();
   if (_bridge) _bridge->loop();
   if (_lan) _lan->loop();
+  if (_probe) _probe->loop();
 
   uint32_t now = millis();
   if (now - _lastSensorMs >= _opts.sensorIntervalMs) {
@@ -371,6 +377,7 @@ void NexoraDevice::subscribeAll() {
   _client.subscribe(topic("ota/cmd").c_str());
   _client.subscribe(topic("nvs_clear").c_str());
   if (_bridge) _bridge->subscribe();
+  if (_probe) _probe->subscribe();
   for (size_t i = 0; i < _count; i++) {
     const Component& c = _components[i];
     switch (c.type) {
@@ -406,6 +413,7 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
   if (suffix == "ping") { _client.publish(topic("pong").c_str(), "1", false); return; }
   if (suffix == "ota/cmd") { if (_ota) _ota->handleCommand(msg); return; }
   if (suffix == "bridge/req") { if (_bridge) _bridge->onRequest(msg); return; }
+  if (suffix == "probe/cmd") { if (_probe) _probe->onCommand(msg); return; }
   if (suffix == "nvs_clear") {
     Serial.println("[nexora] nvs_clear received — erasing credentials and restarting");
     Preferences prefs;

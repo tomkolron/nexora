@@ -39,14 +39,18 @@ export default function SensorChart({
   const [range, setRange] = useState<TimeRange>('6h');
   const [readings, setReadings] = useState<SensorReading[]>([]);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  // The history is opt-in: a full-height chart on every gauge makes each grid
+  // row as tall as its tallest tile, which leaves big holes next to the compact
+  // toggles. Collapsed, every gauge is the same height as a toggle.
+  const [open, setOpen] = useState(false);
   const plotRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!deviceId) { setReadings([]); return; }
+    if (!deviceId || !open) { setReadings([]); return; }
     setHoverIdx(null);
     const since = new Date(Date.now() - RANGE_SECONDS[range] * 1000).toISOString();
     getDeviceReadings(deviceId, topic, since).then(setReadings);
-  }, [deviceId, topic, range]);
+  }, [deviceId, topic, range, open]);
 
   const handleMouseMove = useCallback((e: React.MouseEvent) => {
     if (!plotRef.current || readings.length < 2) return;
@@ -93,7 +97,7 @@ export default function SensorChart({
 
   return (
     <div style={{
-      display: 'flex', flexDirection: 'column', gap: 11,
+      display: 'flex', flexDirection: 'column', gap: 0,
       padding: '15px 18px', borderRadius: 12,
       background: '#15171d', border: '2px solid #2c313c',
       minWidth: 0, opacity: connected ? 1 : 0.45,
@@ -112,6 +116,28 @@ export default function SensorChart({
         <span style={{ fontSize: isNarrow ? 24 : 26, fontWeight: 800, color: '#fff', letterSpacing: '-0.02em', lineHeight: 1 }}>
           {currentValueLabel}
         </span>
+        <button
+          type="button"
+          onClick={() => setOpen(o => !o)}
+          aria-expanded={open}
+          aria-label={open ? `Hide ${componentLabel} history` : `Show ${componentLabel} history`}
+          title={open ? 'Hide history' : 'Show history'}
+          style={{
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            width: 24, height: 24, flexShrink: 0, marginLeft: 2,
+            padding: 0, border: 'none', borderRadius: 7,
+            background: 'transparent', color: '#8a919d', cursor: 'pointer',
+            transition: 'color 0.15s ease, background 0.15s ease',
+          }}
+        >
+          <svg
+            width="13" height="13" viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round"
+            style={{ transform: open ? 'rotate(0deg)' : 'rotate(180deg)', transition: 'transform 0.2s ease' }}
+          >
+            <polyline points="5 15 12 8 19 15" />
+          </svg>
+        </button>
       </div>
 
       {/* Gauge */}
@@ -129,7 +155,8 @@ export default function SensorChart({
         </div>
       </div>
 
-      {/* Range pills */}
+      {/* Range pills — only with the history open */}
+      {open && (
       <div style={{ display: 'flex', gap: 5, justifyContent: 'flex-end' }}>
         {(['1h', '6h', '24h', '7d'] as TimeRange[]).map(r => {
           const active = r === range;
@@ -145,8 +172,10 @@ export default function SensorChart({
           );
         })}
       </div>
+      )}
 
       {/* Sparkline */}
+      {open && (
       <div style={{ position: 'relative', height: 78, width: '100%' }}>
         {n >= 2 ? (
           <div
@@ -206,6 +235,7 @@ export default function SensorChart({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

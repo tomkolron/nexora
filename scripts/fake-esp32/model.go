@@ -27,10 +27,27 @@ const (
 
 type deviceState struct {
 	id       string
+	name     string // from -discover; empty for hand-added devices
 	lastPing time.Time
 	seen     bool
 	hidden   bool
 	style    lipgloss.Style
+}
+
+// label is what the device table shows: its name when we know one, since a
+// screen full of raw UUIDs tells you nothing about which board is which.
+func (d *deviceState) label() string {
+	if d.name == "" {
+		return d.id
+	}
+	return fmt.Sprintf("%s  %s", d.name, dimStyle.Render(shortID(d.id)))
+}
+
+func shortID(id string) string {
+	if len(id) <= 8 {
+		return id
+	}
+	return id[:8]
 }
 
 type tickMsg time.Time
@@ -43,6 +60,7 @@ type model struct {
 
 	// deviceIDs from a loaded config, re-subscribed once the broker connects.
 	pendingDeviceIDs []string
+	deviceNames      map[string]string
 
 	devices map[string]*deviceState
 	order   []string
@@ -71,6 +89,7 @@ func initialModel(cfg config) model {
 		mqttSecret:       cfg.MqttSecret,
 		events:           events,
 		pendingDeviceIDs: cfg.DeviceIDs,
+		deviceNames:      cfg.DeviceNames,
 		devices:          make(map[string]*deviceState),
 		input:            ti,
 	}
@@ -143,7 +162,12 @@ func (m model) Init() tea.Cmd {
 }
 
 func (m *model) persist() {
-	_ = saveConfig(config{UserID: m.userID, MqttSecret: m.mqttSecret, DeviceIDs: m.order})
+	_ = saveConfig(config{
+		UserID:      m.userID,
+		MqttSecret:  m.mqttSecret,
+		DeviceIDs:   m.order,
+		DeviceNames: m.deviceNames,
+	})
 }
 
 func (m *model) addDevice(id string) {
@@ -155,13 +179,18 @@ func (m *model) addDevice(id string) {
 		m.appendLog(id, fmt.Sprintf("device %s already added", id))
 		return
 	}
-	m.devices[id] = &deviceState{id: id, style: deviceColorStyle(len(m.order))}
+	d := &deviceState{id: id, name: m.deviceNames[id], style: deviceColorStyle(len(m.order))}
+	m.devices[id] = d
 	m.order = append(m.order, id)
 	if err := m.mqtt.subscribeDevice(id); err != nil {
 		m.appendLog(id, fmt.Sprintf("subscribe failed for %s: %v", id, err))
 		return
 	}
-	m.appendLog(id, fmt.Sprintf("watching device %s", id))
+	if d.name != "" {
+		m.appendLog(id, fmt.Sprintf("watching %s (%s)", d.name, id))
+	} else {
+		m.appendLog(id, fmt.Sprintf("watching device %s", id))
+	}
 	m.persist()
 }
 
@@ -275,10 +304,14 @@ func (m *model) handleIncoming(topic, payload string) {
 
 	m.appendLog(deviceID, fmt.Sprintf("%s = %s", topic, payload))
 
-	if strings.HasSuffix(topic, "_cmd") {
-		stateTopic := strings.TrimSuffix(topic, "_cmd")
-		m.mqtt.publish(stateTopic, payload)
-		m.appendLog(deviceID, fmt.Sprintf("-> echoed %s = %s", stateTopic, payload))
+	echoes, err := commandEchoes(topic, payload)
+	if err != nil {
+		m.appendLog(deviceID, fmt.Sprintf("-> %v", err))
+		return
+	}
+	for _, e := range echoes {
+		m.mqtt.publish(e.topic, e.payload)
+		m.appendLog(deviceID, fmt.Sprintf("-> echoed %s = %s", e.topic, e.payload))
 	}
 }
 
@@ -469,7 +502,7 @@ func (m model) View() string {
 		if d.hidden {
 			suffix = dimStyle.Render(last + "  (muted)")
 		}
-		rows = append(rows, fmt.Sprintf("%s %s  %s", dot, d.style.Render(id), suffix))
+		rows = append(rows, fmt.Sprintf("%s %s  %s", dot, d.style.Render(d.label()), suffix))
 	}
 	table := boxStyle.Width(m.width - 2).Render(strings.Join(rows, "\n"))
 
