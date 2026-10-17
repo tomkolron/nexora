@@ -1,6 +1,7 @@
 use chrono::{Duration, NaiveDateTime};
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
+use std::collections::HashSet;
 
 use crate::schema::{commands, device_states, managed_devices, sync_tombstones, template_components, templates};
 use crate::templates::models::{ManagedDevice, Template, TemplateComponent};
@@ -112,7 +113,7 @@ pub fn changes_since(
     user_id: &str,
     since: NaiveDateTime,
 ) -> QueryResult<Changes> {
-    let templates = templates::table
+    let mut templates = templates::table
         .filter(
             templates::user_id
                 .eq(user_id)
@@ -121,7 +122,7 @@ pub fn changes_since(
         .order(templates::updated_at.asc())
         .load::<Template>(conn)?;
 
-    let template_ids: Vec<&str> = templates.iter().map(|t| t.id.as_str()).collect();
+    let template_ids: Vec<String> = templates.iter().map(|t| t.id.clone()).collect();
 
     // Components changed directly, plus all components of any changed template, scoped to this user.
     let components = template_components::table
@@ -136,6 +137,34 @@ pub fn changes_since(
         .select(template_components::all_columns)
         .order(template_components::updated_at.asc())
         .load::<TemplateComponent>(conn)?;
+
+    // A component can change while its template does not (editing a widget
+    // doesn't touch the room row). The client stores components with a foreign
+    // key onto the room, so a response carrying a component without its parent
+    // is unapplyable — and because a failed pull never advances last_synced_at,
+    // it would fail identically on every future sync. Backfill those parents so
+    // every incremental response is self-consistent on its own.
+    let missing_parents: Vec<String> = {
+        let known: HashSet<&str> = templates.iter().map(|t| t.id.as_str()).collect();
+        components
+            .iter()
+            .map(|c| c.template_id.as_str())
+            .filter(|id| !known.contains(id))
+            .map(str::to_string)
+            .collect::<HashSet<String>>()
+            .into_iter()
+            .collect()
+    };
+    if !missing_parents.is_empty() {
+        let parents = templates::table
+            .filter(
+                templates::user_id
+                    .eq(user_id)
+                    .and(templates::id.eq_any(&missing_parents)),
+            )
+            .load::<Template>(conn)?;
+        templates.extend(parents);
+    }
 
     let devices = managed_devices::table
         .filter(
@@ -503,5 +532,52 @@ mod tests {
     fn the_cursor_never_runs_ahead_of_the_read() {
         let t = chrono::Utc::now().naive_utc();
         assert!(cursor_for(t) < t);
+    }
+
+    /// A component can be edited without its room being touched. The desktop
+    /// app stores components with a foreign key onto the room, so the
+    /// incremental response must carry the parent too.
+    #[test]
+    fn changes_since_includes_parent_of_a_changed_component() {
+        let mut conn = test_conn();
+        conn.batch_execute(
+            "INSERT INTO templates (id, user_id, name, created_at, position, updated_at)
+             VALUES ('room1', 'u1', 'Living Room', '2020-01-01 00:00:00', 0, '2020-01-01 00:00:00');
+             INSERT INTO template_components
+                 (id, template_id, component_type, label, topic_suffix, config,
+                  grid_x, grid_y, grid_w, grid_h, created_at, updated_at)
+             VALUES ('c1', 'room1', 'toggle', 'Lamp', 'lamp', '{}',
+                     0, 0, 2, 2, '2020-01-01 00:00:00', '2030-01-01 00:00:00');",
+        )
+        .unwrap();
+        let since = chrono::NaiveDate::from_ymd_opt(2025, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let changes = changes_since(&mut conn, "u1", since).unwrap();
+        assert_eq!(changes.components.len(), 1);
+        assert!(changes.templates.iter().any(|t| t.id == "room1"));
+    }
+
+    /// The backfill must not duplicate a template that already changed.
+    #[test]
+    fn changes_since_does_not_duplicate_an_already_changed_parent() {
+        let mut conn = test_conn();
+        conn.batch_execute(
+            "INSERT INTO templates (id, user_id, name, created_at, position, updated_at)
+             VALUES ('room1', 'u1', 'Living Room', '2020-01-01 00:00:00', 0, '2030-01-01 00:00:00');
+             INSERT INTO template_components
+                 (id, template_id, component_type, label, topic_suffix, config,
+                  grid_x, grid_y, grid_w, grid_h, created_at, updated_at)
+             VALUES ('c1', 'room1', 'toggle', 'Lamp', 'lamp', '{}',
+                     0, 0, 2, 2, '2020-01-01 00:00:00', '2030-01-01 00:00:00');",
+        )
+        .unwrap();
+        let since = chrono::NaiveDate::from_ymd_opt(2025, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let changes = changes_since(&mut conn, "u1", since).unwrap();
+        assert_eq!(changes.templates.iter().filter(|t| t.id == "room1").count(), 1);
     }
 }
