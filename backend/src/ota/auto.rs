@@ -86,6 +86,27 @@ pub fn record(
     db::insert_event(conn, device_id, user_id, &build.version, AUTO_TRIGGERED, None)
 }
 
+/// The OTA command for `build`: (topic, payload).
+pub fn manifest(user_id: &str, device_id: &str, build: &FirmwareBuild) -> (String, Vec<u8>) {
+    let base_url = std::env::var("NEXORA_FIRMWARE_BASE_URL")
+        .unwrap_or_else(|_| "https://127.0.0.1:8443".to_string());
+    let url = format!(
+        "{}/firmware/{}/binary?token={}",
+        base_url.trim_end_matches('/'),
+        build.id,
+        crate::tokens::create_download_token(&build.id)
+    );
+    let expires = chrono::Utc::now().timestamp() + 3600;
+    let manifest = serde_json::json!({
+        "build_id": build.id, "version": build.version, "url": url,
+        "sha256": build.sha256, "size": build.size, "signature": "", "expires": expires,
+    });
+    (
+        format!("home/{user_id}/devices/{device_id}/ota/cmd"),
+        manifest.to_string().into_bytes(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

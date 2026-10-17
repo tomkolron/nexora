@@ -8,9 +8,9 @@ use crate::commands::{
     create_command_api, delete_command_api, list_commands_api, update_command_api,
 };
 use crate::db::{DbPool, build_pool, run_migrations};
+use crate::devices::ingest::Incoming;
 use crate::devices::{
-    control_led_api, get_readings_api, insert_sensor_reading, mqtt_acl_api, mqtt_auth_api,
-    mqtt_superuser_api, upsert_device_state,
+    control_led_api, get_readings_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api,
 };
 use crate::integrations::{
     assign_device_room_api, create_integration_api, delete_integration_api,
@@ -91,7 +91,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
 
     let (mqtt_client, mut eventloop) = AsyncClient::new(mqtt_options, 10);
     let subscriber = mqtt_client.clone();
-    let pool_for_mqtt = pool.clone();
+    let ingest = crate::devices::ingest::start(pool.clone(), mqtt_client.clone());
 
     tokio::spawn(async move {
         loop {
@@ -100,81 +100,10 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                     subscriber.subscribe("home/#", QoS::AtMostOnce).await.ok();
                 }
                 Ok(Event::Incoming(Packet::Publish(msg))) => {
-                    let parts: Vec<&str> = msg.topic.splitn(5, '/').collect();
-                    if parts.len() == 5 && parts[0] == "home" && parts[2] == "devices" {
-                        let user_id = parts[1];
-                        let device_id = parts[3];
-                        let suffix = parts[4];
-                        let payload = std::str::from_utf8(&msg.payload).unwrap_or("").trim();
-                        if let Ok(mut conn) = pool_for_mqtt.get() {
-                            // OTA reports (fw / ota/status) feed device_firmware + ota_events.
-                            match crate::ota::db::record_report(
-                                &mut conn, user_id, device_id, suffix, payload,
-                            ) {
-                                Ok(true) => {}
-                                _ => {
-                                    if suffix == "log" {
-                                        log::debug!("[device] {device_id}: {payload}");
-                                    } else if suffix != "status"
-                                        && suffix != "pong"
-                                        && !suffix.starts_with("bridge/")
-                                        && !payload.is_empty()
-                                    {
-                                        let key = format!("{}/{}", device_id, suffix);
-                                        upsert_device_state(&mut conn, user_id, &key, payload).ok();
-                                        if let Ok(val) = payload.parse::<f64>() {
-                                            insert_sensor_reading(
-                                                &mut conn, user_id, device_id, suffix, val,
-                                            )
-                                            .ok();
-                                        }
-                                    }
-                                }
-                            }
-                            // Deliver a waiting build when the device comes online
-                            // (bounded — see ota::auto).
-                            if suffix == "status" && payload == "online" {
-                                if let Ok(Some(build)) =
-                                    crate::ota::auto::plan(&mut conn, user_id, device_id)
-                                {
-                                    let base_url = std::env::var("NEXORA_FIRMWARE_BASE_URL")
-                                        .unwrap_or_else(|_| "https://127.0.0.1:8443".to_string());
-                                    let dl_token = crate::tokens::create_download_token(&build.id);
-                                    let url = format!(
-                                        "{}/firmware/{}/binary?token={}",
-                                        base_url.trim_end_matches('/'),
-                                        build.id,
-                                        dl_token
-                                    );
-                                    let expires = chrono::Utc::now().timestamp() + 3600;
-                                    let manifest = serde_json::json!({
-                                        "build_id": build.id, "version": build.version, "url": url,
-                                        "sha256": build.sha256, "size": build.size, "signature": "", "expires": expires,
-                                    });
-                                    let topic =
-                                        format!("home/{}/devices/{}/ota/cmd", user_id, device_id);
-                                    let sent = subscriber
-                                        .publish(
-                                            &topic,
-                                            QoS::AtLeastOnce,
-                                            false,
-                                            manifest.to_string().as_bytes().to_vec(),
-                                        )
-                                        .await;
-                                    if sent.is_ok() {
-                                        crate::ota::auto::record(
-                                            &mut conn, user_id, device_id, &build,
-                                        )
-                                        .ok();
-                                        log::info!(
-                                            "[ota] auto-triggered v{} → device={}",
-                                            build.version,
-                                            device_id
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                    // Parse and queue only — the DB work happens on the ingest
+                    // thread so a slow write can never stall the keepalive.
+                    if let Some(m) = Incoming::parse(&msg.topic, &msg.payload) {
+                        ingest.push(m);
                     }
                 }
                 Ok(_) => {}
