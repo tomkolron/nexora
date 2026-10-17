@@ -53,6 +53,17 @@ pub fn run() {
             app.manage(sync::SyncState::default());
             app.manage(db::DbPool(pool));
 
+            // Tiling compositors (Omarchy/Hyprland, sway, …) draw no title bars,
+            // so GTK falls back to its own minimize/close header — out of place
+            // next to every other window. Floating desktops keep it so the
+            // window can still be moved and closed.
+            #[cfg(target_os = "linux")]
+            if is_tiling_wm(|k| std::env::var(k).ok()) {
+                if let Some(window) = app.get_webview_window("main") {
+                    window.set_decorations(false).ok();
+                }
+            }
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -103,4 +114,43 @@ pub fn run() {
             eprintln!("[nexora] fatal: {e}");
             std::process::exit(1);
         });
+}
+
+/// Whether the session runs a tiling window manager, judged from the
+/// environment (`env` looks up a variable).
+#[cfg(target_os = "linux")]
+fn is_tiling_wm(env: impl Fn(&str) -> Option<String>) -> bool {
+    const SOCKETS: [&str; 4] = ["HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK", "NIRI_SOCKET", "I3SOCK"];
+    const DESKTOPS: [&str; 5] = ["hyprland", "sway", "niri", "river", "i3"];
+    if SOCKETS.iter().any(|k| env(k).is_some_and(|v| !v.is_empty())) {
+        return true;
+    }
+    env("XDG_CURRENT_DESKTOP").is_some_and(|d| {
+        d.split(':')
+            .any(|part| DESKTOPS.contains(&part.trim().to_ascii_lowercase().as_str()))
+    })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::is_tiling_wm;
+
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[test]
+    fn detects_tiling_compositors() {
+        assert!(is_tiling_wm(env(&[("HYPRLAND_INSTANCE_SIGNATURE", "abc")])));
+        assert!(is_tiling_wm(env(&[("XDG_CURRENT_DESKTOP", "Hyprland")])));
+        assert!(is_tiling_wm(env(&[("XDG_CURRENT_DESKTOP", "sway:wlroots")])));
+    }
+
+    #[test]
+    fn keeps_decorations_on_floating_desktops() {
+        assert!(!is_tiling_wm(env(&[("XDG_CURRENT_DESKTOP", "GNOME")])));
+        assert!(!is_tiling_wm(env(&[("XDG_CURRENT_DESKTOP", "KDE")])));
+        assert!(!is_tiling_wm(env(&[("HYPRLAND_INSTANCE_SIGNATURE", "")])));
+        assert!(!is_tiling_wm(env(&[])));
+    }
 }
