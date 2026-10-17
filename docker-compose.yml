@@ -68,7 +68,9 @@ services:
       - app-network
 
   mosquitto:
-    image: iegomez/mosquitto-go-auth:latest
+    # Pinned to the image `latest` pointed at when pinned (2023-05-24), so a
+    # rebuild can't silently change the broker.
+    image: iegomez/mosquitto-go-auth:latest-mosquitto_2.0.15@sha256:acd65f8566f22126e3bf3b72fe5bee8a5002ca57695f211b1904013953560c3f
     ports:
       - "1883:1883"
       - "9001:9001"
