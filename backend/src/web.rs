@@ -115,6 +115,9 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
         }
     });
 
+    // Daily database snapshots (kept 7 days).
+    crate::backup::start(pool.clone());
+
     // Keep the firmware image directory bounded (hourly).
     crate::ota::cleanup::start(pool.clone(), crate::ota::web::firmware_dir());
 

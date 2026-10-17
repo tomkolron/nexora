@@ -45,6 +45,9 @@ pub fn run_migrations(pool: &DbPool) {
     let conn = &mut pool
         .get()
         .expect("Failed to get DB connection for migrations");
+    if conn.has_pending_migration(MIGRATIONS).unwrap_or(false) {
+        crate::backup::before_migrations(conn);
+    }
     conn.run_pending_migrations(MIGRATIONS)
         .expect("Failed to run migrations");
     log::info!("Migrations complete");
