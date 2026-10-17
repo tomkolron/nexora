@@ -570,11 +570,10 @@ fn run_with_timeout(
             break Some(status);
         }
         if std::time::Instant::now() >= deadline {
-            let pgid = child.id().to_string();
-            std::process::Command::new("kill")
-                .args(["-KILL", "--", &format!("-{pgid}")])
-                .status()
-                .ok();
+            // Signal the whole group (negative pid). Done via libc rather than
+            // the kill binary, which slim runtime images don't include.
+            // SAFETY: plain syscall; the group was created for this child.
+            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
             child.kill().ok();
             child.wait().ok();
             break None;
