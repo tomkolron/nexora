@@ -18,6 +18,7 @@ use crate::integrations::{
     list_plugins_api, list_room_integration_devices_api, reorder_room_integration_devices_api,
     send_device_command_api, sync_integration_api,
 };
+use crate::rate_limit::ClientIpKeyExtractor;
 use crate::ota::{
     boards_api, build_firmware_api, download_firmware_api, get_sketch_api, merge_preview_api,
     ota_status_api, save_sketch_api, sketch_settings_api, trigger_ota_api, upload_firmware_api,
@@ -58,8 +59,9 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
 
     let pending_codes = web::Data::new(PendingCodes::new());
 
-    // Rate limit: max ~10 requests/minute per IP on auth endpoints.
+    // Rate limit: max ~10 requests/minute per client IP on auth endpoints.
     let auth_governor = GovernorConfigBuilder::default()
+        .key_extractor(ClientIpKeyExtractor)
         .seconds_per_request(6) // 1 req/6 s = 10/min sustained
         .burst_size(5)
         .finish()
