@@ -10,6 +10,15 @@ use tauri_plugin_deep_link::DeepLinkExt;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // WebKitGTK's DMABUF renderer crashes the window on launch with NVIDIA
+    // drivers under Wayland ("Error 71 (Protocol error) dispatching to Wayland
+    // display"). Disable it unless the user chose a value themselves. This must
+    // run before any thread starts, so it stays the first thing in run().
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
     tauri::Builder::default()
         .plugin(
             tauri_plugin_log::Builder::new()
