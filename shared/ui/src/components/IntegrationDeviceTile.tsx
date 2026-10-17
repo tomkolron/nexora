@@ -1,6 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { IntegrationDevice } from '@/lib/api';
+import Slider from './Slider';
 
 // ── State parsers ─────────────────────────────────────────────────────────────
 
@@ -80,20 +81,9 @@ function RangeSlider({
       <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em', color: '#565e6c', marginBottom: 4 }}>
         {label}
       </div>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        value={value}
-        style={{
-          width: '100%', height: 6, borderRadius: 3, outline: 'none', cursor: 'pointer',
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          appearance: 'none', WebkitAppearance: 'none' as any,
-          background: gradient,
-        }}
-        onChange={e => onDraft(Number(e.target.value))}
-        onMouseUp={e => onCommit(Number((e.target as HTMLInputElement).value))}
-        onTouchEnd={e => onCommit(Number((e.target as HTMLInputElement).value))}
+      <Slider
+        value={value} min={min} max={max} trackBackground={gradient} ariaLabel={label}
+        onDraft={onDraft} onCommit={onCommit}
       />
     </div>
   );
