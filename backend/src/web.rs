@@ -131,76 +131,46 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                                     }
                                 }
                             }
-                            // Auto-trigger OTA when device comes online and a newer build is waiting.
+                            // Deliver a waiting build when the device comes online
+                            // (bounded — see ota::auto).
                             if suffix == "status" && payload == "online" {
                                 if let Ok(Some(build)) =
-                                    crate::ota::db::latest_success_build(&mut conn, device_id)
+                                    crate::ota::auto::plan(&mut conn, user_id, device_id)
                                 {
-                                    let artifact_ok = build
-                                        .artifact_path
-                                        .as_deref()
-                                        .map(|p| std::path::Path::new(p).exists())
-                                        .unwrap_or(false);
-                                    if !artifact_ok {
-                                        log::warn!(
-                                            "[ota] auto-trigger skipped: artifact missing on disk for build={} device={}",
-                                            build.id,
+                                    let base_url = std::env::var("NEXORA_FIRMWARE_BASE_URL")
+                                        .unwrap_or_else(|_| "https://127.0.0.1:8443".to_string());
+                                    let dl_token = crate::tokens::create_download_token(&build.id);
+                                    let url = format!(
+                                        "{}/firmware/{}/binary?token={}",
+                                        base_url.trim_end_matches('/'),
+                                        build.id,
+                                        dl_token
+                                    );
+                                    let expires = chrono::Utc::now().timestamp() + 3600;
+                                    let manifest = serde_json::json!({
+                                        "build_id": build.id, "version": build.version, "url": url,
+                                        "sha256": build.sha256, "size": build.size, "signature": "", "expires": expires,
+                                    });
+                                    let topic =
+                                        format!("home/{}/devices/{}/ota/cmd", user_id, device_id);
+                                    let sent = subscriber
+                                        .publish(
+                                            &topic,
+                                            QoS::AtLeastOnce,
+                                            false,
+                                            manifest.to_string().as_bytes().to_vec(),
+                                        )
+                                        .await;
+                                    if sent.is_ok() {
+                                        crate::ota::auto::record(
+                                            &mut conn, user_id, device_id, &build,
+                                        )
+                                        .ok();
+                                        log::info!(
+                                            "[ota] auto-triggered v{} → device={}",
+                                            build.version,
                                             device_id
                                         );
-                                    } else {
-                                        let fw = crate::ota::db::get_device_firmware(
-                                            &mut conn, device_id,
-                                        )
-                                        .ok()
-                                        .flatten();
-                                        let current = fw
-                                            .as_ref()
-                                            .and_then(|f| f.current_version.as_deref())
-                                            .unwrap_or("");
-                                        if current != build.version {
-                                            let base_url =
-                                                std::env::var("NEXORA_FIRMWARE_BASE_URL")
-                                                    .unwrap_or_else(|_| {
-                                                        "https://127.0.0.1:8443".to_string()
-                                                    });
-                                            let dl_token =
-                                                crate::tokens::create_download_token(&build.id);
-                                            let url = format!(
-                                                "{}/firmware/{}/binary?token={}",
-                                                base_url.trim_end_matches('/'),
-                                                build.id,
-                                                dl_token
-                                            );
-                                            let expires = chrono::Utc::now().timestamp() + 3600;
-                                            let manifest = serde_json::json!({
-                                                "build_id": build.id, "version": build.version, "url": url,
-                                                "sha256": build.sha256, "size": build.size, "signature": "", "expires": expires,
-                                            });
-                                            let topic = format!(
-                                                "home/{}/devices/{}/ota/cmd",
-                                                user_id, device_id
-                                            );
-                                            subscriber
-                                                .publish(
-                                                    &topic,
-                                                    QoS::AtLeastOnce,
-                                                    false,
-                                                    manifest.to_string().as_bytes().to_vec(),
-                                                )
-                                                .await
-                                                .ok();
-                                            crate::ota::db::set_target(
-                                                &mut conn,
-                                                device_id,
-                                                &build.version,
-                                            )
-                                            .ok();
-                                            log::info!(
-                                                "[ota] auto-triggered v{} → device={}",
-                                                build.version,
-                                                device_id
-                                            );
-                                        }
                                     }
                                 }
                             }

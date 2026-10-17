@@ -1,3 +1,4 @@
+pub mod auto;
 pub mod boards;
 pub mod db;
 pub mod models;

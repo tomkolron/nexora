@@ -153,6 +153,16 @@ pub fn record_report(
 ) -> QueryResult<bool> {
     if suffix == "fw" {
         ensure_row(conn, device_id)?;
+        // A device that applied an update and then reports a different version
+        // was rolled back by the bootloader (the new image didn't confirm itself
+        // healthy). Record that so the build isn't pushed again automatically.
+        let before = get_device_firmware(conn, device_id)?;
+        let rolled_back_from = before.as_ref().and_then(|f| {
+            (f.ota_status == "applied")
+                .then(|| f.target_version.clone())
+                .flatten()
+                .filter(|target| target != payload)
+        });
         diesel::update(device_firmware::table.find(device_id))
             .set((
                 device_firmware::current_version.eq(payload),
@@ -172,6 +182,18 @@ pub fn record_report(
         ))
         .execute(conn)?;
         insert_event(conn, device_id, user_id, payload, "rebooted", None)?;
+        if let Some(target) = rolled_back_from {
+            let msg = format!("v{target} did not start; device rolled back to v{payload}");
+            diesel::update(device_firmware::table.find(device_id))
+                .set((
+                    device_firmware::ota_status.eq(super::auto::ROLLED_BACK),
+                    device_firmware::ota_progress.eq(0),
+                    device_firmware::last_error.eq(Some(&msg)),
+                ))
+                .execute(conn)?;
+            insert_event(conn, device_id, user_id, &target, super::auto::ROLLED_BACK, Some(&msg))?;
+            log::warn!("[ota] device={device_id}: {msg}");
+        }
         return Ok(true);
     }
 
