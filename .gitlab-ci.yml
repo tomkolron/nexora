@@ -144,6 +144,48 @@ frontend:typecheck:
       when: always
     - when: never
 
+backend:test:
+  stage: test
+  image: rust:1.88-slim-bookworm
+  variables:
+    CARGO_HOME: $CI_PROJECT_DIR/.cargo
+  cache:
+    key: cargo-$CI_COMMIT_REF_SLUG
+    paths:
+      - .cargo/registry/
+      - .cargo/git/
+      - target/
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends libsqlite3-dev pkg-config libssl-dev > /dev/null
+  script:
+    - cargo test -p nexora --locked
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - changes:
+        - backend/**/*
+        - Cargo.toml
+        - Cargo.lock
+        - .gitlab-ci.yml
+
+integration-runner:test:
+  stage: test
+  image: python:3.12-slim
+  variables:
+    PIP_CACHE_DIR: $CI_PROJECT_DIR/.pip-cache
+  cache:
+    key: pip-$CI_COMMIT_REF_SLUG
+    paths:
+      - .pip-cache/
+  script:
+    - cd backend/integration_runner
+    - pip install -q -r requirements-dev.txt
+    - python -m pytest -q
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - changes:
+        - backend/integration_runner/**/*
+        - .gitlab-ci.yml
+
 # ── Deploy ────────────────────────────────────────────────────────────────────
 # Runs only on main. Requires these CI/CD variables (Settings → CI/CD → Variables):
 #
@@ -165,6 +207,11 @@ deploy:production:
     - build:backend
     - build:frontend
     - build:integration-runner
+    # Never ship a commit whose tests fail.
+    - backend:test
+    - integration-runner:test
+    - job: frontend:typecheck
+      optional: true # only runs when frontend/ changed
   before_script:
     - apk add --no-cache curl openssh-client
     - eval $(ssh-agent -s)
@@ -190,12 +237,21 @@ deploy:production:
         'sh -s' <<'EOF'
       set -eu
       cd "$DEPLOY_DIR"
+      PREVIOUS_REV="$(git rev-parse HEAD)"
       git fetch --prune origin
       git reset --hard origin/main
       export BACKEND_IMAGE FRONTEND_IMAGE INTEGRATION_RUNNER_IMAGE
       printf '%s' "$CI_REGISTRY_PASSWORD_B64" | base64 -d | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
       docker compose --env-file .env.production pull backend frontend integration_runner
       docker compose --env-file .env.production up -d --wait --remove-orphans
+      # Config files are bind-mounted, so `up` doesn't notice when they change.
+      # Reload nginx gracefully every deploy (after validating), and restart the
+      # broker only when its config changed (a restart drops every connection).
+      docker compose --env-file .env.production exec -T nginx nginx -t
+      docker compose --env-file .env.production exec -T nginx nginx -s reload
+      if ! git diff --quiet "$PREVIOUS_REV" HEAD -- mosquitto/config; then
+        docker compose --env-file .env.production restart mosquitto
+      fi
       docker image prune -f --filter "label=nexora.managed=true" --filter "until=168h" || true
       echo '==> Done.'
       EOF
