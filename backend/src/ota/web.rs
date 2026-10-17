@@ -21,6 +21,11 @@ use crate::users::require_auth;
 // sketch directory at a time to avoid corrupting nexora_device.ino mid-compile.
 static BUILD_LOCK: Mutex<()> = Mutex::new(());
 
+/// Longest a single `pio run` may take before it is killed. Generous because a
+/// host's first build downloads the ESP32 toolchain; a normal compile takes
+/// well under two minutes.
+const BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
 // ── env helpers ───────────────────────────────────────────────────────────────
 
 fn env_or(key: &str, default: &str) -> String {
@@ -352,12 +357,11 @@ pub async fn build_firmware_api(
 
         let pio_build_dir = pio_build_dir(&fw_src);
         let artifact = PathBuf::from(&out_dir).join(format!("{bid}.bin"));
-        let build_result = tokio::time::timeout(
-            std::time::Duration::from_secs(300),
-            tokio::task::spawn_blocking(move || {
-                run_build(&source, &benv, &fw_src, &pio_build_dir, &pio, &artifact)
-            }),
-        )
+        // No outer timeout: time spent queued behind another build is fine, and
+        // run_build kills pio itself if the compile hangs.
+        let build_result = tokio::task::spawn_blocking(move || {
+            run_build(&source, &benv, &fw_src, &pio_build_dir, &pio, &artifact, BUILD_TIMEOUT)
+        })
         .await;
 
         macro_rules! fail {
@@ -373,14 +377,11 @@ pub async fn build_firmware_api(
         }
 
         let (success, logs, artifact) = match build_result {
-            Err(_) => {
-                fail!("build timed out after 300s", "timeout");
-            }
-            Ok(Err(e)) => {
+            Err(e) => {
                 let m = format!("build task panicked: {e}");
                 fail!(m, "panic");
             }
-            Ok(Ok(r)) => r,
+            Ok(r) => r,
         };
 
         if !success {
@@ -472,6 +473,7 @@ fn run_build(
     pio_build_dir: &str,
     pio: &str,
     artifact: &std::path::Path,
+    timeout: std::time::Duration,
 ) -> (bool, String, PathBuf) {
     let sketch_path = PathBuf::from(fw_src)
         .join("sketch")
@@ -506,29 +508,22 @@ fn run_build(
     };
 
     log::info!("[ota] running: {pio} run -e {benv}");
-    let result = std::process::Command::new(pio)
-        .args(["run", "-e", benv])
+    let mut cmd = std::process::Command::new(pio);
+    cmd.args(["run", "-e", benv])
         .current_dir(fw_src)
-        .env("PLATFORMIO_BUILD_DIR", pio_build_dir)
-        .output();
+        .env("PLATFORMIO_BUILD_DIR", pio_build_dir);
+    let result = run_with_timeout(cmd, timeout);
 
     // Clean up staged protocol file regardless of outcome.
     if let Some(p) = aux_staged {
         std::fs::remove_file(p).ok();
     }
 
-    let output = match result {
-        Ok(o) => o,
+    let (ok, logs) = match result {
+        Ok(r) => r,
         Err(e) => return (false, format!("cannot run pio: {e}"), PathBuf::new()),
     };
-
-    let logs = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-
-    if !output.status.success() {
+    if !ok {
         return (false, logs, PathBuf::new());
     }
 
@@ -540,6 +535,62 @@ fn run_build(
         return (false, format!("{logs}\ncannot collect firmware.bin"), PathBuf::new());
     }
     (true, logs, artifact.to_path_buf())
+}
+
+/// Runs `cmd` to completion, or kills it (and everything it started) once
+/// `timeout` passes. Returns (succeeded, stdout + stderr).
+fn run_with_timeout(
+    mut cmd: std::process::Command,
+    timeout: std::time::Duration,
+) -> std::io::Result<(bool, String)> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    // Own process group, so a timeout can kill pio's compiler children too.
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()?;
+    // Drain both pipes on their own threads; a full pipe would block pio.
+    let drain = |mut r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            r.read_to_end(&mut buf).ok();
+            buf
+        })
+    };
+    let out = drain(Box::new(child.stdout.take().expect("piped stdout")));
+    let err = drain(Box::new(child.stderr.take().expect("piped stderr")));
+
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if std::time::Instant::now() >= deadline {
+            let pgid = child.id().to_string();
+            std::process::Command::new("kill")
+                .args(["-KILL", "--", &format!("-{pgid}")])
+                .status()
+                .ok();
+            child.kill().ok();
+            child.wait().ok();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+
+    let mut logs = String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned();
+    logs.push_str(&String::from_utf8_lossy(&err.join().unwrap_or_default()));
+    match status {
+        Some(s) => Ok((s.success(), logs)),
+        None => {
+            logs.push_str(&format!("\nbuild killed: no result after {}s", timeout.as_secs()));
+            Ok((false, logs))
+        }
+    }
 }
 
 // ── Upload: register a pre-built .bin as a build ──────────────────────────────
@@ -1010,7 +1061,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let source = format!("// device {i}\n");
                     let (ok, logs, path) =
-                        run_build(&source, "c3_supermini", &fw_src, &build_dir, &pio, &artifact);
+                        run_build(&source, "c3_supermini", &fw_src, &build_dir, &pio, &artifact, BUILD_TIMEOUT);
                     assert!(ok, "build {i} failed: {logs}");
                     (i, std::fs::read_to_string(path).unwrap())
                 })
@@ -1037,9 +1088,58 @@ mod tests {
             &root.join("pio_build").to_string_lossy(),
             "false",
             &artifact,
+            BUILD_TIMEOUT,
         );
         assert!(!ok);
         assert!(!artifact.exists());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_hung_build_is_killed_with_its_children_and_frees_the_queue() {
+        let root = std::env::temp_dir().join(format!("nexora-build-{}", uuid::Uuid::new_v4()));
+        let fw_src = root.join("fw");
+        std::fs::create_dir_all(fw_src.join("sketch")).unwrap();
+        let marker = root.join("child-survived");
+        let hung = root.join("hung-pio");
+        std::fs::write(
+            &hung,
+            format!("#!/bin/sh\n(sleep 3; touch {}) &\nsleep 60\n", marker.display()),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hung, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fw = fw_src.to_string_lossy().to_string();
+        let build_dir = root.join("pio_build").to_string_lossy().to_string();
+
+        let started = std::time::Instant::now();
+        let (ok, logs, _) = run_build(
+            "x",
+            "c3_supermini",
+            &fw,
+            &build_dir,
+            &hung.to_string_lossy(),
+            &root.join("out/a.bin"),
+            std::time::Duration::from_secs(1),
+        );
+        assert!(!ok);
+        assert!(logs.contains("build killed"), "logs: {logs}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+
+        // The lock is free: the next build runs immediately and succeeds.
+        let (ok, logs, _) = run_build(
+            "// next\n",
+            "c3_supermini",
+            &fw,
+            &build_dir,
+            &fake_pio(&root),
+            &root.join("out/b.bin"),
+            BUILD_TIMEOUT,
+        );
+        assert!(ok, "{logs}");
+
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        assert!(!marker.exists(), "pio's child process outlived the kill");
         std::fs::remove_dir_all(root).ok();
     }
 }
