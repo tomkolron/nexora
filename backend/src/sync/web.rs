@@ -26,9 +26,10 @@ pub async fn snapshot_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
         Ok(u) => u,
         Err(r) => return r,
     };
+    let read_started = Utc::now().naive_utc();
     match db::snapshot(conn, &user.id) {
         Ok(snap) => {
-            let server_time = Utc::now().to_rfc3339();
+            let server_time = db::cursor_for(read_started).and_utc().to_rfc3339();
             HttpResponse::Ok().json(SnapshotResponse {
                 server_time: server_time.clone(),
                 templates: &snap.templates,
@@ -69,9 +70,10 @@ pub async fn changes_api(
                 .json(serde_json::json!({"error": "since must be an RFC3339 timestamp"}))
         }
     };
+    let read_started = Utc::now().naive_utc();
     match db::changes_since(conn, &user.id, since) {
         Ok(changes) => HttpResponse::Ok().json(serde_json::json!({
-            "server_time": Utc::now().to_rfc3339(),
+            "server_time": db::cursor_for(read_started).and_utc().to_rfc3339(),
             "templates": changes.templates,
             "components": changes.components,
             "devices": changes.devices,

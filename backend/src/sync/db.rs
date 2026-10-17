@@ -1,4 +1,4 @@
-use chrono::NaiveDateTime;
+use chrono::{Duration, NaiveDateTime};
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 
@@ -6,6 +6,20 @@ use crate::schema::{commands, device_states, managed_devices, sync_tombstones, t
 use crate::templates::models::{ManagedDevice, Template, TemplateComponent};
 use crate::commands::models::Command;
 use crate::devices::models::DeviceState;
+
+/// How far the returned sync cursor lags the moment the read began.
+///
+/// The cursor a client stores as `since` has to be no later than the start of
+/// the read it came from: a write stamped before that point but committed after
+/// it (e.g. a push transaction that waited on busy_timeout) is invisible to the
+/// read, and a cursor taken after the read would skip it forever. Re-sending a
+/// few seconds of rows is harmless because clients upsert.
+pub const CURSOR_OVERLAP_SECS: i64 = 10;
+
+/// The cursor to hand back for a read that started at `read_started`.
+pub fn cursor_for(read_started: NaiveDateTime) -> NaiveDateTime {
+    read_started - Duration::seconds(CURSOR_OVERLAP_SECS)
+}
 
 pub struct Snapshot {
     pub templates: Vec<Template>,
@@ -428,4 +442,66 @@ pub fn push(
 
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diesel::connection::SimpleConnection;
+    use diesel_migrations::MigrationHarness;
+
+    fn test_conn() -> SqliteConnection {
+        let mut conn = SqliteConnection::establish(":memory:").unwrap();
+        conn.run_pending_migrations(crate::db::MIGRATIONS).unwrap();
+        conn.batch_execute(
+            "INSERT INTO users (id, name, email, mqtt_secret, created_at)
+             VALUES ('u1', 'T', 't@x', 's', '2020-01-01 00:00:00');",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn insert_room(conn: &mut SqliteConnection, id: &str, updated_at: NaiveDateTime) {
+        diesel::sql_query(
+            "INSERT INTO templates (id, user_id, name, position, created_at, updated_at)
+             VALUES (?, 'u1', 'Room', 0, ?, ?)",
+        )
+        .bind::<diesel::sql_types::Text, _>(id)
+        .bind::<diesel::sql_types::Timestamp, _>(updated_at)
+        .bind::<diesel::sql_types::Timestamp, _>(updated_at)
+        .execute(conn)
+        .unwrap();
+    }
+
+    /// A write can be stamped before a read starts but commit after it (the
+    /// writer computed `now`, then waited on the lock). The cursor returned by
+    /// that read must still let the next pull see it.
+    #[test]
+    fn a_write_committed_during_a_read_is_not_skipped() {
+        let mut conn = test_conn();
+        let since = chrono::NaiveDate::from_ymd_opt(2021, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+
+        let read_started = chrono::Utc::now().naive_utc();
+        let first = changes_since(&mut conn, "u1", since).unwrap();
+        assert!(first.templates.is_empty());
+        let cursor = cursor_for(read_started);
+
+        // The late commit, stamped one second before the read began.
+        insert_room(&mut conn, "late", read_started - Duration::seconds(1));
+
+        let next = changes_since(&mut conn, "u1", cursor).unwrap();
+        assert!(
+            next.templates.iter().any(|t| t.id == "late"),
+            "the late write must be returned by the next pull"
+        );
+    }
+
+    #[test]
+    fn the_cursor_never_runs_ahead_of_the_read() {
+        let t = chrono::Utc::now().naive_utc();
+        assert!(cursor_for(t) < t);
+    }
 }
