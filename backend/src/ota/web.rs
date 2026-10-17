@@ -31,7 +31,7 @@ const BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 6
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
 }
-fn firmware_dir() -> String {
+pub(crate) fn firmware_dir() -> String {
     env_or("NEXORA_FIRMWARE_DIR", "/tmp/nexora_ota")
 }
 fn firmware_src_dir() -> String {

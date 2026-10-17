@@ -115,6 +115,9 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
         }
     });
 
+    // Keep the firmware image directory bounded (hourly).
+    crate::ota::cleanup::start(pool.clone(), crate::ota::web::firmware_dir());
+
     // Start background integration polling (every 30 s)
     crate::integrations::start_polling(pool.clone());
 
