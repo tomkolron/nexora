@@ -68,3 +68,13 @@
 .googleIcon {
   flex-shrink: 0;
 }
+
+.error {
+  margin: 0;
+  max-width: 320px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #f87171;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  text-align: center;
+}
