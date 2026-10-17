@@ -350,10 +350,12 @@ pub async fn build_firmware_api(
         let out_dir = firmware_dir();
         let pio = pio_bin();
 
+        let pio_build_dir = pio_build_dir(&fw_src);
+        let artifact = PathBuf::from(&out_dir).join(format!("{bid}.bin"));
         let build_result = tokio::time::timeout(
             std::time::Duration::from_secs(300),
             tokio::task::spawn_blocking(move || {
-                run_build(&source, &benv, &fw_src, &out_dir, &pio)
+                run_build(&source, &benv, &fw_src, &pio_build_dir, &pio, &artifact)
             }),
         )
         .await;
@@ -370,7 +372,7 @@ pub async fn build_firmware_api(
             }};
         }
 
-        let (success, logs, bin_path) = match build_result {
+        let (success, logs, artifact) = match build_result {
             Err(_) => {
                 fail!("build timed out after 300s", "timeout");
             }
@@ -405,7 +407,7 @@ pub async fn build_firmware_api(
 
         log::info!("[ota] compile succeeded device={dev_id} build={bid}");
 
-        let data = match std::fs::read(&bin_path) {
+        let data = match std::fs::read(&artifact) {
             Ok(d) => d,
             Err(_) => {
                 fail!("artifact missing", "artifact missing");
@@ -414,10 +416,6 @@ pub async fn build_firmware_api(
         let sha = format!("{:x}", Sha256::digest(&data));
         let size = data.len() as i32;
 
-        let artifact = PathBuf::from(firmware_dir()).join(format!("{bid}.bin"));
-        if std::fs::rename(&bin_path, &artifact).is_err() {
-            fail!("artifact rename failed", "rename failed");
-        }
         let artifact_str = artifact.to_string_lossy().to_string();
 
         if let Ok(mut c) = pool_bg.get() {
@@ -450,14 +448,30 @@ pub async fn build_firmware_api(
     HttpResponse::Ok().json(json!({ "build_id": build_id, "status": "building" }))
 }
 
-// Compile a concrete sketch `source` for PlatformIO env `benv`.
-// Returns (success, logs, firmware_bin_path).
+fn pio_build_dir(fw_src: &str) -> String {
+    std::env::var("PLATFORMIO_BUILD_DIR").unwrap_or_else(|_| {
+        PathBuf::from(fw_src)
+            .join(".pio")
+            .join("build")
+            .to_string_lossy()
+            .to_string()
+    })
+}
+
+// Compile a concrete sketch `source` for PlatformIO env `benv` and move the
+// resulting image to `artifact`. Returns (success, logs, artifact).
+//
+// Every build shares one sketch file and one PlatformIO output directory, so the
+// image has to be moved out while BUILD_LOCK is still held — otherwise a second
+// build can overwrite firmware.bin before this one collects it, and this build
+// would be recorded (and flashed) with the other device's image.
 fn run_build(
     source: &str,
     benv: &str,
     fw_src: &str,
-    out_dir: &str,
+    pio_build_dir: &str,
     pio: &str,
+    artifact: &std::path::Path,
 ) -> (bool, String, PathBuf) {
     let sketch_path = PathBuf::from(fw_src)
         .join("sketch")
@@ -465,7 +479,9 @@ fn run_build(
     let proto_dir = PathBuf::from(fw_src).join("protocols");
     let sketch_dir = PathBuf::from(fw_src).join("sketch");
 
-    std::fs::create_dir_all(out_dir).ok();
+    if let Some(dir) = artifact.parent() {
+        std::fs::create_dir_all(dir).ok();
+    }
 
     let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -489,18 +505,11 @@ fn run_build(
         None
     };
 
-    let pio_build_dir = std::env::var("PLATFORMIO_BUILD_DIR").unwrap_or_else(|_| {
-        PathBuf::from(fw_src)
-            .join(".pio")
-            .join("build")
-            .to_string_lossy()
-            .to_string()
-    });
-
     log::info!("[ota] running: {pio} run -e {benv}");
     let result = std::process::Command::new(pio)
         .args(["run", "-e", benv])
         .current_dir(fw_src)
+        .env("PLATFORMIO_BUILD_DIR", pio_build_dir)
         .output();
 
     // Clean up staged protocol file regardless of outcome.
@@ -523,10 +532,14 @@ fn run_build(
         return (false, logs, PathBuf::new());
     }
 
-    let bin_src = PathBuf::from(&pio_build_dir)
-        .join(benv)
-        .join("firmware.bin");
-    (true, logs, bin_src)
+    let bin_src = PathBuf::from(pio_build_dir).join(benv).join("firmware.bin");
+    // rename is atomic on one filesystem; fall back to copy across mounts.
+    let moved = std::fs::rename(&bin_src, artifact).is_ok()
+        || (std::fs::copy(&bin_src, artifact).is_ok() && std::fs::remove_file(&bin_src).is_ok());
+    if !moved {
+        return (false, format!("{logs}\ncannot collect firmware.bin"), PathBuf::new());
+    }
+    (true, logs, artifact.to_path_buf())
 }
 
 // ── Upload: register a pre-built .bin as a build ──────────────────────────────
@@ -959,4 +972,74 @@ pub async fn sketch_settings_api(
 pub async fn boards_api() -> HttpResponse {
     let list: Vec<Value> = boards::all().iter().map(board_json).collect();
     HttpResponse::Ok().json(json!({ "default": boards::default_id(), "boards": list }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stand-in for `pio run` that "compiles" by copying the sketch to the
+    /// env's firmware.bin after a short delay, so concurrent builds overlap.
+    fn fake_pio(dir: &std::path::Path) -> String {
+        let path = dir.join("fake-pio");
+        std::fs::write(
+            &path,
+            "#!/bin/sh\nsleep 0.05\nmkdir -p \"$PLATFORMIO_BUILD_DIR/$3\"\n\
+             cp sketch/nexora_device.ino \"$PLATFORMIO_BUILD_DIR/$3/firmware.bin\"\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn concurrent_builds_each_get_their_own_image() {
+        let root = std::env::temp_dir().join(format!("nexora-build-{}", uuid::Uuid::new_v4()));
+        let fw_src = root.join("fw");
+        std::fs::create_dir_all(fw_src.join("sketch")).unwrap();
+        let pio = fake_pio(&root);
+        let fw_src = fw_src.to_string_lossy().to_string();
+        let build_dir = root.join("pio_build").to_string_lossy().to_string();
+        let out = root.join("out");
+
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let (fw_src, build_dir, pio) = (fw_src.clone(), build_dir.clone(), pio.clone());
+                let artifact = out.join(format!("build-{i}.bin"));
+                std::thread::spawn(move || {
+                    let source = format!("// device {i}\n");
+                    let (ok, logs, path) =
+                        run_build(&source, "c3_supermini", &fw_src, &build_dir, &pio, &artifact);
+                    assert!(ok, "build {i} failed: {logs}");
+                    (i, std::fs::read_to_string(path).unwrap())
+                })
+            })
+            .collect();
+
+        for h in handles {
+            let (i, image) = h.join().unwrap();
+            assert_eq!(image, format!("// device {i}\n"), "build {i} got another build's image");
+        }
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_failed_compile_produces_no_artifact() {
+        let root = std::env::temp_dir().join(format!("nexora-build-{}", uuid::Uuid::new_v4()));
+        let fw_src = root.join("fw");
+        std::fs::create_dir_all(fw_src.join("sketch")).unwrap();
+        let artifact = root.join("out").join("b.bin");
+        let (ok, _, _) = run_build(
+            "x",
+            "c3_supermini",
+            &fw_src.to_string_lossy(),
+            &root.join("pio_build").to_string_lossy(),
+            "false",
+            &artifact,
+        );
+        assert!(!ok);
+        assert!(!artifact.exists());
+        std::fs::remove_dir_all(root).ok();
+    }
 }
