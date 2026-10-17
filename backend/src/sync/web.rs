@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::db::{self, PushCommand, PushComponent, PushDelete, PushDevice, PushPayload, PushTemplate};
 use super::notify::publish_sync_available;
-use crate::db::DbPool;
+use crate::db::{DbPool, db_conn};
 use crate::users::require_auth;
 
 // ── GET /sync/snapshot ────────────────────────────────────────────────────────
@@ -21,7 +21,7 @@ pub struct SnapshotResponse<'a> {
 }
 
 pub async fn snapshot_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -58,7 +58,7 @@ pub async fn changes_api(
     req: HttpRequest,
     query: web::Query<ChangesQuery>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -110,7 +110,7 @@ pub async fn push_api(
     req: HttpRequest,
     body: web::Json<PushRequest>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,

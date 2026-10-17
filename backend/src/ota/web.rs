@@ -10,7 +10,7 @@ use super::db;
 use super::regions;
 use super::sketch;
 use super::{boards, boards::Board};
-use crate::db::DbPool;
+use crate::db::{DbPool, db_conn};
 use crate::templates::db::{get_managed_device, list_components, list_devices_for_template};
 use crate::templates::models::{ManagedDevice, TemplateComponent};
 use crate::tokens::{create_download_token, verify_download_token};
@@ -261,7 +261,7 @@ pub async fn build_firmware_api(
 
     // Gather everything from DB, then release the connection before spawning.
     let (source, benv, build_id, user_id, version) = {
-        let conn = &mut pool.get().expect("db");
+        let conn = &mut db_conn!(pool);
         let user = match require_auth(&req, conn) {
             Ok(u) => u,
             Err(r) => return r,
@@ -557,7 +557,7 @@ pub async fn upload_firmware_api(
     req: HttpRequest,
 ) -> HttpResponse {
     let device_id = path.into_inner();
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -636,7 +636,7 @@ pub async fn trigger_ota_api(
     req: HttpRequest,
 ) -> HttpResponse {
     let device_id = path.into_inner();
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -723,7 +723,7 @@ pub async fn ota_status_api(
     req: HttpRequest,
 ) -> HttpResponse {
     let device_id = path.into_inner();
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -797,7 +797,7 @@ pub async fn get_sketch_api(
     req: HttpRequest,
 ) -> HttpResponse {
     let device_id = path.into_inner();
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -853,7 +853,7 @@ pub async fn save_sketch_api(
     req: HttpRequest,
 ) -> HttpResponse {
     let device_id = path.into_inner();
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -891,7 +891,7 @@ pub async fn merge_preview_api(
     req: HttpRequest,
 ) -> HttpResponse {
     let device_id = path.into_inner();
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -928,7 +928,7 @@ pub async fn sketch_settings_api(
     req: HttpRequest,
 ) -> HttpResponse {
     let device_id = path.into_inner();
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
