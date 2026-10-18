@@ -5,6 +5,17 @@ stages:
   - build-release
   - publish-release
 
+# Every job runs on the self-hosted runner (scripts/ci-runner/), so pipelines
+# don't spend GitLab's shared-runner minutes. If that machine is offline, jobs
+# wait in "pending" until it comes back. To fall back to GitLab's runners for
+# one pipeline, run it from CI/CD → Pipelines → Run pipeline with
+# RUNNER_TAG = saas-linux-small-amd64 (this uses minutes).
+variables:
+  RUNNER_TAG: nexora-local
+
+default:
+  tags: [$RUNNER_TAG]
+
 .notify-ntfy:
   script: &notify-ntfy |
     notify_phone() {
@@ -345,7 +356,6 @@ deploy:production:
 release:build:linux:
   stage: build-release
   image: ubuntu:22.04
-  tags: [saas-linux-small-amd64]
   <<: *release-rules
   variables:
     DEBIAN_FRONTEND: noninteractive
@@ -482,7 +492,6 @@ release:build:windows:
 release:build:android:
   stage: build-release
   image: eclipse-temurin:17-jdk-jammy
-  tags: [saas-linux-small-amd64]
   <<: *release-rules
   variables:
     DEBIAN_FRONTEND: noninteractive
