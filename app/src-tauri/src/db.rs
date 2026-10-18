@@ -758,29 +758,70 @@ pub async fn clear_pushed_dirty(
     commands: &[DirtyCommand],
     deletes: &[DirtyDelete],
 ) -> Result<(), sqlx::Error> {
+    // A row is only marked clean if it still holds exactly what was pushed.
+    // An edit made while the push was in flight keeps it dirty, so it goes up
+    // on the next push instead of being lost (and later overwritten by a pull).
     for r in rooms {
-        sqlx::query("UPDATE rooms SET dirty = 0 WHERE id = ? AND user_id = ? AND deleted = 0")
-            .bind(&r.id)
-            .bind(user_id)
-            .execute(pool)
-            .await?;
+        sqlx::query(
+            "UPDATE rooms SET dirty = 0 WHERE id = ? AND user_id = ? AND deleted = 0
+               AND name = ? AND position = ?",
+        )
+        .bind(&r.id)
+        .bind(user_id)
+        .bind(&r.name)
+        .bind(r.position)
+        .execute(pool)
+        .await?;
     }
     for c in components {
-        sqlx::query("UPDATE room_components SET dirty = 0 WHERE id = ? AND room_id IN (SELECT id FROM rooms WHERE user_id = ?) AND deleted = 0").bind(&c.id).bind(user_id).execute(pool).await?;
+        sqlx::query(
+            "UPDATE room_components SET dirty = 0
+             WHERE id = ? AND room_id IN (SELECT id FROM rooms WHERE user_id = ?) AND deleted = 0
+               AND room_id = ? AND component_type = ? AND label = ? AND topic_suffix = ?
+               AND cmd_suffix IS ? AND config = ?
+               AND grid_x = ? AND grid_y = ? AND grid_w = ? AND grid_h = ?",
+        )
+        .bind(&c.id)
+        .bind(user_id)
+        .bind(&c.template_id)
+        .bind(&c.component_type)
+        .bind(&c.label)
+        .bind(&c.topic_suffix)
+        .bind(&c.cmd_suffix)
+        .bind(&c.config)
+        .bind(c.grid_x)
+        .bind(c.grid_y)
+        .bind(c.grid_w)
+        .bind(c.grid_h)
+        .execute(pool)
+        .await?;
     }
     for d in devices {
-        sqlx::query("UPDATE devices SET dirty = 0 WHERE id = ? AND user_id = ? AND deleted = 0")
-            .bind(&d.id)
-            .bind(user_id)
-            .execute(pool)
-            .await?;
+        sqlx::query(
+            "UPDATE devices SET dirty = 0 WHERE id = ? AND user_id = ? AND deleted = 0
+               AND name = ? AND room_id IS ?",
+        )
+        .bind(&d.id)
+        .bind(user_id)
+        .bind(&d.name)
+        .bind(&d.template_id)
+        .execute(pool)
+        .await?;
     }
     for c in commands {
-        sqlx::query("UPDATE commands SET dirty = 0 WHERE id = ? AND user_id = ? AND deleted = 0")
-            .bind(&c.id)
-            .bind(user_id)
-            .execute(pool)
-            .await?;
+        sqlx::query(
+            "UPDATE commands SET dirty = 0 WHERE id = ? AND user_id = ? AND deleted = 0
+               AND name = ? AND icon = ? AND color = ? AND actions = ? AND show_on_home = ?",
+        )
+        .bind(&c.id)
+        .bind(user_id)
+        .bind(&c.name)
+        .bind(&c.icon)
+        .bind(&c.color)
+        .bind(&c.actions)
+        .bind(c.show_on_home as i64)
+        .execute(pool)
+        .await?;
     }
     for d in deletes {
         let table = match d.kind.as_str() {
@@ -975,4 +1016,164 @@ pub async fn delete_stale_commands(
     }
     q.execute(pool).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const U: &str = "u1";
+
+    async fn pool() -> Pool<Sqlite> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        pool
+    }
+
+    async fn exec(pool: &Pool<Sqlite>, sql: &str) {
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
+
+    async fn ids_where(pool: &Pool<Sqlite>, table: &str, filter: &str) -> Vec<String> {
+        use sqlx::Row;
+        sqlx::query(&format!("SELECT id FROM {table} WHERE {filter} ORDER BY id"))
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get("id"))
+            .collect()
+    }
+
+    async fn dirty_ids(pool: &Pool<Sqlite>, table: &str) -> Vec<String> {
+        ids_where(pool, table, "dirty = 1").await
+    }
+
+    async fn ids(pool: &Pool<Sqlite>, table: &str) -> Vec<String> {
+        ids_where(pool, table, "1").await
+    }
+
+    type DirtySet =
+        (Vec<DirtyRoom>, Vec<DirtyComponent>, Vec<DirtyDevice>, Vec<DirtyCommand>, Vec<DirtyDelete>);
+
+    /// Read the dirty set, as a push does before sending it.
+    async fn read_dirty(pool: &Pool<Sqlite>) -> DirtySet {
+        (
+            get_dirty_rooms(pool, U).await.unwrap(),
+            get_dirty_components(pool, U).await.unwrap(),
+            get_dirty_devices(pool, U).await.unwrap(),
+            get_dirty_commands(pool, U).await.unwrap(),
+            get_dirty_deletes(pool, U).await.unwrap(),
+        )
+    }
+
+    async fn clear(pool: &Pool<Sqlite>, set: &DirtySet) {
+        let (r, c, d, k, del) = set;
+        clear_pushed_dirty(pool, U, r, c, d, k, del).await.unwrap();
+    }
+
+    async fn seed_dirty(pool: &Pool<Sqlite>) {
+        exec(pool, "INSERT INTO rooms (id, user_id, name, position, dirty) VALUES ('r1', 'u1', 'Kitchen', 0, 1)").await;
+        exec(pool, "INSERT INTO room_components (id, room_id, component_type, label, topic_suffix, dirty)
+                    VALUES ('c1', 'r1', 'toggle', 'Lamp', 'lamp', 1)").await;
+        exec(pool, "INSERT INTO devices (id, user_id, room_id, name, dirty) VALUES ('d1', 'u1', 'r1', 'ESP', 1)").await;
+        exec(pool, "INSERT INTO commands (id, user_id, name, dirty) VALUES ('k1', 'u1', 'Night', 1)").await;
+    }
+
+    #[tokio::test]
+    async fn a_successful_push_clears_what_it_sent() {
+        let pool = pool().await;
+        seed_dirty(&pool).await;
+        let sent = read_dirty(&pool).await;
+        clear(&pool, &sent).await;
+        for t in ["rooms", "room_components", "devices", "commands"] {
+            assert!(dirty_ids(&pool, t).await.is_empty(), "{t} still dirty");
+        }
+    }
+
+    /// The user edits while a push is in flight. Those edits weren't in the
+    /// request, so they must still be dirty afterwards — otherwise they never
+    /// reach the server and the next pull overwrites them.
+    #[tokio::test]
+    async fn edits_made_during_a_push_stay_dirty() {
+        let pool = pool().await;
+        seed_dirty(&pool).await;
+        let sent = read_dirty(&pool).await;
+
+        exec(&pool, "UPDATE rooms SET name = 'Kitchen 2', dirty = 1 WHERE id = 'r1'").await;
+        exec(&pool, "UPDATE room_components SET grid_x = 4, dirty = 1 WHERE id = 'c1'").await;
+        exec(&pool, "UPDATE devices SET room_id = NULL, dirty = 1 WHERE id = 'd1'").await;
+        exec(&pool, "UPDATE commands SET show_on_home = 1, dirty = 1 WHERE id = 'k1'").await;
+
+        clear(&pool, &sent).await;
+
+        assert_eq!(dirty_ids(&pool, "rooms").await, ["r1"]);
+        assert_eq!(dirty_ids(&pool, "room_components").await, ["c1"]);
+        assert_eq!(dirty_ids(&pool, "devices").await, ["d1"]);
+        assert_eq!(dirty_ids(&pool, "commands").await, ["k1"]);
+
+        // And a pull arriving now doesn't clobber the unsent edit.
+        let server = Room { id: "r1".into(), user_id: U.into(), name: "Kitchen".into(), position: 0 };
+        upsert_room(&pool, &server, U).await.unwrap();
+        assert_eq!(read_dirty(&pool).await.0[0].name, "Kitchen 2");
+    }
+
+    /// Nullable columns compare with IS, so a pushed NULL still matches.
+    #[tokio::test]
+    async fn rows_with_null_columns_are_cleared() {
+        let pool = pool().await;
+        exec(&pool, "INSERT INTO devices (id, user_id, room_id, name, dirty) VALUES ('d1', 'u1', NULL, 'ESP', 1)").await;
+        exec(&pool, "INSERT INTO rooms (id, user_id, name, position, dirty) VALUES ('r1', 'u1', 'K', 0, 0)").await;
+        exec(&pool, "INSERT INTO room_components (id, room_id, component_type, label, topic_suffix, cmd_suffix, dirty)
+                     VALUES ('c1', 'r1', 'gauge', 'Temp', 'temp', NULL, 1)").await;
+        let sent = read_dirty(&pool).await;
+        clear(&pool, &sent).await;
+        assert!(dirty_ids(&pool, "devices").await.is_empty());
+        assert!(dirty_ids(&pool, "room_components").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pushed_deletes_are_removed_and_other_users_rows_untouched() {
+        let pool = pool().await;
+        exec(&pool, "INSERT INTO commands (id, user_id, name, dirty, deleted) VALUES ('k1', 'u1', 'x', 1, 1)").await;
+        exec(&pool, "INSERT INTO commands (id, user_id, name, dirty, deleted) VALUES ('k2', 'u2', 'x', 1, 1)").await;
+        let sent = read_dirty(&pool).await;
+        assert_eq!(sent.4.len(), 1);
+        clear(&pool, &sent).await;
+        assert_eq!(ids(&pool, "commands").await, ["k2"]);
+    }
+
+    /// Regression for the `?` / `?N` placeholder mix-up: with several remote
+    /// ids, only rooms missing from the server go, and dirty rows survive.
+    #[tokio::test]
+    async fn stale_rooms_are_deleted_but_unsynced_ones_survive() {
+        let pool = pool().await;
+        for (id, dirty) in [("keep1", 0), ("keep2", 0), ("gone", 0), ("local", 1)] {
+            exec(&pool, &format!(
+                "INSERT INTO rooms (id, user_id, name, position, dirty) VALUES ('{id}', 'u1', 'x', 0, {dirty})"
+            )).await;
+        }
+        exec(&pool, "INSERT INTO rooms (id, user_id, name, position, dirty) VALUES ('theirs', 'u2', 'x', 0, 0)").await;
+
+        delete_stale_rooms(&pool, U, &["keep1".into(), "keep2".into()]).await.unwrap();
+        assert_eq!(ids(&pool, "rooms").await, ["keep1", "keep2", "local", "theirs"]);
+
+        delete_stale_rooms(&pool, U, &[]).await.unwrap();
+        assert_eq!(ids(&pool, "rooms").await, ["local", "theirs"]);
+    }
+
+    #[tokio::test]
+    async fn tombstones_skip_rows_with_unsynced_edits() {
+        let pool = pool().await;
+        exec(&pool, "INSERT INTO rooms (id, user_id, name, position, dirty) VALUES ('r1', 'u1', 'x', 0, 0)").await;
+        exec(&pool, "INSERT INTO rooms (id, user_id, name, position, dirty) VALUES ('r2', 'u1', 'x', 0, 1)").await;
+        apply_tombstone(&pool, U, "templates", "r1").await.unwrap();
+        apply_tombstone(&pool, U, "templates", "r2").await.unwrap();
+        apply_tombstone(&pool, "u2", "templates", "r2").await.unwrap();
+        assert_eq!(ids(&pool, "rooms").await, ["r2"]);
+    }
 }
