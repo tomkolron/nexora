@@ -165,12 +165,16 @@ fn write_with_retry(
 /// "online", in order, so a waiting build can be delivered after the commit.
 /// A message that fails on its own is logged and skipped; Err means the
 /// transaction itself failed and nothing was written.
+///
+/// BEGIN IMMEDIATE takes the write lock up front, so a database locked past
+/// busy_timeout fails here as Err (and is retried) rather than inside
+/// write_one, where it would be logged per message and the batch lost.
 pub fn write_batch(
     conn: &mut SqliteConnection,
     batch: &[Incoming],
     charted: &mut ChartedTopics,
 ) -> QueryResult<Vec<(String, String)>> {
-    conn.transaction(|conn| {
+    conn.immediate_transaction(|conn| {
         let mut online = Vec::new();
         for m in batch {
             if let Err(e) = write_one(conn, m, charted) {
@@ -425,5 +429,29 @@ mod tests {
             .unwrap();
         let values: Vec<f64> = rows.iter().map(|r| r.value).collect();
         assert_eq!(values, vec![7.0, 8.0, 9.0]);
+    }
+
+    #[test]
+    fn a_locked_database_fails_the_batch_so_it_can_be_retried() {
+        let path = std::env::temp_dir().join(format!("nexora-ingest-{}.db", uuid::Uuid::new_v4()));
+        let url = path.to_string_lossy().to_string();
+        let mut other = SqliteConnection::establish(&url).unwrap();
+        other.batch_execute("PRAGMA journal_mode = WAL;").unwrap();
+        other.run_pending_migrations(crate::db::MIGRATIONS).unwrap();
+        let mut conn = SqliteConnection::establish(&url).unwrap();
+        conn.batch_execute("PRAGMA busy_timeout = 100;").unwrap();
+        let mut charted = ChartedTopics::default();
+
+        // Another writer holds the lock past busy_timeout.
+        other.batch_execute("BEGIN IMMEDIATE;").unwrap();
+        assert!(write_batch(&mut conn, &[msg("lamp", "1")], &mut charted).is_err());
+        other.batch_execute("COMMIT;").unwrap();
+
+        // Once it's released, the retry writes the batch.
+        write_batch(&mut conn, &[msg("lamp", "1")], &mut charted).unwrap();
+        assert_eq!(state(&mut conn, "d1/lamp").as_deref(), Some("1"));
+        for suffix in ["", "-wal", "-shm"] {
+            std::fs::remove_file(format!("{url}{suffix}")).ok();
+        }
     }
 }
