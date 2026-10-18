@@ -14,9 +14,11 @@
  *  - Every REPROBE_INTERVAL_MS, 'mqtt' devices still visible via DISCOVER get
  *    a LAN ping; success switches them back to 'lan'.
  *
- * The device must end in the state of the user's *last* command. A retry is a
- * resend of an older value, so it is cancelled as soon as a newer command for
- * the same device and key goes out by any route.
+ * The device must end in the state of the user's *last* command. Every command
+ * takes a sequence number per device and key. A command a newer one superseded
+ * while its LAN send was still waiting (a slider drag sends faster than a
+ * failing send gives up) skips its MQTT fallback and its retry, and a pending
+ * retry is cancelled as soon as a newer command goes out by any route.
  */
 
 export type DeviceTransportMode = 'lan' | 'mqtt';
@@ -45,6 +47,9 @@ export class DeviceTransport {
   private endpoints = new Map<string, LanEndpoint>();
   /** Pending LAN retry per `${deviceId}\n${key}`. */
   private retries = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Sequence number of the newest command per `${deviceId}\n${key}`. */
+  private latest = new Map<string, number>();
+  private seq = 0;
   private reprobe: ReturnType<typeof setInterval> | null = null;
 
   constructor(private deps: TransportDeps, private userId?: string) {}
@@ -77,8 +82,12 @@ export class DeviceTransport {
   async send(deviceId: string, key: string, value: string): Promise<void> {
     if (!this.userId) return;
     const userId = this.userId;
-    // This command supersedes any older one still waiting to be retried.
-    this.cancelRetry(deviceId, key);
+    const slot = retryKey(deviceId, key);
+    // This command supersedes any older one still in flight or waiting to be retried.
+    const seq = ++this.seq;
+    this.latest.set(slot, seq);
+    this.cancelRetry(slot);
+    const superseded = () => this.latest.get(slot) !== seq;
 
     const ep = this.endpoints.get(deviceId);
     if (this.modeOf(deviceId) !== 'lan' || !ep) {
@@ -105,18 +114,22 @@ export class DeviceTransport {
       this.failures.delete(deviceId);
     }
 
+    // A newer command for this key went out while this one waited; it does
+    // its own delivery, and sending this older value now would undo it.
+    if (superseded()) return;
+
     // MQTT fallback so the command lands even while LAN is flaky.
     this.publishCmd(userId, deviceId, key, value);
 
     // One LAN retry: catches a busy device whose ACK was dropped, and
     // re-promotes it to LAN if it answers.
-    const slot = retryKey(deviceId, key);
+    this.cancelRetry(slot);
     this.retries.set(
       slot,
       setTimeout(() => {
         this.retries.delete(slot);
         const current = this.endpoints.get(deviceId);
-        if (!current || this.userId !== userId) return;
+        if (!current || this.userId !== userId || superseded()) return;
         this.deps
           .lanSend(deviceId, ep, key, value)
           .then(ok => {
@@ -156,8 +169,7 @@ export class DeviceTransport {
     this.deps.publish(`home/${userId}/devices/${deviceId}/${key}`, value);
   }
 
-  private cancelRetry(deviceId: string, key: string) {
-    const slot = retryKey(deviceId, key);
+  private cancelRetry(slot: string) {
     const t = this.retries.get(slot);
     if (t !== undefined) clearTimeout(t);
     this.retries.delete(slot);

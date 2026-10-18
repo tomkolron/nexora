@@ -36,6 +36,12 @@ function rig() {
   return { t, deps, state, received, last };
 }
 
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>(r => (resolve = r));
+  return { promise, resolve };
+}
+
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
@@ -117,6 +123,45 @@ describe('DeviceTransport', () => {
 
     await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS * 2);
     expect(last()).toBe('OFF');
+  });
+
+  // A failing LAN send can take over a second to give up, while a slider drag
+  // sends every ~120 ms, so sends for one key overlap.
+  it('a slow failing send that a newer command overtook sends nothing late', async () => {
+    const { t, deps, received, last } = rig();
+    const slow = deferred<boolean>();
+    deps.lanSend.mockImplementationOnce(() => slow.promise);
+
+    const first = t.send('d1', 'dim/cmd', '40');
+    await t.send('d1', 'dim/cmd', '60'); // ACKed over LAN
+    await t.send('d1', 'dim/cmd', '80'); // ACKed over LAN
+    slow.resolve(false); // 40 finally gives up
+    await first;
+    await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS * 2);
+
+    expect(last('dim/cmd')).toBe('80');
+    expect(received.filter(r => r.value === '40')).toEqual([]);
+  });
+
+  it('overlapping failed sends leave no untracked retry behind', async () => {
+    const { t, deps, state, last } = rig();
+    const a = deferred<boolean>();
+    const b = deferred<boolean>();
+    deps.lanSend.mockImplementationOnce(() => a.promise).mockImplementationOnce(() => b.promise);
+
+    const sendA = t.send('d1', 'lamp/cmd', 'ON');
+    const sendB = t.send('d1', 'lamp/cmd', 'OFF');
+    a.resolve(false);
+    b.resolve(false);
+    await Promise.all([sendA, sendB]);
+
+    // Two misses downgraded the device, so C goes out over MQTT; B's retry
+    // was pending and must die with it.
+    state.lanUp = true;
+    await t.send('d1', 'lamp/cmd', 'ON'); // the user's last word
+    await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS * 2);
+    expect(last()).toBe('ON');
+    expect(deps.lanSend).toHaveBeenCalledTimes(2); // A and B only — no stale retry fired
   });
 
   it("a retry on one key doesn't cancel another key's", async () => {
