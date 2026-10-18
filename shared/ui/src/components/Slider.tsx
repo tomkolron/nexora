@@ -82,24 +82,49 @@ export default function Slider({
     send(v, final);
   };
 
+  // The latest handlers for the window listeners below, so they always see
+  // current props without re-subscribing mid-drag.
+  const live = useRef({ move, valueAt, shown });
+  live.current = { move, valueAt, shown };
+
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
-    if (disabled) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if (disabled || e.button !== 0) return;
+    // Keep the engine from starting text selection or a native drag of an
+    // ancestor (which cancels the pointer — WebKitGTK is strict about this).
+    e.preventDefault();
+    e.currentTarget.focus();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* optional: the window listeners below carry the drag either way */
+    }
     lastSent.current = { v: value, at: 0 };
     setDragging(true);
     move(valueAt(e.clientX), false);
   };
-  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+
+  // Track the drag on the window, not the 24 px track: moves keep arriving when
+  // the pointer leaves the slider, and nothing depends on pointer capture
+  // working in every webview.
+  useEffect(() => {
     if (!dragging) return;
-    move(valueAt(e.clientX), false);
-  };
-  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragging) return;
-    setDragging(false);
-    // A cancelled pointer (OS gesture, lost touch) has no meaningful position.
-    move(e.type === 'pointercancel' ? shown : valueAt(e.clientX), true);
-  };
+    const onMove = (e: PointerEvent) => live.current.move(live.current.valueAt(e.clientX), false);
+    const onUp = (e: PointerEvent) => {
+      setDragging(false);
+      // A cancelled pointer (OS gesture, lost touch) has no meaningful position.
+      const v = e.type === 'pointercancel' ? live.current.shown : live.current.valueAt(e.clientX);
+      live.current.move(v, true);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [dragging]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (disabled) return;
@@ -133,15 +158,13 @@ export default function Slider({
       tabIndex={disabled ? -1 : 0}
       onClick={e => e.stopPropagation()}
       onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={endDrag}
-      onPointerCancel={endDrag}
       onKeyDown={onKeyDown}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
       style={{
         position: 'relative', width, height: 24, flexShrink: 0,
         cursor: disabled ? 'default' : 'pointer', touchAction: 'none', outline: 'none',
+        userSelect: 'none', WebkitUserSelect: 'none',
         display: 'flex', alignItems: 'center',
       }}
     >
