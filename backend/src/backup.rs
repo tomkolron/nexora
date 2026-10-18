@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use chrono::{DateTime, NaiveDateTime, Utc};
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 
@@ -16,7 +17,10 @@ use crate::db::DbPool;
 /// Daily snapshots kept.
 pub const KEEP_DAILY: usize = 7;
 const EVERY: Duration = Duration::from_secs(24 * 3600);
+/// A failed snapshot is retried this much later rather than a day later.
+const RETRY_AFTER: Duration = Duration::from_secs(3600);
 const DAILY_PREFIX: &str = "nexora-daily-";
+const STAMP_FORMAT: &str = "%Y%m%dT%H%M%SZ";
 
 /// Where snapshots go: NEXORA_BACKUP_DIR, else `backups/` next to the database.
 pub fn backup_dir() -> PathBuf {
@@ -66,7 +70,7 @@ pub fn prune(dir: &Path, prefix: &str, keep: usize) -> usize {
 }
 
 fn timestamp() -> String {
-    chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string()
+    Utc::now().format(STAMP_FORMAT).to_string()
 }
 
 /// Snapshot before applying migrations, so a bad one can be rolled back by
@@ -79,24 +83,58 @@ pub fn before_migrations(conn: &mut SqliteConnection) {
     }
 }
 
-/// Daily snapshot thread (first one at startup).
+/// How long until the next daily snapshot is due: zero if there is none, else
+/// a day after the newest one. Restarts therefore don't add snapshots, which
+/// would push the older days out of the KEEP_DAILY window.
+pub fn next_due(dir: &Path, now: DateTime<Utc>) -> Duration {
+    let newest = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let stamp = name.strip_prefix(DAILY_PREFIX)?.strip_suffix(".db")?.to_string();
+            NaiveDateTime::parse_from_str(&stamp, STAMP_FORMAT).ok()
+        })
+        .max();
+    match newest {
+        Some(t) => (t.and_utc() + EVERY - now).to_std().unwrap_or(Duration::ZERO),
+        None => Duration::ZERO,
+    }
+}
+
+/// Daily snapshot thread. The first runs at startup only if the newest daily
+/// snapshot is over a day old.
 pub fn start(pool: DbPool) {
     std::thread::Builder::new()
         .name("db-backup".into())
         .spawn(move || {
             let dir = backup_dir();
             loop {
-                if let Ok(mut conn) = pool.get() {
-                    let name = format!("{DAILY_PREFIX}{}.db", timestamp());
-                    match snapshot(&mut conn, &dir, &name) {
-                        Ok(p) => {
-                            let removed = prune(&dir, DAILY_PREFIX, KEEP_DAILY);
-                            log::info!("[backup] snapshot {} (removed {removed} old)", p.display());
+                let wait = next_due(&dir, Utc::now());
+                if !wait.is_zero() {
+                    std::thread::sleep(wait);
+                    continue;
+                }
+                match pool.get() {
+                    Ok(mut conn) => {
+                        let name = format!("{DAILY_PREFIX}{}.db", timestamp());
+                        match snapshot(&mut conn, &dir, &name) {
+                            Ok(p) => {
+                                let removed = prune(&dir, DAILY_PREFIX, KEEP_DAILY);
+                                log::info!("[backup] snapshot {} (removed {removed} old)", p.display());
+                            }
+                            Err(e) => {
+                                log::error!("[backup] snapshot failed: {e}");
+                                std::thread::sleep(RETRY_AFTER);
+                            }
                         }
-                        Err(e) => log::error!("[backup] snapshot failed: {e}"),
+                    }
+                    Err(e) => {
+                        log::error!("[backup] no DB connection: {e}");
+                        std::thread::sleep(RETRY_AFTER);
                     }
                 }
-                std::thread::sleep(EVERY);
             }
         })
         .expect("spawn db-backup thread");
@@ -136,6 +174,22 @@ mod tests {
         let mut copy = SqliteConnection::establish(&snap.to_string_lossy()).unwrap();
         let rows: Vec<Row> = diesel::sql_query("SELECT v FROM t").load(&mut copy).unwrap();
         assert_eq!(rows.into_iter().map(|r| r.v).collect::<Vec<_>>(), vec!["kept"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn restarts_do_not_take_another_snapshot_within_a_day() {
+        let dir = temp_dir();
+        let now = DateTime::parse_from_rfc3339("2026-10-18T12:00:00Z").unwrap().to_utc();
+        assert_eq!(next_due(&dir, now), Duration::ZERO, "no snapshot yet: take one now");
+
+        std::fs::write(dir.join(format!("{DAILY_PREFIX}20261018T090000Z.db")), b"").unwrap();
+        std::fs::write(dir.join(format!("{DAILY_PREFIX}20261017T090000Z.db")), b"").unwrap();
+        std::fs::write(dir.join("nexora-premigration-20261018T115900Z.db"), b"").unwrap();
+        assert_eq!(next_due(&dir, now), Duration::from_secs(21 * 3600), "next one 24 h after 09:00");
+
+        let next_day = now + chrono::Duration::hours(22);
+        assert_eq!(next_due(&dir, next_day), Duration::ZERO);
         std::fs::remove_dir_all(dir).ok();
     }
 
