@@ -1,4 +1,5 @@
 pub mod db;
+pub mod ingest;
 pub mod models;
 pub mod web;
 

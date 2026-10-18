@@ -1,10 +1,12 @@
 pub mod auth_codes;
+pub mod backup;
 pub mod commands;
 pub mod crypto;
 pub mod db;
 pub mod devices;
 pub mod integrations;
 pub mod ota;
+pub mod rate_limit;
 pub mod schema;
 pub mod sync;
 pub mod templates;

@@ -1636,6 +1636,7 @@ dependencies = [
  "dotenv",
  "env_logger",
  "hmac",
+ "libc",
  "log",
  "r2d2",
  "rand 0.8.6",

@@ -58,6 +58,7 @@ dist/
 
 # TLS certificates and OTA keys (per-environment, run scripts/gen_ota_keys.sh)
 certs/
+letsencrypt/
 firmware/keys/ota_public_key.h
 
 # IDE

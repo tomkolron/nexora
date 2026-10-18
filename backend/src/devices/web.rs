@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::db::get_sensor_readings;
-use crate::db::DbPool;
+use crate::db::{DbPool, db_conn};
 use crate::users::{db::get_user_by_id_and_mqtt_secret, require_auth};
 
 // ── MQTT auth endpoints (called by mosquitto-go-auth plugin) ──────────────────
@@ -37,7 +37,7 @@ pub async fn mqtt_auth_api(
         return HttpResponse::Ok().finish();
     }
 
-    let conn = &mut pool.get().expect("Failed to get DB connection");
+    let conn = &mut db_conn!(pool);
     match get_user_by_id_and_mqtt_secret(conn, &body.username, &body.password) {
         Ok(Some(_)) => HttpResponse::Ok().finish(),
         _ => HttpResponse::Unauthorized().finish(),
@@ -86,7 +86,7 @@ pub async fn get_readings_api(
     path: web::Path<String>,
     query: web::Query<ReadingsQuery>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -120,7 +120,7 @@ pub async fn control_led_api(
     body: web::Json<LedRequest>,
     req: HttpRequest,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("Failed to get DB connection");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,

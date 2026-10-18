@@ -12,13 +12,84 @@ pub use web::{
 
 use crate::db::DbPool;
 
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const POLL_INTERVAL: Duration = Duration::from_secs(30);
+/// Integrations polled at the same time. Each poll is mostly waiting on a
+/// third-party API, so one slow or dead hub must not hold up everyone else's.
+const MAX_CONCURRENT_POLLS: usize = 8;
+const MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
+
+/// Delay before retrying an integration that has failed `failures` times in a
+/// row: 30 s, 1 min, 2 min, … capped at 15 min.
+pub fn backoff_delay(failures: u32) -> Duration {
+    let factor = 1u32 << failures.saturating_sub(1).min(10);
+    (POLL_INTERVAL * factor).min(MAX_BACKOFF)
+}
+
+/// Per-integration failure streaks, so a broken integration is retried less
+/// and less often instead of costing every cycle its full timeout.
+#[derive(Default)]
+pub struct Backoff {
+    entries: HashMap<String, (u32, Instant)>,
+}
+
+impl Backoff {
+    pub fn is_due(&self, id: &str, now: Instant) -> bool {
+        self.entries.get(id).is_none_or(|(_, next)| now >= *next)
+    }
+
+    pub fn record(&mut self, id: &str, ok: bool, now: Instant) {
+        if ok {
+            self.entries.remove(id);
+        } else {
+            let failures = self.entries.get(id).map_or(0, |(n, _)| *n) + 1;
+            self.entries
+                .insert(id.to_string(), (failures, now + backoff_delay(failures)));
+        }
+    }
+}
+
+/// Polls every due integration concurrently (at most MAX_CONCURRENT_POLLS at
+/// a time) and records the outcomes in `backoff`. `poll` returns whether the
+/// integration answered.
+pub async fn run_cycle<T, F, Fut>(items: Vec<(String, T)>, backoff: &mut Backoff, poll: F)
+where
+    T: Send + 'static,
+    F: Fn(T) -> Fut,
+    Fut: std::future::Future<Output = bool> + Send + 'static,
+{
+    let now = Instant::now();
+    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_POLLS));
+    let mut set = tokio::task::JoinSet::new();
+    for (id, item) in items {
+        if !backoff.is_due(&id, now) {
+            continue;
+        }
+        let permits = permits.clone();
+        let fut = poll(item);
+        set.spawn(async move {
+            let _permit = permits.acquire_owned().await.expect("semaphore closed");
+            (id, fut.await)
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        if let Ok((id, ok)) = res {
+            backoff.record(&id, ok, Instant::now());
+        }
+    }
+}
+
 /// Spawn a background task that polls all integrations via the sidecar every 30 s.
 pub fn start_polling(pool: DbPool) {
     tokio::spawn(async move {
+        let mut backoff = Backoff::default();
         loop {
-            tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
+            tokio::time::sleep(POLL_INTERVAL).await;
             // Check out a connection only long enough to load the integration list,
-            // then release it before entering the async sidecar poll loop.
+            // then release it before entering the async sidecar polls.
             let integrations = match pool.get() {
                 Ok(mut c) => match db::get_all_integrations(&mut c) {
                     Ok(v) => v,
@@ -26,11 +97,20 @@ pub fn start_polling(pool: DbPool) {
                 },
                 Err(_) => continue,
             };
-            for integration in integrations {
-                let cfg: serde_json::Value =
-                    serde_json::from_str(&integration.config).unwrap_or_default();
-                poll_integration(&pool, &integration.id, &integration.kind, &cfg).await;
-            }
+            let items = integrations
+                .into_iter()
+                .map(|i| (i.id.clone(), i))
+                .collect();
+            let pool = pool.clone();
+            run_cycle(items, &mut backoff, move |integration| {
+                let pool = pool.clone();
+                async move {
+                    let cfg: serde_json::Value =
+                        serde_json::from_str(&integration.config).unwrap_or_default();
+                    poll_integration(&pool, &integration.id, &integration.kind, &cfg).await
+                }
+            })
+            .await;
         }
     });
 }
@@ -40,7 +120,7 @@ async fn poll_integration(
     integration_id: &str,
     kind: &str,
     config: &serde_json::Value,
-) {
+) -> bool {
     // Sidecar call — no DB connection held during the await.
     let devices = match sidecar::list_devices(kind, config).await {
         Ok(d) => d,
@@ -49,7 +129,7 @@ async fn poll_integration(
             if let Ok(mut conn) = pool.get() {
                 db::set_integration_status(&mut conn, integration_id, "error", Some(&e)).ok();
             }
-            return;
+            return false;
         }
     };
 
@@ -82,5 +162,61 @@ async fn poll_integration(
         Err(e) => {
             log::warn!("[integration:{kind}] state fetch failed for {integration_id}: {e}");
         }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_doubles_and_caps() {
+        assert_eq!(backoff_delay(1), Duration::from_secs(30));
+        assert_eq!(backoff_delay(2), Duration::from_secs(60));
+        assert_eq!(backoff_delay(3), Duration::from_secs(120));
+        assert_eq!(backoff_delay(10), MAX_BACKOFF);
+        assert_eq!(backoff_delay(1000), MAX_BACKOFF);
+    }
+
+    #[tokio::test]
+    async fn one_slow_integration_does_not_delay_the_others() {
+        let mut backoff = Backoff::default();
+        let items: Vec<(String, u64)> = (0..8).map(|i| (format!("i{i}"), if i == 0 { 1500 } else { 200 })).collect();
+        let started = Instant::now();
+        run_cycle(items, &mut backoff, |ms| async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            true
+        })
+        .await;
+        // Serially this would take 1.5 s + 7 × 0.2 s = 2.9 s.
+        assert!(started.elapsed() < Duration::from_millis(2000), "took {:?}", started.elapsed());
+    }
+
+    async fn cycle(backoff: &mut Backoff, polled: Arc<std::sync::Mutex<Vec<String>>>) {
+        let items = vec![("dead".to_string(), false), ("ok".to_string(), true)];
+        run_cycle(items, backoff, move |ok| {
+            let polled = polled.clone();
+            async move {
+                polled.lock().unwrap().push(if ok { "ok" } else { "dead" }.to_string());
+                ok
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_failing_integration_is_skipped_until_its_backoff_expires() {
+        let mut backoff = Backoff::default();
+        let polled = Arc::new(std::sync::Mutex::new(Vec::new()));
+        cycle(&mut backoff, polled.clone()).await;
+        cycle(&mut backoff, polled.clone()).await;
+        // First cycle polls both; the second skips the one that just failed.
+        let mut seen = polled.lock().unwrap().clone();
+        seen.sort();
+        assert_eq!(seen, vec!["dead", "ok", "ok"]);
+        assert!(!backoff.is_due("dead", Instant::now()));
+        assert!(backoff.is_due("dead", Instant::now() + Duration::from_secs(31)));
+        assert!(backoff.is_due("ok", Instant::now()));
     }
 }

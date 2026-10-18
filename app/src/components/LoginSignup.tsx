@@ -7,7 +7,6 @@ import { invoke } from '@tauri-apps/api/core';
 import styles from './LoginSignup.module.css';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
-const OAUTH_COMPLETE_URL = process.env.NEXT_PUBLIC_OAUTH_COMPLETE_URL;
 
 // Detect mobile at runtime from the webview user-agent.
 // The Tauri Android webview always includes "Android" in the UA string.
@@ -29,6 +28,7 @@ const GoogleIcon = ({ className }: { className?: string }) => (
 
 export default function LoginSignup() {
   const [waiting, setWaiting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const reset = () => setWaiting(false);
@@ -38,6 +38,11 @@ export default function LoginSignup() {
 
   const handleGoogleLogin = async () => {
     if (waiting) return;
+    setError(null);
+    if (!API_BASE_URL) {
+      setError('This build has no server address (NEXT_PUBLIC_API_URL is not set). Set it in the repo-root .env.development and restart the app.');
+      return;
+    }
     if (isMobilePlatform()) {
       const url = `${API_BASE_URL}/auth/google/login?tauri=true`;
       try {
@@ -45,18 +50,17 @@ export default function LoginSignup() {
         await openUrl(url);
       } catch (e) {
         console.error('[login] openUrl failed:', e);
+        setError(`Couldn't open the browser: ${String(e)}`);
         setWaiting(false);
       }
     } else {
       const baseUrl = `${API_BASE_URL}/auth/google/login`;
-      const successUrl =
-        OAUTH_COMPLETE_URL ?? `${window.location.origin}/auth/oauth-complete`;
-      const errorUrl = `${successUrl}${successUrl.includes('?') ? '&' : '?'}status=error`;
       try {
         setWaiting(true);
-        await invoke('start_oauth_and_open', { baseUrl, successUrl, errorUrl });
+        await invoke('start_oauth_and_open', { baseUrl });
       } catch (e) {
         console.error('[login] start_oauth_and_open failed:', e);
+        setError(`Couldn't start Google sign-in: ${String(e)}`);
         setWaiting(false);
       }
     }
@@ -74,6 +78,7 @@ export default function LoginSignup() {
         </p>
 
         <GoogleButton onClick={handleGoogleLogin} waiting={waiting} />
+        {error && <p className={styles.error} role="alert">{error}</p>}
       </div>
     </div>
   );

@@ -3,6 +3,7 @@ import { useState, useRef, useEffect } from 'react';
 import { Box, HStack, Text } from '@chakra-ui/react';
 import { TemplateComponent } from '@/lib/api';
 import SensorChart from '@/components/SensorChart';
+import Slider from './Slider';
 import {
   AC_FANS, AC_MODES, AC_SWINGS, AC_TEMP_MAX, AC_TEMP_MIN, AcState,
   acCommandPayload, readAcState,
@@ -68,17 +69,13 @@ function PillToggle({ isOn, color }: { isOn: boolean; color: string }) {
 }
 
 // ─── Brightness slider (dimmer) ───────────────────────────────────────────────
-function BrightnessSlider({ pct, color, disabled, onChange, width }: {
-  pct: number; color: string; disabled: boolean; onChange: (v: number) => void; width?: number | string;
+function BrightnessSlider({ pct, color, disabled, onChange, width, label }: {
+  pct: number; color: string; disabled: boolean; onChange: (v: number) => void; width?: number | string; label: string;
 }) {
   return (
-    <input
-      type="range" min={0} max={100} step={1} value={pct} disabled={disabled}
-      onClick={e => e.stopPropagation()}
-      onChange={e => onChange(Number(e.target.value))}
-      style={{
-        width: width ?? '100%', accentColor: color, cursor: disabled ? 'default' : 'pointer', flexShrink: 0,
-      }}
+    <Slider
+      value={pct} color={color} disabled={disabled} width={width}
+      ariaLabel={`${label} brightness`} onChange={onChange}
     />
   );
 }
@@ -484,7 +481,7 @@ export default function DeviceWidget({ component, state, getState, connected, on
             </span>
           </div>
           <BrightnessSlider
-            pct={pct} color={color} disabled={!connected} width={130}
+            pct={pct} color={color} disabled={!connected} label={component.label} width={130}
             onChange={v => onCommand(component.cmd_suffix ?? 'cmd', String(v))}
           />
         </div>
@@ -645,7 +642,7 @@ export default function DeviceWidget({ component, state, getState, connected, on
             {component.label}
           </span>
           <BrightnessSlider
-            pct={pct} color={color} disabled={!connected}
+            pct={pct} color={color} disabled={!connected} label={component.label}
             onChange={v => onCommand(component.cmd_suffix ?? 'cmd', String(v))}
           />
         </div>
@@ -744,7 +741,7 @@ export default function DeviceWidget({ component, state, getState, connected, on
         <Box flex={1} display="flex" flexDirection="column" justifyContent="center" alignItems="center" gap={3}>
           <Text fontSize="sm" fontWeight="semibold" color={pct > 0 ? color : 'gray.500'}>{pct}%</Text>
           <BrightnessSlider
-            pct={pct} color={color} disabled={!connected} width="90%"
+            pct={pct} color={color} disabled={!connected} label={component.label} width="90%"
             onChange={v => onCommand(component.cmd_suffix ?? 'cmd', String(v))}
           />
         </Box>

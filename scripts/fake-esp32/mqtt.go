@@ -3,13 +3,20 @@ package main
 import (
 	"fmt"
 	"math/rand"
+	"os"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
-const brokerURL = "tcp://localhost:1883"
+// brokerURL is the dev stack's broker unless NEXORA_FAKE_BROKER overrides it.
+func brokerURL() string {
+	if u := os.Getenv("NEXORA_FAKE_BROKER"); u != "" {
+		return u
+	}
+	return "tcp://localhost:1883"
+}
 
 // mqttMsg is delivered to the bubbletea event loop for every message received
 // on any subscribed device topic (see waitForMsg in model.go).
@@ -34,7 +41,7 @@ func newMQTTClient(userID, secret string, events chan tea.Msg) *mqttClient {
 	m := &mqttClient{userID: userID, events: events}
 
 	opts := mqtt.NewClientOptions()
-	opts.AddBroker(brokerURL)
+	opts.AddBroker(brokerURL())
 	opts.SetClientID(fmt.Sprintf("fake-esp32-tui-%06x", rand.Intn(0xFFFFFF)))
 	opts.SetUsername(userID)
 	opts.SetPassword(secret)

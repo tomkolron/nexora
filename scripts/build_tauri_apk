@@ -78,7 +78,6 @@ NEXT_PUBLIC_API_URL=http://localhost:8080
 NEXT_PUBLIC_MQTT_URL=ws://localhost:9001
 NEXT_PUBLIC_ENV=development
 NEXT_PUBLIC_FORCE_CONNECTED=false
-NEXT_PUBLIC_OAUTH_COMPLETE_URL=http://localhost:1420/auth/oauth-complete
 EOF
 
 cleanup() {

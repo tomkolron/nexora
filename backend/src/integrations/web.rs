@@ -11,13 +11,13 @@ use super::models::{
     AssignRoomBody, CreateIntegrationBody, IntegrationSummary, ReorderDevicesBody, SendCommandBody,
 };
 use super::sidecar;
-use crate::db::DbPool;
+use crate::db::{DbPool, db_conn};
 use crate::users::require_auth;
 
 // ── List available plugins (from sidecar) ────────────────────────────────────
 
 pub async fn list_plugins_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     if let Err(r) = require_auth(&req, conn) {
         return r;
     }
@@ -34,7 +34,7 @@ pub async fn list_plugins_api(pool: web::Data<DbPool>, req: HttpRequest) -> Http
 // ── List integrations ─────────────────────────────────────────────────────────
 
 pub async fn list_integrations_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -59,7 +59,7 @@ pub async fn create_integration_api(
     req: HttpRequest,
     body: web::Json<CreateIntegrationBody>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -112,7 +112,7 @@ pub async fn delete_integration_api(
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -134,7 +134,7 @@ pub async fn list_integration_devices_api(
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -166,7 +166,7 @@ pub async fn sync_integration_api(
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -225,7 +225,7 @@ pub async fn assign_device_room_api(
     path: web::Path<(String, String)>,
     body: web::Json<AssignRoomBody>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -271,7 +271,7 @@ pub async fn list_all_integration_devices_api(
     pool: web::Data<DbPool>,
     req: HttpRequest,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -293,7 +293,7 @@ pub async fn reorder_room_integration_devices_api(
     path: web::Path<String>,
     body: web::Json<ReorderDevicesBody>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -316,7 +316,7 @@ pub async fn list_room_integration_devices_api(
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -355,7 +355,7 @@ pub async fn send_device_command_api(
     path: web::Path<(String, String)>,
     body: web::Json<SendCommandBody>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,

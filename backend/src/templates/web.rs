@@ -10,7 +10,7 @@ use super::db::{
     get_managed_device, get_template, list_components, list_managed_devices, list_templates,
     reorder_home, update_component, update_managed_device, update_template,
 };
-use crate::db::DbPool;
+use crate::db::{DbPool, db_conn};
 use crate::devices::db::get_device_states_for_device;
 use crate::sync::notify::publish_sync_available;
 use crate::users::require_auth;
@@ -83,7 +83,7 @@ pub struct UpdateDeviceBody {
 // ── Templates ─────────────────────────────────────────────────────────────────
 
 pub async fn list_templates_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -103,7 +103,7 @@ pub async fn create_template_api(
     req: HttpRequest,
     body: web::Json<CreateTemplateBody>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -126,7 +126,7 @@ pub async fn reorder_templates_api(
     req: HttpRequest,
     body: web::Json<ReorderTemplatesBody>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -148,7 +148,7 @@ pub async fn get_template_api(
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -174,7 +174,7 @@ pub async fn update_template_api(
     path: web::Path<String>,
     body: web::Json<CreateTemplateBody>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -198,7 +198,7 @@ pub async fn delete_template_api(
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -227,7 +227,7 @@ pub async fn create_component_api(
     path: web::Path<String>,
     body: web::Json<CreateComponentBody>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -274,7 +274,7 @@ pub async fn update_component_api(
     path: web::Path<String>,
     body: web::Json<UpdateComponentBody>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -321,7 +321,7 @@ pub async fn delete_component_api(
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -356,7 +356,7 @@ pub async fn delete_component_api(
 // ── Managed devices ───────────────────────────────────────────────────────────
 
 pub async fn list_devices_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -376,7 +376,7 @@ pub async fn create_device_api(
     req: HttpRequest,
     body: web::Json<CreateDeviceBody>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -398,7 +398,7 @@ pub async fn get_device_api(
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -447,7 +447,7 @@ pub async fn update_device_api(
     path: web::Path<String>,
     body: web::Json<UpdateDeviceBody>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -477,7 +477,7 @@ pub async fn decommission_device_api(
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -516,7 +516,7 @@ pub async fn delete_device_api(
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,

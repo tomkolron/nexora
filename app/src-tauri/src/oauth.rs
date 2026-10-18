@@ -1,4 +1,4 @@
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -30,12 +30,7 @@ fn is_allowed_origin(base_url: &str) -> bool {
 }
 
 #[tauri::command]
-pub async fn start_oauth_and_open(
-    base_url: String,
-    success_url: Option<String>,
-    error_url: Option<String>,
-    app: AppHandle,
-) -> Result<(), String> {
+pub async fn start_oauth_and_open(base_url: String, app: AppHandle) -> Result<(), String> {
     // Validate the origin before doing anything else.
     if !is_allowed_origin(&base_url) {
         log::warn!("[oauth] rejected disallowed base_url: {base_url}");
@@ -52,17 +47,8 @@ pub async fn start_oauth_and_open(
     let separator = if base_url.contains('?') { '&' } else { '?' };
     let url = format!("{}{}callback_port={}", base_url, separator, port);
 
-    let default_success = "https://mqtt.trackbudget.app/auth/oauth-complete".to_string();
-    let success_url = success_url.unwrap_or(default_success);
-    let error_url = error_url.unwrap_or_else(|| {
-        let sep = if success_url.contains('?') { '&' } else { '?' };
-        format!("{}{}status=error", success_url, sep)
-    });
-
     open_in_browser(&url)?;
 
-    let success_redirect = success_url.clone();
-    let error_redirect = error_url.clone();
     tokio::spawn(async move {
         let accept = timeout(Duration::from_secs(300), listener.accept()).await;
         let Ok(Ok((mut stream, _))) = accept else {
@@ -77,20 +63,58 @@ pub async fn start_oauth_and_open(
         if let Some(ref c) = code {
             let _ = app.emit("oauth://callback", c.clone());
         }
+        // Bring the app back in front of the browser either way.
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
 
-        let target = if code.is_some() {
-            success_redirect.clone()
-        } else {
-            error_redirect.clone()
-        };
+        // Answer the browser with a page of our own. Redirecting to an app URL
+        // loaded the whole app inside the browser tab (dev) or a missing page
+        // (production).
+        let body = callback_page(code.is_some());
         let response = format!(
-            "HTTP/1.1 303 See Other\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            target
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
         );
         let _ = stream.write_all(response.as_bytes()).await;
     });
 
     Ok(())
+}
+
+/// The page the browser shows after Google sends it back to the app.
+fn callback_page(signed_in: bool) -> String {
+    let (title, message, color) = if signed_in {
+        (
+            "You're signed in",
+            "You can close this tab and go back to Nexora.",
+            "#62d580",
+        )
+    } else {
+        (
+            "Sign-in didn't finish",
+            "Go back to Nexora and press Continue with Google again.",
+            "#f87171",
+        )
+    };
+    format!(
+        r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nexora — {title}</title>
+<style>
+  html,body{{height:100%;margin:0}}
+  body{{display:flex;align-items:center;justify-content:center;background:#0e0f13;color:#e5e7eb;
+       font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}}
+  .card{{text-align:center;padding:40px 32px;max-width:380px;border:1px solid #2c313c;border-radius:20px;background:#15171d}}
+  h1{{margin:0 0 8px;font-size:22px;color:{color}}}
+  p{{margin:0;color:#9aa1ad}}
+</style></head>
+<body><div class="card"><h1>{title}</h1><p>{message}</p></div>
+<script>setTimeout(function(){{window.close()}},1200)</script>
+</body></html>"#
+    )
 }
 
 #[allow(unused_variables)] // `url` is used inside platform-specific cfg blocks only
@@ -162,6 +186,14 @@ mod tests {
     fn extract_code_missing() {
         let req = "GET /callback?state=xyz HTTP/1.1";
         assert_eq!(extract_code(req), None);
+    }
+
+    #[test]
+    fn callback_page_says_what_happened() {
+        let ok = callback_page(true);
+        assert!(ok.contains("You're signed in") && ok.contains("close this tab"));
+        let err = callback_page(false);
+        assert!(err.contains("didn't finish") && err.contains("Continue with Google"));
     }
 
     #[test]

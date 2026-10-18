@@ -13,7 +13,9 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "lint": "next lint"
+    "lint": "next lint",
+    "pretypecheck": "node ../scripts/link-shared-ui.cjs",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@chakra-ui/form-control": "^2.2.0",

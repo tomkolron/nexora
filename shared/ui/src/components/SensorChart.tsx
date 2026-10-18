@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SensorReading, getDeviceReadings } from '@/lib/api';
+import { buildSeries, nearestPoint, seriesPath } from '../lib/chartSeries';
 
 type TimeRange = '1h' | '6h' | '24h' | '7d';
 
@@ -8,8 +9,11 @@ const RANGE_SECONDS: Record<TimeRange, number> = {
   '1h': 3600, '6h': 6 * 3600, '24h': 24 * 3600, '7d': 7 * 24 * 3600,
 };
 
-function formatTooltipTime(iso: string, range: TimeRange): string {
-  const d = new Date(iso);
+/** Re-read the history this often while the chart is on screen. */
+const REFRESH_MS = 30_000;
+
+function formatTooltipTime(ms: number, range: TimeRange): string {
+  const d = new Date(ms);
   if (range === '7d') return d.toLocaleDateString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
   return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 }
@@ -38,49 +42,51 @@ export default function SensorChart({
 }) {
   const [range, setRange] = useState<TimeRange>('6h');
   const [readings, setReadings] = useState<SensorReading[]>([]);
+  const [win, setWin] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const plotRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!deviceId) { setReadings([]); return; }
     setHoverIdx(null);
-    const since = new Date(Date.now() - RANGE_SECONDS[range] * 1000).toISOString();
-    getDeviceReadings(deviceId, topic, since).then(setReadings);
+    let cancelled = false;
+    const load = () => {
+      const end = Date.now();
+      const start = end - RANGE_SECONDS[range] * 1000;
+      getDeviceReadings(deviceId, topic, new Date(start).toISOString()).then(rows => {
+        if (cancelled) return;
+        setReadings(rows);
+        setWin({ start, end });
+      }).catch(() => { /* keep the last good history */ });
+    };
+    load();
+    const timer = setInterval(load, REFRESH_MS);
+    return () => { cancelled = true; clearInterval(timer); };
   }, [deviceId, topic, range]);
 
+  // Never zoom in past 5 % of the gauge's own range (e.g. 4 °C on a 0–80 °C
+  // gauge), so sensor noise doesn't look like wild swings.
+  const gaugeSpan = parseFloat(hi) - parseFloat(lo);
+  const minSpan = Number.isFinite(gaugeSpan) && gaugeSpan > 0 ? gaugeSpan * 0.05 : 1;
+  const points = buildSeries(readings, win.start, win.end, { buckets: 120, minSpan });
+  const n = points.length;
+  const pathD = seriesPath(points);
+
   const handleMouseMove = useCallback((e: React.MouseEvent) => {
-    if (!plotRef.current || readings.length < 2) return;
+    if (!plotRef.current || n < 2) return;
     const rect = plotRef.current.getBoundingClientRect();
-    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const newIdx = Math.round(frac * (readings.length - 1));
+    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * 100;
+    const newIdx = nearestPoint(points, x);
     setHoverIdx(prev => prev === newIdx ? prev : newIdx);
-  }, [readings.length]);
+  // points is rebuilt every render; its length and the window identify it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [n, win.start, win.end]);
 
   const handleMouseLeave = useCallback(() => setHoverIdx(null), []);
 
-  const n = readings.length;
-  let pathD = '';
-  const points: { x: number; y: number }[] = [];
-
-  if (n >= 2) {
-    const vals = readings.map(r => r.value);
-    const dmin = Math.min(...vals);
-    const dmax = Math.max(...vals);
-    const pad = (dmax - dmin) * 0.18 || 1;
-    const loY = dmin - pad;
-    const hiY = dmax + pad;
-    for (let i = 0; i < n; i++) {
-      points.push({
-        x: i / (n - 1) * 100,
-        y: (1 - (readings[i].value - loY) / (hiY - loY)) * 100,
-      });
-    }
-    pathD = points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(' ');
-  }
-
   const hoverX = hoverIdx !== null && points[hoverIdx] ? points[hoverIdx].x : null;
   const hoverY = hoverIdx !== null && points[hoverIdx] ? points[hoverIdx].y : null;
-  const hoverReading = hoverIdx !== null ? readings[hoverIdx] : null;
+  const hoverPoint = hoverIdx !== null ? points[hoverIdx] ?? null : null;
 
   const tooltipTransform = (() => {
     if (hoverX === null) return 'translateX(-50%)';
@@ -165,7 +171,7 @@ export default function SensorChart({
               />
             </svg>
 
-            {hoverIdx !== null && hoverX !== null && hoverY !== null && hoverReading && (
+            {hoverIdx !== null && hoverX !== null && hoverY !== null && hoverPoint && (
               <>
                 <div style={{
                   position: 'absolute', left: `${hoverX}%`, top: 0, bottom: 0,
@@ -187,10 +193,10 @@ export default function SensorChart({
                   display: 'flex', flexDirection: 'column', gap: 2,
                 }}>
                   <span style={{ fontSize: 11, fontWeight: 700, color: '#9aa1ad' }}>
-                    {formatTooltipTime(hoverReading.recorded_at, range)}
+                    {formatTooltipTime(hoverPoint.t, range)}
                   </span>
                   <span style={{ fontSize: 13, fontWeight: 800, color: '#fff' }}>
-                    {hoverReading.value.toFixed(1)}
+                    {hoverPoint.value.toFixed(1)}
                   </span>
                 </div>
               </>

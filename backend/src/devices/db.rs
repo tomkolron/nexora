@@ -38,7 +38,8 @@ pub fn get_device_states_for_device(
         .load::<DeviceState>(conn)
 }
 
-// Insert a sensor reading, then prune to the newest 5000 per (device, topic).
+// Insert one sensor reading. History is bounded by devices::ingest::prune_readings,
+// which runs periodically instead of on every insert.
 pub fn insert_sensor_reading(
     conn: &mut SqliteConnection,
     user_id: &str,
@@ -55,19 +56,6 @@ pub fn insert_sensor_reading(
     diesel::insert_into(sensor_readings::table)
         .values(&rec)
         .execute(conn)?;
-    // Keep only the newest 5000 readings per (device_id, topic) to bound storage.
-    diesel::sql_query(
-        "DELETE FROM sensor_readings WHERE user_id = ? AND device_id = ? AND topic = ? \
-         AND id NOT IN (SELECT id FROM sensor_readings WHERE user_id = ? AND device_id = ? AND topic = ? \
-         ORDER BY recorded_at DESC LIMIT 5000)"
-    )
-    .bind::<diesel::sql_types::Text, _>(user_id)
-    .bind::<diesel::sql_types::Text, _>(device_id)
-    .bind::<diesel::sql_types::Text, _>(topic)
-    .bind::<diesel::sql_types::Text, _>(user_id)
-    .bind::<diesel::sql_types::Text, _>(device_id)
-    .bind::<diesel::sql_types::Text, _>(topic)
-    .execute(conn)?;
     Ok(())
 }
 
@@ -86,10 +74,14 @@ pub fn get_sensor_readings(
                 .and(sensor_readings::device_id.eq(device_id))
                 .and(sensor_readings::topic.eq(topic)),
         )
-        .order(sensor_readings::recorded_at.asc())
+        .order((sensor_readings::recorded_at.desc(), sensor_readings::id.desc()))
         .into_boxed();
     if let Some(since_dt) = since {
         q = q.filter(sensor_readings::recorded_at.ge(since_dt));
     }
-    q.limit(limit).load::<SensorReading>(conn)
+    // Newest first so the limit cuts the oldest readings (a topic can briefly
+    // hold more than the limit between prunes), then back to oldest first.
+    let mut rows = q.limit(limit).load::<SensorReading>(conn)?;
+    rows.reverse();
+    Ok(rows)
 }

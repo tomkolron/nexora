@@ -237,6 +237,18 @@ fn insert_region(spans: &mut Vec<Span>, r: &Region) {
     spans.push(new);
 }
 
+/// Rewrites the body of managed region `id` with `f`, leaving everything else
+/// byte-for-byte intact. None if the source has no such region.
+pub fn map_body(source: &str, id: &str, f: impl FnOnce(&str) -> String) -> Option<String> {
+    let mut spans = parse(source);
+    let body = spans.iter_mut().find_map(|s| match s {
+        Span::Managed { id: rid, body } if rid == id => Some(body),
+        _ => None,
+    })?;
+    *body = f(body);
+    Some(render_spans(&spans))
+}
+
 /// Validate that every managed open sentinel has a matching close with the same
 /// id, and nesting is flat. Used to reject corrupt saves from the editor.
 pub fn validate_balanced(source: &str) -> Result<(), String> {

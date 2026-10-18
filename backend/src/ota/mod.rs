@@ -1,4 +1,6 @@
+pub mod auto;
 pub mod boards;
+pub mod cleanup;
 pub mod db;
 pub mod models;
 pub mod regions;

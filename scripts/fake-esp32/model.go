@@ -303,6 +303,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.connected = true
 		m.lastErr = nil
 		m.appendLog("", "connected to broker")
+		// A reconnect (e.g. the broker restarted) starts a clean session with
+		// no subscriptions, so re-subscribe every device already being watched —
+		// otherwise the tool stays connected but never hears a ping again.
+		for _, id := range m.order {
+			if err := m.mqtt.subscribeDevice(id); err != nil {
+				m.appendLog(id, fmt.Sprintf("resubscribe failed for %s: %v", id, err))
+			}
+		}
 		for _, id := range m.pendingDeviceIDs {
 			m.addDevice(id)
 		}
@@ -447,7 +455,7 @@ func (m model) View() string {
 	if userLabel == "" {
 		userLabel = "(not set)"
 	}
-	header := headerStyle.Render("fake-esp32-tui") + dimStyle.Render(fmt.Sprintf("  user=%s  broker=%s  [%s]", userLabel, brokerURL, status))
+	header := headerStyle.Render("fake-esp32-tui") + dimStyle.Render(fmt.Sprintf("  user=%s  broker=%s  [%s]", userLabel, brokerURL(), status))
 
 	var rows []string
 	if len(m.order) == 0 {

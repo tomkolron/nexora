@@ -20,6 +20,10 @@ services:
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
       - ./certs:/etc/nginx/certs:ro
+      - certbot_www:/var/www/certbot:ro
+    # Reload twice a day so a certificate renewed by the certbot service is
+    # picked up without a restart.
+    command: ["/bin/sh", "-c", "while :; do sleep 43200; nginx -s reload; done & exec nginx -g 'daemon off;'"]
     depends_on:
       frontend:
         condition: service_started
@@ -27,6 +31,30 @@ services:
         condition: service_healthy
       mosquitto:
         condition: service_started
+    networks:
+      - app-network
+
+  # Renews the device broker's TLS certificate (iot.trackbudget.app, served on
+  # 8883). It expired once because it was issued by hand; this checks twice a
+  # day and copies a renewed certificate to ./certs for nginx.
+  # One-time setup on the server: see docs/tls-certificates.md.
+  certbot:
+    image: certbot/certbot:v5.8.0
+    volumes:
+      - ./letsencrypt:/etc/letsencrypt
+      - ./certs:/certs
+      - certbot_www:/var/www/certbot
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        trap exit TERM;
+        while :; do
+        certbot renew --webroot -w /var/www/certbot --quiet
+        --deploy-hook 'cp -L /etc/letsencrypt/live/iot.trackbudget.app/fullchain.pem /etc/letsencrypt/live/iot.trackbudget.app/privkey.pem /certs/';
+        sleep 43200 & wait $$!;
+        done
+    restart: unless-stopped
     networks:
       - app-network
 
@@ -68,7 +96,9 @@ services:
       - app-network
 
   mosquitto:
-    image: iegomez/mosquitto-go-auth:latest
+    # Pinned to the image `latest` pointed at when pinned (2023-05-24), so a
+    # rebuild can't silently change the broker.
+    image: iegomez/mosquitto-go-auth:latest-mosquitto_2.0.15@sha256:acd65f8566f22126e3bf3b72fe5bee8a5002ca57695f211b1904013953560c3f
     ports:
       - "1883:1883"
       - "9001:9001"
@@ -97,6 +127,7 @@ services:
 
 volumes:
   pio_cache:
+  certbot_www:
 
 networks:
   app-network:

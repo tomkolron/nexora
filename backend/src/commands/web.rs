@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::db::{create_command, delete_command, list_commands, update_command};
 use super::models::Command;
-use crate::db::DbPool;
+use crate::db::{DbPool, db_conn};
 use crate::sync::notify::publish_sync_available;
 use crate::users::require_auth;
 
@@ -48,7 +48,7 @@ fn to_json(c: &Command) -> Value {
 }
 
 pub async fn list_commands_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -68,7 +68,7 @@ pub async fn create_command_api(
     req: HttpRequest,
     body: web::Json<CommandBody>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -100,7 +100,7 @@ pub async fn update_command_api(
     path: web::Path<String>,
     body: web::Json<CommandBody>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -133,7 +133,7 @@ pub async fn delete_command_api(
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,

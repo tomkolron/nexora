@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use super::db::{create_user, get_user_by_email_and_vendor, get_user_by_id};
 use super::models::{NewUser, User};
 use crate::auth_codes::PendingCodes;
-use crate::db::DbPool;
+use crate::db::{DbPool, db_conn};
 use crate::tokens::{create_token, verify_token};
 
 // ── HTML / JS string escaping helpers ─────────────────────────────────────────
@@ -209,7 +209,7 @@ pub async fn google_auth_callback(
         }
     };
 
-    let conn = &mut pool.get().expect("Failed to get DB connection");
+    let conn = &mut db_conn!(pool);
     let frontend_url =
         std::env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".to_string());
 
@@ -371,7 +371,7 @@ pub async fn exchange_code(
 // ── Get current user ──────────────────────────────────────────────────────────
 
 pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
-    let conn = &mut pool.get().expect("Failed to get DB connection");
+    let conn = &mut db_conn!(pool);
     match require_auth(&req, conn) {
         Ok(user) => {
             let broker = std::env::var("NEXORA_DEVICE_BROKER")

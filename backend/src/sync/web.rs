@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::db::{self, PushCommand, PushComponent, PushDelete, PushDevice, PushPayload, PushTemplate};
 use super::notify::publish_sync_available;
-use crate::db::DbPool;
+use crate::db::{DbPool, db_conn};
 use crate::users::require_auth;
 
 // ── GET /sync/snapshot ────────────────────────────────────────────────────────
@@ -21,14 +21,15 @@ pub struct SnapshotResponse<'a> {
 }
 
 pub async fn snapshot_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
     };
+    let read_started = Utc::now().naive_utc();
     match db::snapshot(conn, &user.id) {
         Ok(snap) => {
-            let server_time = Utc::now().to_rfc3339();
+            let server_time = db::cursor_for(read_started).and_utc().to_rfc3339();
             HttpResponse::Ok().json(SnapshotResponse {
                 server_time: server_time.clone(),
                 templates: &snap.templates,
@@ -57,7 +58,7 @@ pub async fn changes_api(
     req: HttpRequest,
     query: web::Query<ChangesQuery>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
@@ -69,9 +70,10 @@ pub async fn changes_api(
                 .json(serde_json::json!({"error": "since must be an RFC3339 timestamp"}))
         }
     };
+    let read_started = Utc::now().naive_utc();
     match db::changes_since(conn, &user.id, since) {
         Ok(changes) => HttpResponse::Ok().json(serde_json::json!({
-            "server_time": Utc::now().to_rfc3339(),
+            "server_time": db::cursor_for(read_started).and_utc().to_rfc3339(),
             "templates": changes.templates,
             "components": changes.components,
             "devices": changes.devices,
@@ -108,7 +110,7 @@ pub async fn push_api(
     req: HttpRequest,
     body: web::Json<PushRequest>,
 ) -> HttpResponse {
-    let conn = &mut pool.get().expect("db");
+    let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
         Err(r) => return r,
