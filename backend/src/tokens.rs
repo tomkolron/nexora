@@ -52,10 +52,15 @@ pub fn verify_token(token: &str) -> Result<SessionToken, &'static str> {
     let session: SessionToken =
         serde_json::from_slice(&payload_bytes).map_err(|_| "Invalid payload")?;
 
-    if let Some(exp) = session.exp {
-        if exp < Utc::now().timestamp() {
-            return Err("Token expired");
-        }
+    // Download tokens share the key and format but carry no user_id, so this
+    // is what keeps one from being accepted as a session.
+    if session.user_id.is_none() {
+        return Err("Not a session token");
+    }
+    match session.exp {
+        Some(exp) if exp >= Utc::now().timestamp() => {}
+        Some(_) => return Err("Token expired"),
+        None => return Err("Missing expiry"),
     }
 
     Ok(session)
@@ -103,10 +108,10 @@ pub fn verify_download_token(token: &str) -> Result<String, &'static str> {
 
     let v: serde_json::Value =
         serde_json::from_slice(&payload_bytes).map_err(|_| "Invalid payload")?;
-    if let Some(exp) = v.get("exp").and_then(|e| e.as_i64()) {
-        if exp < Utc::now().timestamp() {
-            return Err("Token expired");
-        }
+    match v.get("exp").and_then(|e| e.as_i64()) {
+        Some(exp) if exp >= Utc::now().timestamp() => {}
+        Some(_) => return Err("Token expired"),
+        None => return Err("Missing expiry"),
     }
     v.get("build_id")
         .and_then(|b| b.as_str())
