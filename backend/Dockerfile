@@ -1,6 +1,9 @@
 FROM rust:1.88-slim-bookworm AS builder
 WORKDIR /app
 
+# A slow or unreachable mirror fails the download after 30 s and retries
+# instead of failing (or hanging) the whole build.
+RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libsqlite3-dev \
     pkg-config \
@@ -19,6 +22,9 @@ COPY src ./src
 RUN touch src/main.rs && cargo build --release
 
 FROM debian:bookworm-slim
+# A slow or unreachable mirror fails the download after 30 s and retries
+# instead of failing (or hanging) the whole build.
+RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libsqlite3-0 \
     ca-certificates \

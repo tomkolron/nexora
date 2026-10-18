@@ -45,7 +45,12 @@ RUN cd frontend && npm run build
 FROM node:24-alpine
 WORKDIR /app
 
-RUN apk add --no-cache curl
+# curl is for the compose healthcheck. apk has no retry option, so retry here,
+# with a time limit per try so a stalled mirror can't hang the build.
+RUN for i in 1 2 3 4 5; do \
+      timeout 120 apk add --no-cache curl && exit 0; \
+      echo "apk add failed (try $i), retrying"; sleep 10; \
+    done; exit 1
 
 COPY --from=builder /app/frontend/.next/standalone ./
 COPY --from=builder /app/frontend/.next/static ./.next/static
