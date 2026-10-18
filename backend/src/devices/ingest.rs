@@ -377,4 +377,20 @@ mod tests {
             .unwrap();
         assert_eq!(kept, vec![7.0, 8.0, 9.0]);
     }
+
+    #[test]
+    fn a_capped_history_query_returns_the_newest_readings_in_order() {
+        let mut conn = test_conn();
+        for i in 0..10 {
+            conn.batch_execute(&format!(
+                "INSERT INTO sensor_readings (user_id, device_id, topic, value, recorded_at)
+                 VALUES ('u1', 'd1', 'temp', {i}, '2026-01-01 00:00:{i:02}');"
+            ))
+            .unwrap();
+        }
+        let rows = crate::devices::db::get_sensor_readings(&mut conn, "u1", "d1", "temp", None, 3)
+            .unwrap();
+        let values: Vec<f64> = rows.iter().map(|r| r.value).collect();
+        assert_eq!(values, vec![7.0, 8.0, 9.0]);
+    }
 }

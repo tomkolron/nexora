@@ -74,10 +74,14 @@ pub fn get_sensor_readings(
                 .and(sensor_readings::device_id.eq(device_id))
                 .and(sensor_readings::topic.eq(topic)),
         )
-        .order(sensor_readings::recorded_at.asc())
+        .order((sensor_readings::recorded_at.desc(), sensor_readings::id.desc()))
         .into_boxed();
     if let Some(since_dt) = since {
         q = q.filter(sensor_readings::recorded_at.ge(since_dt));
     }
-    q.limit(limit).load::<SensorReading>(conn)
+    // Newest first so the limit cuts the oldest readings (a topic can briefly
+    // hold more than the limit between prunes), then back to oldest first.
+    let mut rows = q.limit(limit).load::<SensorReading>(conn)?;
+    rows.reverse();
+    Ok(rows)
 }
