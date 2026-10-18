@@ -139,8 +139,32 @@ frontend:typecheck:
     # @nexora/ui source's bare deps (react, @chakra-ui/react, …).
     - npm run typecheck
   rules:
+    # shared/ui is compiled into the web app, so its changes need this check too.
     - changes:
         - frontend/**/*
+        - shared/ui/**/*
+        - .gitlab-ci.yml
+      when: always
+    - when: never
+
+# The desktop app (Tauri) consumes the same shared/ui source. Not a deploy gate:
+# the server doesn't ship it, and release builds type-check as part of next build.
+app:typecheck:
+  stage: test
+  image: node:24-alpine
+  cache:
+    key: npm-app-$CI_COMMIT_REF_SLUG
+    paths:
+      - app/node_modules/
+  script:
+    - cd app
+    - npm ci --prefer-offline
+    - npm run typecheck
+  rules:
+    - changes:
+        - app/**/*
+        - shared/ui/**/*
+        - .gitlab-ci.yml
       when: always
     - when: never
 
