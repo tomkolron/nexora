@@ -121,7 +121,7 @@ pub fn delete_template(conn: &mut SqliteConnection, id: &str, user_id: &str) -> 
         ))
         .execute(conn)?;
         // Integration devices also reference the room; keep them, drop the link.
-        crate::integrations::db::unassign_integration_devices_from_room(conn, id)?;
+        crate::integrations::db::unassign_integration_devices_from_room(conn, id, user_id)?;
 
         let deleted = diesel::delete(
             templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))),
@@ -339,26 +339,39 @@ pub fn decommission_managed_device(
     .execute(conn)
 }
 
+/// Removes the rows that reference `managed_devices(id)` with no ON DELETE
+/// action (firmware_builds, device_firmware, device_sketch). Without this a
+/// device that ever had an OTA build or an opened sketch fails to delete with
+/// FOREIGN KEY constraint failed, and through sync wedges the client's push.
+/// Only touches rows of a device `user_id` owns.
+pub fn delete_device_dependents(
+    conn: &mut SqliteConnection,
+    id: &str,
+    user_id: &str,
+) -> QueryResult<()> {
+    diesel::sql_query("DELETE FROM firmware_builds WHERE device_id = ? AND user_id = ?")
+        .bind::<diesel::sql_types::Text, _>(id)
+        .bind::<diesel::sql_types::Text, _>(user_id)
+        .execute(conn)?;
+    for table in ["device_firmware", "device_sketch"] {
+        diesel::sql_query(format!(
+            "DELETE FROM {table} WHERE device_id = ?
+               AND device_id IN (SELECT id FROM managed_devices WHERE user_id = ?)"
+        ))
+        .bind::<diesel::sql_types::Text, _>(id)
+        .bind::<diesel::sql_types::Text, _>(user_id)
+        .execute(conn)?;
+    }
+    Ok(())
+}
+
 pub fn delete_managed_device(
     conn: &mut SqliteConnection,
     id: &str,
     user_id: &str,
 ) -> QueryResult<usize> {
     conn.transaction(|conn| {
-        // firmware_builds.device_id and device_firmware.device_id both reference
-        // managed_devices(id) with no ON DELETE action — a device that has ever
-        // had an OTA build would otherwise throw FOREIGN KEY constraint failed.
-        diesel::sql_query("DELETE FROM firmware_builds WHERE device_id = ? AND user_id = ?")
-            .bind::<diesel::sql_types::Text, _>(id)
-            .bind::<diesel::sql_types::Text, _>(user_id)
-            .execute(conn)?;
-        diesel::sql_query(
-            "DELETE FROM device_firmware WHERE device_id = ?
-               AND device_id IN (SELECT id FROM managed_devices WHERE user_id = ?)",
-        )
-        .bind::<diesel::sql_types::Text, _>(id)
-        .bind::<diesel::sql_types::Text, _>(user_id)
-        .execute(conn)?;
+        delete_device_dependents(conn, id, user_id)?;
         let deleted = diesel::delete(
             managed_devices::table.filter(
                 managed_devices::id

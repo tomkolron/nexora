@@ -223,14 +223,26 @@ pub fn reorder_integration_devices_for_user(
     })
 }
 
+/// Drops `user_id`'s integration devices out of `room_id`. Scoped to the
+/// user so a request naming someone else's room id changes nothing.
 pub fn unassign_integration_devices_from_room(
     conn: &mut SqliteConnection,
     room_id: &str,
+    user_id: &str,
 ) -> Result<(), diesel::result::Error> {
     let none: Option<&str> = None;
-    diesel::update(integration_devices::table.filter(integration_devices::room_id.eq(room_id)))
-        .set(integration_devices::room_id.eq(none))
-        .execute(conn)?;
+    let owned_integrations = integrations::table
+        .filter(integrations::user_id.eq(user_id))
+        .select(integrations::id);
+    diesel::update(
+        integration_devices::table.filter(
+            integration_devices::room_id
+                .eq(room_id)
+                .and(integration_devices::integration_id.eq_any(owned_integrations)),
+        ),
+    )
+    .set(integration_devices::room_id.eq(none))
+    .execute(conn)?;
     Ok(())
 }
 

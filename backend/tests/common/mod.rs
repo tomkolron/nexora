@@ -1,0 +1,181 @@
+//! Shared harness for the HTTP-level integration tests: a fresh migrated SQLite
+//! file per test, the production route table, and helpers to act as a user.
+#![allow(dead_code)]
+
+use std::path::PathBuf;
+use std::sync::Once;
+
+use actix_web::body::MessageBody;
+use actix_web::dev::{Service, ServiceResponse};
+use actix_web::test;
+use diesel::prelude::*;
+use diesel_migrations::MigrationHarness;
+use nexora::db::{DbPool, MIGRATIONS, build_pool_for};
+use nexora::users::db::create_user;
+use nexora::users::models::NewUser;
+use rumqttc::{AsyncClient, EventLoop, MqttOptions};
+use serde_json::Value;
+
+pub const TEST_SECRET: &str = "test-session-secret-key-0123456789";
+
+static ENV: Once = Once::new();
+
+/// Process-wide env the handlers read. Set once, before any test touches it.
+pub fn init_env() {
+    ENV.call_once(|| {
+        // SAFETY: called once, before any test thread reads these variables.
+        unsafe {
+            std::env::set_var("SESSION_SECRET_KEY", TEST_SECRET);
+            std::env::set_var("FRONTEND_URL", "http://localhost:3000");
+            // Closed port: sidecar calls fail fast instead of hanging.
+            std::env::set_var("INTEGRATION_RUNNER_URL", "http://127.0.0.1:9");
+            std::env::set_var(
+                "NEXORA_FIRMWARE_DIR",
+                std::env::temp_dir().join("nexora-test-firmware"),
+            );
+        }
+    });
+}
+
+pub struct TestUser {
+    pub id: String,
+    pub mqtt_secret: String,
+    pub token: String,
+}
+
+pub struct Ctx {
+    pub pool: DbPool,
+    pub mqtt: AsyncClient,
+    // Kept alive so publishes queue instead of failing; never polled, so
+    // nothing reaches a broker.
+    _eventloop: EventLoop,
+    db_path: PathBuf,
+}
+
+impl Drop for Ctx {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.db_path.display()));
+        }
+    }
+}
+
+impl Ctx {
+    pub fn new() -> Self {
+        init_env();
+        let db_path = std::env::temp_dir().join(format!("nexora-test-{}.db", uuid::Uuid::new_v4()));
+        let pool = build_pool_for(db_path.to_str().unwrap());
+        pool.get()
+            .unwrap()
+            .run_pending_migrations(MIGRATIONS)
+            .unwrap();
+        let (mqtt, eventloop) =
+            AsyncClient::new(MqttOptions::new("nexora-test", "127.0.0.1", 1), 10_000);
+        Ctx {
+            pool,
+            mqtt,
+            _eventloop: eventloop,
+            db_path,
+        }
+    }
+
+    pub fn conn(
+        &self,
+    ) -> r2d2::PooledConnection<diesel::r2d2::ConnectionManager<SqliteConnection>> {
+        self.pool.get().unwrap()
+    }
+
+    pub fn user(&self, name: &str) -> TestUser {
+        let u = create_user(
+            &mut self.conn(),
+            NewUser::new(
+                name.into(),
+                format!("{name}@example.com"),
+                None,
+                Some("google".into()),
+            ),
+        )
+        .unwrap();
+        TestUser {
+            token: nexora::tokens::create_token(&u.id),
+            id: u.id,
+            mqtt_secret: u.mqtt_secret,
+        }
+    }
+}
+
+/// The service `app!` builds, so helpers can take it generically.
+pub trait Svc<B>:
+    Service<actix_http::Request, Response = ServiceResponse<B>, Error = actix_web::Error>
+{
+}
+impl<T, B> Svc<B> for T where
+    T: Service<actix_http::Request, Response = ServiceResponse<B>, Error = actix_web::Error>
+{
+}
+
+/// Who a request is sent as.
+#[derive(Clone, Copy)]
+pub enum As<'a> {
+    Anonymous,
+    Bearer(&'a TestUser),
+    Cookie(&'a TestUser),
+}
+
+#[macro_export]
+macro_rules! app {
+    ($ctx:expr) => {
+        actix_web::test::init_service(
+            actix_web::App::new()
+                .app_data(actix_web::web::Data::new($ctx.pool.clone()))
+                .app_data(actix_web::web::Data::new($ctx.mqtt.clone()))
+                .app_data(actix_web::web::Data::new(
+                    nexora::auth_codes::PendingCodes::new(),
+                ))
+                .configure(nexora::web::configure_api),
+        )
+        .await
+    };
+}
+
+pub fn request(method: &str, uri: &str, who: As, body: Option<&Value>) -> actix_http::Request {
+    let mut req = match method {
+        "GET" => test::TestRequest::get(),
+        "POST" => test::TestRequest::post(),
+        "PUT" => test::TestRequest::put(),
+        "DELETE" => test::TestRequest::delete(),
+        m => panic!("unsupported method {m}"),
+    }
+    .uri(uri);
+    match who {
+        As::Anonymous => {}
+        As::Bearer(u) => {
+            req = req.insert_header(("Authorization", format!("Bearer {}", u.token)));
+        }
+        As::Cookie(u) => {
+            req = req.cookie(actix_web::cookie::Cookie::new(
+                "session_token",
+                u.token.clone(),
+            ));
+        }
+    }
+    if let Some(b) = body {
+        req = req.set_json(b);
+    }
+    req.to_request()
+}
+
+/// Sends a request and returns (status, JSON body or Null).
+pub async fn send<S: Svc<B>, B: MessageBody>(
+    app: &S,
+    method: &str,
+    uri: &str,
+    who: As<'_>,
+    body: Option<&Value>,
+) -> (u16, Value) {
+    let resp = test::call_service(app, request(method, uri, who, body)).await;
+    let status = resp.status().as_u16();
+    let bytes = test::read_body(resp).await;
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, json)
+}
