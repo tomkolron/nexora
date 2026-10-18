@@ -619,6 +619,29 @@ NexoraDevice dev(OPTS);"
     )
 }
 
+/// Sets the `.fwVersion` the device reports to `version`, touching only that
+/// line of the `identity` region. Builds compile the stored sketch as saved, so
+/// without this every image would report whatever version the sketch was seeded
+/// with, and the backend couldn't tell an applied update from a rollback.
+/// None if the sketch has no identity region with a `.fwVersion` line.
+pub fn stamp_version(source: &str, version: &str) -> Option<String> {
+    let mut found = false;
+    let stamped = super::regions::map_body(source, "identity", |body| {
+        body.split('\n')
+            .map(|line| match line.trim_start().strip_prefix(".fwVersion") {
+                Some(_) => {
+                    found = true;
+                    let indent = &line[..line.len() - line.trim_start().len()];
+                    format!("{indent}.fwVersion  = \"{}\",", c_str_lit(version))
+                }
+                None => line.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    found.then_some(stamped)
+}
+
 /// Render a fresh sketch that seeds a device's editable source. The generated
 /// component regions are laid out with user-editable gaps between them; every
 /// line is editable — `regions::sync` later inserts/removes component regions
@@ -711,6 +734,21 @@ mod tests {
             "userId": "u1", "mqttSecret": "sec", "fwVersion": "1.0.0",
             "components": components,
         })
+    }
+
+    #[test]
+    fn stamp_version_rewrites_only_the_version_line() {
+        let src = render(&cfg(json!([])));
+        let user_edit = src.replace("void loop() {", "// mine\nvoid loop() {");
+        let stamped = stamp_version(&user_edit, "0.0.54321").unwrap();
+        assert!(stamped.contains(".fwVersion  = \"0.0.54321\","));
+        assert!(!stamped.contains("\"1.0.0\""));
+        assert_eq!(
+            stamped.replace("0.0.54321", "1.0.0"),
+            user_edit,
+            "everything but the version is left as saved"
+        );
+        assert!(stamp_version("void setup() {}\nvoid loop() {}", "1").is_none());
     }
 
     #[test]

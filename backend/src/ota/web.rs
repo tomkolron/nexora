@@ -326,6 +326,18 @@ pub async fn build_firmware_api(
                 seeded
             }
         };
+        // The image has to report this build's version, or a successful update
+        // looks like a rollback (see db::record_report).
+        let source = match sketch::stamp_version(&source, &version) {
+            Some(s) => s,
+            None => {
+                log::warn!(
+                    "[ota] build device={device_id}: sketch has no identity .fwVersion; \
+                     v{version} won't be reported by the device"
+                );
+                source
+            }
+        };
         let benv = boards::resolve(Some(&board_id)).pio_env.clone();
         log::info!(
             "[ota] build queued device={device_id} version={version} board={board_id} env={benv} mode={mode} components={comp_count}"

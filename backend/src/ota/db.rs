@@ -153,12 +153,15 @@ pub fn record_report(
 ) -> QueryResult<bool> {
     if suffix == "fw" {
         ensure_row(conn, device_id)?;
-        // A device that applied an update and then reports a different version
-        // was rolled back by the bootloader (the new image didn't confirm itself
-        // healthy). Record that so the build isn't pushed again automatically.
+        // A device that applied an update and then comes back on the version it
+        // had before was rolled back by the bootloader (the new image didn't
+        // confirm itself healthy). Builds stamp their version into the image
+        // (sketch::stamp_version), so a good update reports the target instead.
+        // Record the rollback so the build isn't pushed again automatically.
         let before = get_device_firmware(conn, device_id)?;
         let rolled_back_from = before.as_ref().and_then(|f| {
-            (f.ota_status == "applied")
+            let back_on_previous = f.current_version.as_deref() == Some(payload);
+            (f.ota_status == "applied" && back_on_previous)
                 .then(|| f.target_version.clone())
                 .flatten()
                 .filter(|target| target != payload)

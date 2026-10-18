@@ -194,6 +194,38 @@ mod tests {
     }
 
     #[test]
+    fn a_successful_update_is_not_mistaken_for_a_rollback() {
+        let (mut conn, a) = setup();
+        db::record_report(&mut conn, "u1", "d1", "fw", "0.0.1").unwrap();
+        assert!(reconnect(&mut conn));
+        let applied = r#"{"phase":"applied","version":"0.0.1","detail":"0.0.2"}"#;
+        db::record_report(&mut conn, "u1", "d1", "ota/status", applied).unwrap();
+        // The stamped image reports the build's version after the reboot.
+        db::record_report(&mut conn, "u1", "d1", "fw", "0.0.2").unwrap();
+
+        let fw = db::get_device_firmware(&mut conn, "d1").unwrap().unwrap();
+        assert_eq!(fw.ota_status, "idle");
+        assert_eq!(fw.last_error, None);
+        assert!(!reconnect(&mut conn), "the device already runs the build");
+        std::fs::remove_file(a).ok();
+    }
+
+    #[test]
+    fn a_different_version_after_applying_is_not_a_rollback() {
+        // e.g. flashed over USB meanwhile: not the version it had before.
+        let (mut conn, a) = setup();
+        db::record_report(&mut conn, "u1", "d1", "fw", "0.0.1").unwrap();
+        reconnect(&mut conn);
+        let applied = r#"{"phase":"applied","version":"0.0.1"}"#;
+        db::record_report(&mut conn, "u1", "d1", "ota/status", applied).unwrap();
+        db::record_report(&mut conn, "u1", "d1", "fw", "9.9.9").unwrap();
+
+        let fw = db::get_device_firmware(&mut conn, "d1").unwrap().unwrap();
+        assert_ne!(fw.ota_status, ROLLED_BACK);
+        std::fs::remove_file(a).ok();
+    }
+
+    #[test]
     fn a_newer_build_is_sent_after_a_rollback() {
         let (mut conn, a) = setup();
         db::record_report(&mut conn, "u1", "d1", "fw", "0.0.1").unwrap();
