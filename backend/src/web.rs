@@ -91,7 +91,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
 
     let (mqtt_client, mut eventloop) = AsyncClient::new(mqtt_options, 10);
     let subscriber = mqtt_client.clone();
-    let ingest = crate::devices::ingest::start(pool.clone(), mqtt_client.clone());
+    let ingest = crate::devices::ingest::start(mqtt_client.clone());
 
     tokio::spawn(async move {
         loop {

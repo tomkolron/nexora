@@ -4,7 +4,8 @@
 //! keepalive can lapse during a slow write, the broker drops the backend, and
 //! everything published until the reconnect is lost. So the loop only parses
 //! the topic and hands the message to a bounded channel; a dedicated thread
-//! drains it in batches, one transaction per batch.
+//! drains it in batches, one transaction per batch, on its own connection so
+//! it never waits behind request handlers for one from the pool.
 
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
@@ -15,7 +16,6 @@ use diesel::sqlite::SqliteConnection;
 use rumqttc::{AsyncClient, QoS};
 
 use super::db::{insert_sensor_reading, upsert_device_state};
-use crate::db::DbPool;
 use crate::schema::{template_components, templates};
 
 /// Messages buffered while the writer is busy. Beyond this the event loop drops
@@ -25,6 +25,8 @@ const QUEUE_CAPACITY: usize = 10_000;
 const MAX_BATCH: usize = 500;
 /// History kept per (device, topic).
 pub const READINGS_PER_TOPIC: i64 = 5000;
+/// Tries per batch before it is dropped (waits 0.25 s, 0.5 s, 1 s, 2 s between).
+const WRITE_ATTEMPTS: u32 = 5;
 const PRUNE_EVERY: Duration = Duration::from_secs(600);
 /// How long the set of charted topics is reused before re-reading it.
 const CHARTED_TTL: Duration = Duration::from_secs(60);
@@ -76,16 +78,33 @@ impl IngestQueue {
 }
 
 /// Starts the writer thread and returns the queue the event loop feeds.
-pub fn start(pool: DbPool, mqtt: AsyncClient) -> IngestQueue {
+pub fn start(mqtt: AsyncClient) -> IngestQueue {
     let (tx, rx) = sync_channel(QUEUE_CAPACITY);
     std::thread::Builder::new()
         .name("mqtt-ingest".into())
-        .spawn(move || run_writer(rx, pool, mqtt))
+        .spawn(move || run_writer(rx, mqtt))
         .expect("spawn mqtt-ingest thread");
     IngestQueue(tx)
 }
 
-fn run_writer(rx: Receiver<Incoming>, pool: DbPool, mqtt: AsyncClient) {
+/// Opens the writer's connection, retrying until it succeeds. Messages keep
+/// queueing meanwhile; the bounded channel is the back-pressure.
+fn connect() -> SqliteConnection {
+    let mut delay = Duration::from_millis(500);
+    loop {
+        match crate::db::establish_dedicated() {
+            Ok(c) => return c,
+            Err(e) => {
+                log::error!("[ingest] cannot open the database, retrying in {delay:?}: {e}");
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(Duration::from_secs(10));
+            }
+        }
+    }
+}
+
+fn run_writer(rx: Receiver<Incoming>, mqtt: AsyncClient) {
+    let mut conn = connect();
     let mut charted = ChartedTopics::default();
     let mut last_prune = Instant::now() - PRUNE_EVERY;
     loop {
@@ -102,16 +121,8 @@ fn run_writer(rx: Receiver<Incoming>, pool: DbPool, mqtt: AsyncClient) {
             }
         }
 
-        let mut conn = match pool.get() {
-            Ok(c) => c,
-            Err(e) => {
-                log::error!("[ingest] no DB connection, dropped {} messages: {e}", batch.len());
-                continue;
-            }
-        };
-
         if !batch.is_empty() {
-            let online = write_batch(&mut conn, &batch, &mut charted);
+            let online = write_with_retry(&mut conn, &batch, &mut charted);
             for (user_id, device_id) in online {
                 deliver_waiting_build(&mut conn, &mqtt, &user_id, &device_id);
             }
@@ -128,15 +139,39 @@ fn run_writer(rx: Receiver<Incoming>, pool: DbPool, mqtt: AsyncClient) {
     }
 }
 
-/// Writes one batch in a single transaction. Returns the devices that reported
-/// "online", in order, so a waiting build can be delivered after the commit.
-pub fn write_batch(
+/// Retries a batch whose transaction failed (the database stayed locked past
+/// busy_timeout) instead of dropping it at the first try.
+fn write_with_retry(
     conn: &mut SqliteConnection,
     batch: &[Incoming],
     charted: &mut ChartedTopics,
 ) -> Vec<(String, String)> {
-    let mut online = Vec::new();
-    let result = conn.transaction::<_, diesel::result::Error, _>(|conn| {
+    let mut delay = Duration::from_millis(250);
+    for attempt in 1..=WRITE_ATTEMPTS {
+        match write_batch(conn, batch, charted) {
+            Ok(online) => return online,
+            Err(e) if attempt < WRITE_ATTEMPTS => {
+                log::warn!("[ingest] batch of {} failed, retrying in {delay:?}: {e}", batch.len());
+                std::thread::sleep(delay);
+                delay *= 2;
+            }
+            Err(e) => log::error!("[ingest] batch of {} dropped: {e}", batch.len()),
+        }
+    }
+    Vec::new()
+}
+
+/// Writes one batch in a single transaction. Returns the devices that reported
+/// "online", in order, so a waiting build can be delivered after the commit.
+/// A message that fails on its own is logged and skipped; Err means the
+/// transaction itself failed and nothing was written.
+pub fn write_batch(
+    conn: &mut SqliteConnection,
+    batch: &[Incoming],
+    charted: &mut ChartedTopics,
+) -> QueryResult<Vec<(String, String)>> {
+    conn.transaction(|conn| {
+        let mut online = Vec::new();
         for m in batch {
             if let Err(e) = write_one(conn, m, charted) {
                 log::error!("[ingest] {}/{}: {e}", m.device_id, m.suffix);
@@ -145,12 +180,8 @@ pub fn write_batch(
                 online.push((m.user_id.clone(), m.device_id.clone()));
             }
         }
-        Ok(())
-    });
-    if let Err(e) = result {
-        log::error!("[ingest] batch of {} not written: {e}", batch.len());
-    }
-    online
+        Ok(online)
+    })
 }
 
 fn write_one(
@@ -314,7 +345,7 @@ mod tests {
     fn gauges_keep_history_and_toggles_only_keep_state() {
         let mut conn = test_conn();
         let mut charted = ChartedTopics::default();
-        write_batch(&mut conn, &[msg("temp", "21.5"), msg("lamp", "1")], &mut charted);
+        write_batch(&mut conn, &[msg("temp", "21.5"), msg("lamp", "1")], &mut charted).unwrap();
 
         assert_eq!(readings(&mut conn, "temp"), 1);
         assert_eq!(readings(&mut conn, "lamp"), 0, "a toggle flip is not sensor history");
@@ -336,7 +367,8 @@ mod tests {
                 msg("ota/cmd", r#"{"url":"https://x/firmware/b/binary?token=t"}"#),
             ],
             &mut charted,
-        );
+        )
+        .unwrap();
         assert_eq!(online, vec![("u1".to_string(), "d1".to_string())]);
         let n: i64 = device_states::table.count().get_result(&mut conn).unwrap();
         assert_eq!(n, 0);
@@ -352,7 +384,8 @@ mod tests {
             &mut conn,
             &[msg("ota/status", "not json"), msg("temp", "20"), msg("temp", "21")],
             &mut charted,
-        );
+        )
+        .unwrap();
         assert_eq!(readings(&mut conn, "temp"), 2);
     }
 

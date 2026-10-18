@@ -29,6 +29,15 @@ impl CustomizeConnection<SqliteConnection, diesel::r2d2::Error> for SqlitePragma
     }
 }
 
+/// A connection outside the pool, with the same pragmas, for a long-lived
+/// thread that must not wait behind request handlers for a pooled one.
+pub fn establish_dedicated() -> Result<SqliteConnection, String> {
+    let database_url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL must be set")?;
+    let mut conn = SqliteConnection::establish(&database_url).map_err(|e| e.to_string())?;
+    SqlitePragmas.on_acquire(&mut conn).map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
 pub fn build_pool() -> DbPool {
     let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
     let manager = ConnectionManager::<SqliteConnection>::new(database_url);
