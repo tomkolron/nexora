@@ -231,6 +231,85 @@
   flex-shrink: 0;
 }
 
+.platforms {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.platform {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.platformLabel {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgba(181, 196, 216, 0.85);
+}
+
+.secondaryCta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 13px 20px;
+  border-radius: 14px;
+  border: 1px solid rgba(114, 255, 232, 0.35);
+  background: rgba(114, 255, 232, 0.06);
+  color: #9ff7ea;
+  text-decoration: none;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  font-size: 14px;
+  font-weight: 700;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.secondaryCta:hover {
+  background: rgba(114, 255, 232, 0.12);
+  border-color: rgba(114, 255, 232, 0.55);
+}
+
+.secondaryCta:focus-visible {
+  outline: 2px solid #7ffff0;
+  outline-offset: 3px;
+}
+
+.secondaryCta svg {
+  width: 16px;
+  height: 16px;
+}
+
+.hint {
+  font-size: 13px;
+  line-height: 1.5;
+  color: rgba(200, 210, 224, 0.7);
+}
+
+.hint code {
+  font-family: 'Space Mono', Menlo, Consolas, monospace;
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.comingSoon {
+  margin: 0;
+  font-size: 13px;
+  color: rgba(168, 180, 198, 0.75);
+}
+
+.stateIconStatic {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: rgba(232, 234, 240, 0.68);
+}
+
 @keyframes spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }

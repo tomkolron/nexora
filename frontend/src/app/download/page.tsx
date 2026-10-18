@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import useSWR from 'swr';
 import { AlertCircle, Download, Info, Loader2, RefreshCw } from 'lucide-react';
@@ -14,6 +14,8 @@ type LatestManifest = {
   publishedAt: string;
   downloads?: Record<string, string | null | undefined> & {
     'android-arm64'?: string | null;
+    'linux-x86_64-appimage'?: string | null;
+    'linux-x86_64-deb'?: string | null;
   };
 };
 
@@ -46,6 +48,39 @@ const fetchManifestResponse = async (url: string): Promise<ManifestResponse> => 
   return res.json();
 };
 
+/** Manifest entries may be absolute, protocol-relative, relative to the
+ * manifest, or a bare host/path ("store.example.com/releases/…"). */
+function resolveDownloadUrl(value: string | null | undefined, manifestUrl: string | null): string | null {
+  if (typeof value !== 'string' || value.length === 0) return null;
+
+  const hasScheme = /^[a-z][a-z\d+\-.]*:\/\//i.test(value);
+  const isProtocolRelative = value.startsWith('//');
+
+  try {
+    if (hasScheme) {
+      return new URL(value).toString();
+    }
+
+    if (isProtocolRelative) {
+      return new URL(`https:${value}`).toString();
+    }
+
+    const looksRelative = value.startsWith('/') || value.startsWith('./') || value.startsWith('../');
+    if (looksRelative && manifestUrl) {
+      const base = new URL(manifestUrl);
+      return new URL(value, base).toString();
+    }
+  } catch {
+    // fall through to final inference
+  }
+
+  if (!hasScheme && !isProtocolRelative && /^[\w.-]+\//.test(value)) {
+    return `https://${value}`;
+  }
+
+  return value.startsWith('http') ? value : null;
+}
+
 export default function DownloadPage() {
   const isWide = useIsWide();
   const searchParams = useSearchParams();
@@ -70,37 +105,22 @@ export default function DownloadPage() {
   const manifestUrl = data?.manifestUrl ?? null;
   const manifest = data?.manifest ?? null;
 
-  const apkUrl = useMemo(() => {
-    const value = manifest?.downloads?.['android-arm64'];
-    if (typeof value !== 'string' || value.length === 0) return null;
-
-    const hasScheme = /^[a-z][a-z\d+\-.]*:\/\//i.test(value);
-    const isProtocolRelative = value.startsWith('//');
-
-    try {
-      if (hasScheme) {
-        return new URL(value).toString();
-      }
-
-      if (isProtocolRelative) {
-        return new URL(`https:${value}`).toString();
-      }
-
-      const looksRelative = value.startsWith('/') || value.startsWith('./') || value.startsWith('../');
-      if (looksRelative && manifestUrl) {
-        const base = new URL(manifestUrl);
-        return new URL(value, base).toString();
-      }
-    } catch {
-      // fall through to final inference
-    }
-
-    if (!hasScheme && !isProtocolRelative && /^[\w.-]+\//.test(value)) {
-      return `https://${value}`;
-    }
-
-    return value.startsWith('http') ? value : null;
+  const downloads = useMemo(() => {
+    const url = (key: string) => resolveDownloadUrl(manifest?.downloads?.[key], manifestUrl);
+    return {
+      apk: url('android-arm64'),
+      appImage: url('linux-x86_64-appimage'),
+      deb: url('linux-x86_64-deb'),
+    };
   }, [manifest, manifestUrl]);
+
+  // The visitor's own platform goes first. Decided after mount: the server
+  // render has no user agent.
+  const [linuxFirst, setLinuxFirst] = useState(false);
+  useEffect(() => {
+    const ua = navigator.userAgent;
+    setLinuxFirst(/Linux/i.test(ua) && !/Android/i.test(ua));
+  }, []);
 
   const publishedAt = useMemo(() => {
     if (!manifest?.publishedAt) return null;
@@ -116,16 +136,68 @@ export default function DownloadPage() {
     });
   }, [manifest?.publishedAt]);
 
+  const version = manifest?.version ? (
+    <span className={styles.badge}>v{manifest.version}</span>
+  ) : null;
+
+  const android = (
+    <div className={styles.platform}>
+      <span className={styles.platformLabel}>Android</span>
+      {downloads.apk ? (
+        <a className={styles.downloadCta} href={downloads.apk} rel="noopener noreferrer" target="_blank">
+          <Download aria-hidden />
+          <span>Download APK</span>
+          {version}
+        </a>
+      ) : (
+        <div className={styles.state}>
+          <AlertCircle className={styles.stateIconStatic} aria-hidden />
+          <span>No Android build in this release.</span>
+        </div>
+      )}
+    </div>
+  );
+
+  const linux = (
+    <div className={styles.platform}>
+      <span className={styles.platformLabel}>Linux · x86_64</span>
+      {downloads.appImage ? (
+        <a className={styles.downloadCta} href={downloads.appImage} rel="noopener noreferrer" target="_blank">
+          <Download aria-hidden />
+          <span>Download AppImage</span>
+          {version}
+        </a>
+      ) : null}
+      {downloads.deb ? (
+        <a className={styles.secondaryCta} href={downloads.deb} rel="noopener noreferrer" target="_blank">
+          <Download aria-hidden />
+          <span>.deb for Debian / Ubuntu</span>
+        </a>
+      ) : null}
+      {downloads.appImage ? (
+        <span className={styles.hint}>
+          Runs on any distro: <code>chmod +x</code> the file, then open it.
+        </span>
+      ) : null}
+      {!downloads.appImage && !downloads.deb ? (
+        <div className={styles.state}>
+          <AlertCircle className={styles.stateIconStatic} aria-hidden />
+          <span>No Linux build in this release.</span>
+        </div>
+      ) : null}
+    </div>
+  );
+
   return (
     <div className={styles.screen}>
       {isWide ? <NavBar /> : null}
       <main className={styles.page}>
         <section className={styles.panel}>
           <header className={styles.header}>
-            <span className={styles.tag}>Android</span>
-            <h1 className={styles.title}>Download Nexora for Android</h1>
+            <span className={styles.tag}>Apps</span>
+            <h1 className={styles.title}>Download Nexora</h1>
             <p className={styles.subtitle}>
-              Install the latest build directly on your device. We keep this page updated whenever a new version ships.
+              Install the latest build on your phone or computer. We keep this page updated whenever a new version ships.
             </p>
           </header>
 
@@ -145,23 +217,11 @@ export default function DownloadPage() {
                     <span>Retry</span>
                   </button>
                 </div>
-              ) : apkUrl ? (
-                <a
-                  className={styles.downloadCta}
-                  href={apkUrl}
-                  rel="noopener noreferrer"
-                  target="_blank"
-                >
-                  <Download aria-hidden />
-                  <span>Download APK</span>
-                  {manifest?.version ? (
-                    <span className={styles.badge}>v{manifest.version}</span>
-                  ) : null}
-                </a>
               ) : (
-                <div className={styles.state}>
-                  <AlertCircle className={styles.stateIcon} aria-hidden />
-                  <span>The manifest does not list an Android build yet.</span>
+                <div className={styles.platforms}>
+                  {linuxFirst ? linux : android}
+                  {linuxFirst ? android : linux}
+                  <p className={styles.comingSoon}>macOS and Windows builds are coming.</p>
                 </div>
               )}
             </div>

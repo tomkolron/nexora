@@ -361,6 +361,12 @@ release:build:linux:
     DEBIAN_FRONTEND: noninteractive
     CARGO_HOME: $CI_PROJECT_DIR/.cargo
     APPIMAGE_EXTRACT_AND_RUN: "1"
+    # Same production endpoints as the Android build. Without them the app is
+    # built with an undefined API URL and sign-in fails.
+    NEXT_PUBLIC_API_URL: https://mqtt.trackbudget.app/api
+    NEXT_PUBLIC_MQTT_URL: wss://mqtt.trackbudget.app/mqtt
+    NEXT_PUBLIC_ENV: production
+    NEXT_PUBLIC_FORCE_CONNECTED: "false"
   cache:
     - key: cargo-registry-v1
       paths: [.cargo/registry, .cargo/git]
@@ -371,7 +377,7 @@ release:build:linux:
     - apt-get install -y --no-install-recommends
         curl ca-certificates build-essential pkg-config
         libwebkit2gtk-4.1-dev libgtk-3-dev
-        libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
+        libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils file
     - curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
     - apt-get install -y nodejs
     - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
@@ -379,12 +385,31 @@ release:build:linux:
     - rustup target add x86_64-unknown-linux-gnu
   script:
     - source "$CARGO_HOME/env"
+    - VER="${VERSION:-$CI_COMMIT_TAG}"
+    - VER="${VER#v}"
     - cd app && npm ci
-    - npm run tauri build -- --target x86_64-unknown-linux-gnu --bundles deb
+    # Stamp the release version into the bundles (tauri.conf.json says 0.1.0),
+    # so the .deb upgrades cleanly and the app reports what it is.
+    - |
+      if [ -n "$VER" ]; then
+        npm run tauri build -- --target x86_64-unknown-linux-gnu --bundles deb,appimage \
+          --config "{\"version\":\"$VER\"}"
+      else
+        npm run tauri build -- --target x86_64-unknown-linux-gnu --bundles deb,appimage
+      fi
+    # The repo is a Cargo workspace, so bundles land in the root target/, not
+    # app/src-tauri/target/. Name them like the APK for the publish job.
+    - cd ..
+    - BUNDLE=target/x86_64-unknown-linux-gnu/release/bundle
+    - NAME="nexora-${VER:-dev}"
+    - cp "$(ls $BUNDLE/appimage/*.AppImage | head -1)" "${NAME}-linux-x86_64.AppImage"
+    - cp "$(ls $BUNDLE/deb/*.deb | head -1)" "${NAME}-linux-amd64.deb"
+    - ls -lh nexora-*-linux-*
   artifacts:
     name: linux-x86_64
     paths:
-      - app/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
+      - nexora-*-linux-x86_64.AppImage
+      - nexora-*-linux-amd64.deb
     expire_in: 1 day
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -585,7 +610,12 @@ release:build:android:
 release:publish:
   stage: publish-release
   image: debian:bookworm-slim
-  <<: *release-rules
+  # Publishing needs a version: a manual run without VERSION would otherwise
+  # overwrite releases/latest.json with an empty one. Such a run still builds
+  # the release artifacts, which is how to test the build jobs.
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
+    - if: $CI_PIPELINE_SOURCE == "web" && $VERSION
   needs:
     - job: release:build:linux
       artifacts: true
@@ -612,6 +642,7 @@ release:publish:
     - find app/src-tauri/target -type f -name "*.msi"        -exec cp {} dist/ \; 2>/dev/null || true
     - find app/src-tauri/target -type f -name "*-setup.exe"  -exec cp {} dist/ \; 2>/dev/null || true
     - find . -maxdepth 1 -name "nexora-*.apk"                -exec cp {} dist/ \; 2>/dev/null || true
+    - find . -maxdepth 1 -name "nexora-*-linux-*"            -exec cp {} dist/ \; 2>/dev/null || true
     - echo "=== Files to publish ===" && ls -lh dist/
     # Upload all binaries (immutable by version path)
     - |
