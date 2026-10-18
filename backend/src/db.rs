@@ -40,6 +40,12 @@ pub fn establish_dedicated() -> Result<SqliteConnection, String> {
 
 pub fn build_pool() -> DbPool {
     let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+    build_pool_for(&database_url)
+}
+
+/// A pool for `database_url` with the production pragmas (WAL, busy timeout,
+/// foreign keys). Tests use it so they run against the same constraints.
+pub fn build_pool_for(database_url: &str) -> DbPool {
     let manager = ConnectionManager::<SqliteConnection>::new(database_url);
     r2d2::Pool::builder()
         .connection_customizer(Box::new(SqlitePragmas))
