@@ -8,6 +8,8 @@
     "prebuild": "node ../scripts/link-shared-ui.cjs",
     "pretypecheck": "node ../scripts/link-shared-ui.cjs",
     "typecheck": "tsc --noEmit",
+    "pretest": "node ../scripts/link-shared-ui.cjs",
+    "test": "vitest run --config vitest.config.mts",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
@@ -62,6 +64,7 @@
     "eslint-config-next": "14.2.28",
     "glob": "^10.3.10",
     "rimraf": "^5.0.5",
-    "typescript": "^5.3.3"
+    "typescript": "^5.3.3",
+    "vitest": "^3.2.4"
   }
 }
