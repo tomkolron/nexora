@@ -676,46 +676,79 @@ async fn one_ipv6_48_is_one_bucket() {
 }
 
 #[actix_web::test]
-async fn a_distributed_attack_slows_strangers_but_not_the_owners_devices() {
+async fn a_distributed_attack_slows_attackers_but_never_the_owner() {
     use nexora::login_throttle::FREE_GLOBAL_FAILURES;
     let ctx = Ctx::new();
     let app = app!(ctx);
     let (_, body) = signup(&app, "alice@example.com", PW).await;
+    let session = bearer(body["token"].as_str().unwrap());
     let device = body["device_token"]
         .as_str()
         .expect("device token")
         .to_string();
-
-    // Guesses from many networks, each within its own hard limit.
-    let mut sent = 0;
-    'outer: for net in 0..=FREE_GLOBAL_FAILURES / (MAX_FAILURES - 1) + 1 {
-        for _ in 0..MAX_FAILURES - 1 {
+    let attack = |net: u32| {
+        let app = &app;
+        async move {
             let ip = format!("198.51.{net}.1");
-            login_from(&app, &ip, "alice@example.com", "wrong password!!").await;
+            login_from(app, &ip, "alice@example.com", "wrong password!!").await
+        }
+    };
+
+    // Guesses from many networks, each within its own hard limit, until the
+    // email is past its free budget.
+    let mut sent = 0;
+    'outer: for net in 0.. {
+        for _ in 0..MAX_FAILURES - 1 {
+            attack(net).await;
             sent += 1;
             if sent > FREE_GLOBAL_FAILURES {
                 break 'outer;
             }
         }
     }
-    // A new device is slowed down (and told when to retry), not locked out.
     // (Refusals are instant, so the 1 s spacing can't elapse in between.)
+    let dirty = "198.51.0.1";
+    let plain = json!({"email": "alice@example.com", "password": PW});
+    assert_eq!(
+        login_from(&app, dirty, "alice@example.com", PW).await,
+        429,
+        "attacker network is slowed"
+    );
+    let other = create_device_token("mallory@example.com", 0);
+    assert_eq!(
+        login_with(&app, dirty, plain.clone(), Some(&other)).await,
+        429,
+        "other email's token"
+    );
+    // The owner's device gets straight in, by body token or cookie, even
+    // from a network attackers use...
+    let with_token = json!({"email": "alice@example.com", "password": PW, "device_token": device});
+    assert_eq!(login_with(&app, dirty, with_token, None).await, 200);
+    assert_eq!(
+        login_with(&app, dirty, plain.clone(), Some(&device)).await,
+        200
+    );
+    // ...and the owner on a new device and network isn't starved either.
     assert_eq!(
         login_from(&app, "192.0.2.1", "alice@example.com", PW).await,
-        429
-    );
-    // A device token for another email doesn't help.
-    let plain = json!({"email": "alice@example.com", "password": PW});
-    let other = create_device_token("mallory@example.com");
-    assert_eq!(
-        login_with(&app, "192.0.2.1", plain.clone(), Some(&other)).await,
-        429
-    );
-    // The owner's device gets straight in, by body token or cookie.
-    let with_token = json!({"email": "alice@example.com", "password": PW, "device_token": device});
-    assert_eq!(login_with(&app, "192.0.2.1", with_token, None).await, 200);
-    assert_eq!(
-        login_with(&app, "192.0.2.1", plain, Some(&device)).await,
         200
+    );
+
+    // Changing the password withdraws the old device tokens.
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/users/me/password",
+        As::Bearer(&session),
+        Some(&json!({"current_password": PW, "new_password": "a brand new passphrase"})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    attack(200).await; // keep the email slowed down
+    let new_pw = json!({"email": "alice@example.com", "password": "a brand new passphrase"});
+    assert_eq!(
+        login_with(&app, dirty, new_pw, Some(&device)).await,
+        429,
+        "revoked device token"
     );
 }

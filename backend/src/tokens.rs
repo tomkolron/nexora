@@ -101,18 +101,29 @@ const DEVICE_TTL_DAYS: i64 = 90;
 /// login_throttle), so attackers spread over many IPs can't lock the owner
 /// out of a device they already use. Bound to the email so it can't help
 /// with anyone else's account.
-pub fn create_device_token(email: &str) -> String {
+///
+/// It also carries the account's `session_version`, so a password change or
+/// "sign out of all devices" withdraws it along with the sessions.
+pub fn create_device_token(email: &str, session_version: i32) -> String {
     let payload = serde_json::json!({
         "purpose": DEVICE_PURPOSE,
         "email": email,
+        "sv": session_version,
         "jti": uuid::Uuid::new_v4().to_string(),
         "exp": (Utc::now() + Duration::days(DEVICE_TTL_DAYS)).timestamp(),
     });
     sign_payload(&payload.to_string())
 }
 
-/// Verify a device token. Returns `(email, jti)`.
-pub fn verify_device_token(token: &str) -> Result<(String, String), &'static str> {
+/// A verified device token.
+pub struct DeviceToken {
+    pub email: String,
+    pub jti: String,
+    pub session_version: i32,
+}
+
+/// Verify a device token's signature, purpose and expiry.
+pub fn verify_device_token(token: &str) -> Result<DeviceToken, &'static str> {
     let v = verify_signed(token)?;
     if v.get("purpose").and_then(|p| p.as_str()) != Some(DEVICE_PURPOSE) {
         return Err("Not a device token");
@@ -123,7 +134,15 @@ pub fn verify_device_token(token: &str) -> Result<(String, String), &'static str
         None => return Err("Missing expiry"),
     }
     let field = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
-    Ok((field("email").ok_or("Missing email")?, field("jti").ok_or("Missing jti")?))
+    Ok(DeviceToken {
+        email: field("email").ok_or("Missing email")?,
+        jti: field("jti").ok_or("Missing jti")?,
+        session_version: v
+            .get("sv")
+            .and_then(|x| x.as_i64())
+            .and_then(|x| i32::try_from(x).ok())
+            .ok_or("Missing session version")?,
+    })
 }
 
 pub fn verify_token(token: &str) -> Result<SessionToken, &'static str> {

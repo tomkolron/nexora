@@ -365,10 +365,12 @@ All `/auth/*` routes share the per-IP rate limit. Password errors are generic
 account). Five failures in 15 minutes lock that *email + client network*
 (IPv4 /24, IPv6 /48) for 15 minutes (`429 locked_out`, also for unknown
 emails). Past 50 failures per email across all networks, attempts for that
-email are spaced out (1 s doubling to 30 s, one at a time) but never refused
-outright. Devices that signed in to the email before send a signed device token
-(`nexora_device` cookie on web, `device_token` in the body from the app) and
-skip the per-email slowdown.
+email are spaced out (1 s doubling to 30 s, one at a time); a network with no
+recent failures for that email bypasses the spacing until its first failure, so
+the owner is never starved. Devices that signed in before send a signed device
+token (`nexora_device` cookie on web, `device_token` in the body from the app;
+bound to the email and the account's `session_version`, so a password change or
+"sign out of all devices" withdraws it) and skip the per-email slowdown.
 Attempts are reserved before the Argon2 check, so parallel guesses count.
 
 ### Users

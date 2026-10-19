@@ -83,7 +83,7 @@ fn signed_in(
         "user": { "id": user.id, "name": user.name, "email": user.email },
     });
     if let Some(email) = device_email {
-        let device = create_device_token(email);
+        let device = create_device_token(email, session_version);
         resp.cookie(
             actix_web::cookie::Cookie::build(DEVICE_COOKIE, device.clone())
                 .http_only(true)
@@ -109,29 +109,43 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     }
 }
 
-/// The device token's id, if the request carries a valid one for `email`
-/// (body for native apps, cookie for the web).
-fn trusted_device(req: &HttpRequest, body_token: Option<&str>, email: &str) -> Option<String> {
+/// The device token's id, if the request carries a valid one for this
+/// account (body for native apps, cookie for the web). Tokens from before the
+/// account's last password change / "sign out everywhere" don't count.
+fn trusted_device(
+    req: &HttpRequest,
+    body_token: Option<&str>,
+    user: Option<&User>,
+) -> Option<String> {
+    let user = user?;
+    let email = user.email.to_lowercase();
     let cookie = req.cookie(DEVICE_COOKIE).map(|c| c.value().to_string());
     [body_token.map(str::to_string), cookie]
         .into_iter()
         .flatten()
-        .find_map(|t| verify_device_token(&t).ok().filter(|(e, _)| e == email))
-        .map(|(_, jti)| jti)
+        .filter_map(|t| verify_device_token(&t).ok())
+        .find(|d| d.email == email && d.session_version == user.session_version)
+        .map(|d| d.jti)
 }
 
 /// The limits a sign-in attempt counts against (see login_throttle). A
-/// device that signed in to this email before only has its own hard limit;
-/// anyone else gets the per-(email, network) hard limit and the per-email
-/// backoff.
-fn login_limits(req: &HttpRequest, body_token: Option<&str>, email: &str) -> Vec<Limit> {
-    if let Some(jti) = trusted_device(req, body_token, email) {
+/// device that signed in to this account before only has its own hard
+/// limit; anyone else gets the per-(email, network) hard limit and the
+/// per-email backoff, which a network with no recent failures bypasses.
+fn login_limits(
+    req: &HttpRequest,
+    body_token: Option<&str>,
+    email: &str,
+    user: Option<&User>,
+) -> Vec<Limit> {
+    if let Some(jti) = trusted_device(req, body_token, user) {
         return vec![Limit::hard(format!("device:{jti}"), MAX_FAILURES)];
     }
     let network = request_client_ip(req).map_or_else(|| "unknown".to_string(), network_of);
+    let net_key = format!("net:{email}|{network}");
     vec![
-        Limit::hard(format!("net:{email}|{network}"), MAX_FAILURES),
-        Limit::backoff(format!("email:{email}"), FREE_GLOBAL_FAILURES),
+        Limit::hard(net_key.clone(), MAX_FAILURES),
+        Limit::backoff(format!("email:{email}"), FREE_GLOBAL_FAILURES).exempt_while_clean(net_key),
     ]
 }
 
@@ -237,13 +251,6 @@ pub async fn login(
         return HttpResponse::Unauthorized()
             .json(json!({ "error": "invalid_credentials", "message": INVALID_CREDENTIALS }));
     }
-    // Reserved before the slow verify, so parallel guesses count too.
-    let limits = login_limits(&req, body.device_token.as_deref(), &email);
-    let attempt = match throttle.begin(limits) {
-        Ok(a) => a,
-        Err(retry_after) => return locked_out(retry_after),
-    };
-
     let user = {
         let conn = &mut db_conn!(pool);
         match get_user_by_email_ci(conn, &email) {
@@ -253,6 +260,13 @@ pub async fn login(
                 return internal_error();
             }
         }
+    };
+
+    // Reserved before the slow verify, so parallel guesses count too.
+    let limits = login_limits(&req, body.device_token.as_deref(), &email, user.as_ref());
+    let attempt = match throttle.begin(limits) {
+        Ok(a) => a,
+        Err(retry_after) => return locked_out(retry_after),
     };
 
     // Unknown emails and Google-only accounts still run a full Argon2 verify

@@ -13,7 +13,9 @@
 //!   networks, against guessing spread over many addresses. The first 50
 //!   failures pass; after that attempts are spaced out (1 s, doubling every 5
 //!   failures, at most 30 s) and only one may be in flight. This never refuses
-//!   outright, so the owner can always get through by retrying. The count only
+//!   outright. A network with no recent failures for the email skips the
+//!   slowdown (until its first failure), so attackers keeping the slow slot
+//!   busy can't starve an owner signing in from a new place. The count only
 //!   decays after 15 minutes without a failure.
 //! - Devices that signed in to the email before carry a signed device token
 //!   (tokens.rs) and skip the per-email backoff: an attacker can't slow the
@@ -74,6 +76,9 @@ enum Kind {
 pub struct Limit {
     key: String,
     kind: Kind,
+    /// Backoff only: skip the slowdown while this other key (the caller's
+    /// per-network hard limit) has no failures or attempts in flight.
+    exempt_while_clean: Option<String>,
 }
 
 impl Limit {
@@ -82,6 +87,7 @@ impl Limit {
         Limit {
             key: key.into(),
             kind: Kind::Hard { max },
+            exempt_while_clean: None,
         }
     }
 
@@ -91,7 +97,19 @@ impl Limit {
         Limit {
             key: key.into(),
             kind: Kind::Backoff { free },
+            exempt_while_clean: None,
         }
+    }
+
+    /// A network with no recent failures for this target bypasses the
+    /// slowdown: an attacker keeping the slowed-down slot busy can't starve
+    /// an owner signing in from somewhere new. The network spends its
+    /// exemption with its first failure (checked and reserved atomically, so
+    /// only one attempt per network at a time gets it), and stays bounded by
+    /// its own hard limit.
+    pub fn exempt_while_clean(mut self, network_key: impl Into<String>) -> Self {
+        self.exempt_while_clean = Some(network_key.into());
+        self
     }
 }
 
@@ -212,7 +230,13 @@ impl LoginThrottle {
                     }
                 }
                 Kind::Backoff { free } => {
-                    if e.failures + e.in_flight >= free {
+                    let exempt = limit.exempt_while_clean.as_ref().is_some_and(|k| {
+                        entries
+                            .get(k)
+                            .filter(|n| n.is_live(now))
+                            .is_none_or(|n| n.failures + n.in_flight == 0)
+                    });
+                    if !exempt && e.failures + e.in_flight >= free {
                         if e.in_flight > 0 {
                             return Err(IN_FLIGHT_RETRY);
                         }
@@ -443,6 +467,35 @@ mod tests {
             fail_at(&t, g(), quiet);
         }
         assert!(t.begin_at(g(), quiet).is_ok());
+    }
+
+    #[test]
+    fn clean_networks_bypass_the_backoff_once() {
+        let t = LoginThrottle::new();
+        let now = Instant::now();
+        let limits = |net: &str| {
+            vec![
+                Limit::hard(format!("net:{net}"), MAX_FAILURES),
+                Limit::backoff("email", 3).exempt_while_clean(format!("net:{net}")),
+            ]
+        };
+        // Attackers on networks a..d push the email into backoff and keep
+        // its slot busy.
+        for net in ["a", "b", "c", "d"] {
+            fail_at(&t, limits(net), now);
+        }
+        let busy = t.begin_at(limits("e"), now).expect("slow slot");
+        assert!(t.begin_at(limits("a"), now).is_err(), "dirty network waits");
+        // An owner on a clean network still gets in, at any time...
+        let owner = t
+            .begin_at(limits("home"), now)
+            .expect("clean network exempt");
+        // ...but only one attempt at a time from it.
+        assert!(t.begin_at(limits("home"), now).is_err());
+        owner.settle_at(false, now);
+        // After a failure the network is subject to the backoff too.
+        assert!(t.begin_at(limits("home"), now).is_err());
+        busy.settle_at(false, now);
     }
 
     #[test]
