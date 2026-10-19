@@ -241,7 +241,10 @@ async fn check_download(app: &AppHandle, site: &url::Url) -> Result<UpdateStatus
 /// - when the signed file name carries a version (`Nexora_1.2.0_amd64.AppImage`),
 ///   it must be the announced one. (The macOS `Nexora.app.tar.gz` has none.)
 ///
-/// `signature` is the base64 `.sig` file, as in the manifest.
+/// `signature` is the base64 `.sig` file, as in the manifest. This only reads
+/// the comment; it is authenticated when the plugin verifies the download
+/// against the public key, before anything is installed, so a forged comment
+/// gets past here only to have the install refused.
 fn check_signed_release(
     signature: &str,
     version: &str,
@@ -253,10 +256,13 @@ fn check_signed_release(
         .map_err(|_| "Update signature is not valid base64".to_string())?;
     let text =
         String::from_utf8(decoded).map_err(|_| "Update signature is not text".to_string())?;
-    let comment = text
-        .lines()
-        .find_map(|l| l.strip_prefix("trusted comment:"))
-        .ok_or("Update signature has no trusted comment")?;
+    // Decode by position, exactly as the plugin does before it verifies the
+    // global signature over this same trusted comment (line 3) prior to
+    // installing. Any other line, e.g. the unsigned "untrusted comment" on
+    // line 1, could say anything.
+    let parsed = minisign_verify::Signature::decode(&text)
+        .map_err(|e| format!("Unreadable update signature: {e}"))?;
+    let comment = parsed.trusted_comment();
     let field = |key: &str| {
         comment
             .split('\t')
@@ -440,12 +446,42 @@ mod tests {
         assert_eq!(normalize_download_url("javascript://alert(1)"), None);
     }
 
+    use base64::Engine;
+    const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+
+    /// A real `.sig` from `tauri build` with a throwaway key
+    /// (file Nexora_9.9.9_amd64.deb, signed at 1792427996).
+    const REAL_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVlF2STMyU2tRdUpYVlhQV2xlbEs0WndzTXFwaHdCVEFOaGtMWkVOWk1XQlRoYUtlRmpXR3ZEenBSZjRpVGoyZ0IxUnFwVGNKRW5HeU5JUjVzZmQ0OG9qQVN1Yk5nQmdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkyNDI3OTk2CWZpbGU6TmV4b3JhXzkuOS45X2FtZDY0LmRlYgppejNENzZCeG9XV3F5blV0b3ZxMmxZWENuc1YzVFFqOCtuUk1tZEV4cGtVRGtpaUlRK1FaeTdnMTFVbm9QeHl5a1RmMko3bXcrRGdFb3RYbkM3eXNCQT09Cg==";
+
+    /// A structurally valid minisign signature carrying `trusted`.
     fn sig(trusted: &str) -> String {
-        use base64::Engine;
+        let mut bin1 = vec![0x45, 0x44]; // "ED": prehashed Ed25519
+        bin1.extend([7u8; 72]);
         let text = format!(
-            "untrusted comment: signature from tauri secret key\nRUTVQ...\ntrusted comment: {trusted}\niz3D...\n"
+            "untrusted comment: signature from tauri secret key\n{}\ntrusted comment: {trusted}\n{}\n",
+            B64.encode(&bin1),
+            B64.encode([9u8; 64]),
         );
-        base64::engine::general_purpose::STANDARD.encode(text)
+        B64.encode(text)
+    }
+
+    #[test]
+    fn reads_a_real_tauri_signature() {
+        assert!(check_signed_release(REAL_SIG, "9.9.9", Some(1792427000)).is_ok());
+        assert!(check_signed_release(REAL_SIG, "10.0.0", None).is_err());
+        assert!(check_signed_release(REAL_SIG, "9.9.9", Some(1792428000)).is_err());
+    }
+
+    #[test]
+    fn ignores_a_trusted_comment_forged_into_the_unsigned_line() {
+        // An old release's real .sig, with line 1 (not covered by the
+        // signature) rewritten to look like a newer release's trusted comment.
+        let text = String::from_utf8(B64.decode(REAL_SIG).unwrap()).unwrap();
+        let (_, rest) = text.split_once('\n').unwrap();
+        let forged = B64.encode(format!(
+            "trusted comment: timestamp:9999999999\tfile:Nexora_99.0.0_amd64.AppImage\n{rest}"
+        ));
+        assert!(check_signed_release(&forged, "99.0.0", Some(1792428000)).is_err());
     }
 
     #[test]
@@ -469,10 +505,7 @@ mod tests {
     #[test]
     fn refuses_unreadable_signatures() {
         assert!(check_signed_release("!!!", "1.0.0", None).is_err());
-        let no_comment = {
-            use base64::Engine;
-            base64::engine::general_purpose::STANDARD.encode("untrusted comment: x\nabc\n")
-        };
+        let no_comment = B64.encode("untrusted comment: x\nabc\n");
         assert!(check_signed_release(&no_comment, "1.0.0", None).is_err());
         let no_time = sig("file:Nexora_1.0.0_amd64.AppImage");
         assert!(check_signed_release(&no_time, "1.0.0", Some(1000)).is_err());
