@@ -36,6 +36,10 @@ export type User = {
   mqtt_port: number;
   mqtt_tls: boolean;
   mqtt_url?: string;
+  /** Naive UTC timestamp (no zone suffix) of account creation. */
+  created_at: string;
+  /** How this account can sign in. */
+  auth_methods: { google: boolean; password: boolean };
 };
 
 export const useGetUser = () => {
@@ -50,7 +54,8 @@ export const useGetUser = () => {
           // trailingSlash: true (Next static export) means the URL can be
           // '/login/' as well as '/login' — compare loosely or this reloads
           // to '/login' while already there, forever.
-          if (typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') !== '/login') {
+          const path = typeof window !== 'undefined' ? window.location.pathname.replace(/\/+$/, '') : '';
+          if (typeof window !== 'undefined' && path !== '/login' && path !== '/signup') {
             window.location.replace('/login');
           }
         }

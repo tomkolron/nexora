@@ -8,6 +8,7 @@ import { getCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link';
 import { storeSessionToken, getSessionToken } from '@/lib/mobileSession';
 import { setupTauriMutations } from '@/lib/localMutations';
 import { useGetUser } from '@/lib/api';
+import { SIGNED_IN_EVENT } from '@nexora/ui/lib/auth';
 import { useMqtt } from '@/hooks/useMqtt';
 
 // Wire up local-first mutation adapter once at module load.
@@ -61,6 +62,10 @@ export default function TauriInit() {
     runSync('cold-start');
 
     const syncTimer = window.setInterval(() => runSync('poll'), SYNC_INTERVAL_MS);
+
+    // Email + password sign-in stores the token itself (shared LoginSignup).
+    const onSignedIn = () => runSync('initial');
+    window.addEventListener(SIGNED_IN_EVENT, onSignedIn);
 
     async function handleCode(code: string) {
       const baseCandidates: string[] = [];
@@ -137,6 +142,7 @@ export default function TauriInit() {
 
     return () => {
       window.clearInterval(syncTimer);
+      window.removeEventListener(SIGNED_IN_EVENT, onSignedIn);
       runSyncRef.current = null;
       unlistenOAuth.then((fn) => fn());
       unlistenDeepLink.then((fn) => fn());
