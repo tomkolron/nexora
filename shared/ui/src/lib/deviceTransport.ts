@@ -128,10 +128,12 @@ export class DeviceTransport {
       slot,
       setTimeout(() => {
         this.retries.delete(slot);
+        // Re-read the endpoint: the device may have rejoined the LAN on a new
+        // address (DHCP) since the first try.
         const current = this.endpoints.get(deviceId);
         if (!current || this.userId !== userId || superseded()) return;
         this.deps
-          .lanSend(deviceId, ep, key, value)
+          .lanSend(deviceId, current, key, value)
           .then(ok => {
             if (ok) {
               this.failures.delete(deviceId);

@@ -185,6 +185,17 @@ describe('DeviceTransport', () => {
     expect(deps.lanSend).not.toHaveBeenCalled();
   });
 
+  it('a retry goes to the address the device has now, not the one it had', async () => {
+    const { t, state, deps } = rig();
+    state.lanUp = false;
+    await t.send('d1', 'lamp/cmd', 'ON');
+    const moved = { ip: '192.168.1.77', port: 4210 };
+    t.setLocalDevices(new Map([['d1', moved]]));
+    deps.lanSend.mockClear();
+    await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS);
+    expect(deps.lanSend).toHaveBeenCalledWith('d1', moved, 'lamp/cmd', 'ON');
+  });
+
   it('switching user forgets modes and cancels pending retries', async () => {
     const { t, state, deps } = rig();
     state.lanUp = false;
