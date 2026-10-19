@@ -752,3 +752,38 @@ async fn a_distributed_attack_slows_attackers_but_never_the_owner() {
         "revoked device token"
     );
 }
+
+#[actix_web::test]
+async fn rotating_fresh_networks_does_not_buy_unbounded_guesses() {
+    use nexora::login_throttle::{BYPASS_BUDGET, FREE_GLOBAL_FAILURES};
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let (_, body) = signup(&app, "alice@example.com", PW).await;
+    let device = body["device_token"].as_str().unwrap().to_string();
+
+    // Push the email past its free budget from a few networks.
+    for i in 0..=FREE_GLOBAL_FAILURES {
+        let ip = format!("198.51.{}.1", i / (MAX_FAILURES - 1));
+        login_from(&app, &ip, "alice@example.com", "wrong password!!").await;
+    }
+    // Then one guess each from 200 fresh networks (a proxy pool).
+    let mut refused = 0;
+    for net in 0..200u32 {
+        let ip = format!("10{}.{}.{}.1", net / 100, net % 100, net % 7);
+        if login_from(&app, &ip, "alice@example.com", "wrong password!!").await == 429 {
+            refused += 1;
+        }
+    }
+    // Only the bypass budget and the odd backoff slot got through.
+    assert!(
+        refused >= 200 - BYPASS_BUDGET - 10,
+        "only {refused} of 200 refused"
+    );
+
+    // The owner's device still gets straight in.
+    let with_token = json!({"email": "alice@example.com", "password": PW, "device_token": device});
+    assert_eq!(
+        login_with(&app, "203.0.113.50", with_token, None).await,
+        200
+    );
+}

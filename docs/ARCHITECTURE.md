@@ -366,11 +366,16 @@ account). Five failures in 15 minutes lock that *email + client network*
 (IPv4 /24, IPv6 /48) for 15 minutes (`429 locked_out`, also for unknown
 emails). Past 50 failures per email across all networks, attempts for that
 email are spaced out (1 s doubling to 30 s, one at a time); a network with no
-recent failures for that email bypasses the spacing until its first failure, so
-the owner is never starved. Devices that signed in before send a signed device
+recent failures for that email bypasses the spacing until its first failure, at
+most 15 times per email per 15 minutes (so rotating through fresh networks, e.g.
+a proxy pool, doesn't buy unbounded guesses). Devices that signed in before send a signed device
 token (`nexora_device` cookie on web, `device_token` in the body from the app;
 bound to the email and the account's `session_version`, so a password change or
 "sign out of all devices" withdraws it) and skip the per-email slowdown.
+Residual trade-off: under a sustained distributed attack that keeps spending the
+bypass budget, an owner on a brand-new device without a device token may have to
+wait for the backoff (up to ~30 s between attempts, with `Retry-After`); devices
+that signed in before are unaffected.
 Attempts are reserved before the Argon2 check, so parallel guesses count.
 
 ### Users

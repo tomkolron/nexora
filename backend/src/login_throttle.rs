@@ -15,7 +15,10 @@
 //!   failures, at most 30 s) and only one may be in flight. This never refuses
 //!   outright. A network with no recent failures for the email skips the
 //!   slowdown (until its first failure), so attackers keeping the slow slot
-//!   busy can't starve an owner signing in from a new place. The count only
+//!   busy can't starve an owner signing in from a new place — but only 15
+//!   such bypasses per email per 15 minutes, so rotating through fresh
+//!   networks doesn't buy unbounded guesses. Once that budget is spent,
+//!   everyone without a device token waits for the backoff. The count only
 //!   decays after 15 minutes without a failure.
 //! - Devices that signed in to the email before carry a signed device token
 //!   (tokens.rs) and skip the per-email backoff: an attacker can't slow the
@@ -39,6 +42,10 @@ use std::time::{Duration, Instant};
 pub const MAX_FAILURES: u32 = 5;
 /// Failures per email before the backoff starts.
 pub const FREE_GLOBAL_FAILURES: u32 = 50;
+/// Clean-network bypasses of a slowed-down email allowed per `WINDOW`
+/// (failed ones count). Bounds what an attacker rotating through fresh
+/// networks (e.g. a residential proxy pool) can get past the backoff.
+pub const BYPASS_BUDGET: u32 = 15;
 const WINDOW: Duration = Duration::from_secs(15 * 60);
 pub const LOCKOUT: Duration = Duration::from_secs(15 * 60);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -214,8 +221,10 @@ impl LoginThrottle {
         self.begin_at(limits, Instant::now())
     }
 
-    fn begin_at(&self, limits: Vec<Limit>, now: Instant) -> Result<Attempt, Duration> {
+    fn begin_at(&self, mut limits: Vec<Limit>, now: Instant) -> Result<Attempt, Duration> {
         let mut entries = self.0.lock().unwrap();
+        // Bypass budgets spent by this attempt, reserved with it below.
+        let mut bypasses = Vec::new();
         for limit in &limits {
             let Some(e) = entries.get(&limit.key).filter(|e| e.is_live(now)) else {
                 continue;
@@ -230,13 +239,25 @@ impl LoginThrottle {
                     }
                 }
                 Kind::Backoff { free } => {
-                    let exempt = limit.exempt_while_clean.as_ref().is_some_and(|k| {
+                    if e.failures + e.in_flight < free {
+                        continue;
+                    }
+                    let clean = limit.exempt_while_clean.as_ref().is_some_and(|k| {
                         entries
                             .get(k)
                             .filter(|n| n.is_live(now))
                             .is_none_or(|n| n.failures + n.in_flight == 0)
                     });
-                    if !exempt && e.failures + e.in_flight >= free {
+                    let bypass = Limit::hard(format!("{}#bypass", limit.key), BYPASS_BUDGET);
+                    let budget_left = entries
+                        .get(&bypass.key)
+                        .filter(|b| b.is_live(now))
+                        .is_none_or(|b| {
+                            !b.is_locked(now) && b.failures + b.in_flight < BYPASS_BUDGET
+                        });
+                    if clean && budget_left {
+                        bypasses.push(bypass);
+                    } else {
                         if e.in_flight > 0 {
                             return Err(IN_FLIGHT_RETRY);
                         }
@@ -247,6 +268,7 @@ impl LoginThrottle {
                 }
             }
         }
+        limits.extend(bypasses);
         let new_keys = limits
             .iter()
             .filter(|l| !entries.contains_key(&l.key))
@@ -496,6 +518,33 @@ mod tests {
         // After a failure the network is subject to the backoff too.
         assert!(t.begin_at(limits("home"), now).is_err());
         busy.settle_at(false, now);
+    }
+
+    #[test]
+    fn clean_network_bypasses_have_a_budget() {
+        let t = LoginThrottle::new();
+        let now = Instant::now();
+        let limits = |net: u32| {
+            vec![
+                Limit::hard(format!("net:{net}"), MAX_FAILURES),
+                Limit::backoff("email", 3).exempt_while_clean(format!("net:{net}")),
+            ]
+        };
+        for net in 0..4 {
+            fail_at(&t, limits(net), now);
+        }
+        // Fresh networks get through the backoff until the budget is spent.
+        let mut passed = 0;
+        for net in 100..300 {
+            if let Ok(a) = t.begin_at(limits(net), now) {
+                a.settle_at(false, now);
+                passed += 1;
+            }
+        }
+        // The 4th setup guess (past `free`, from a clean network) spent one.
+        assert_eq!(passed, BYPASS_BUDGET - 1);
+        // Device-token holders use their own limit and are unaffected.
+        assert!(t.begin_at(hard("device:x"), now).is_ok());
     }
 
     #[test]
