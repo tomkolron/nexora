@@ -1,4 +1,6 @@
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
+#[cfg(desktop)]
+use tauri::Manager;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -63,7 +65,10 @@ pub async fn start_oauth_and_open(base_url: String, app: AppHandle) -> Result<()
         if let Some(ref c) = code {
             let _ = app.emit("oauth://callback", c.clone());
         }
-        // Bring the app back in front of the browser either way.
+        // Bring the app back in front of the browser either way. Desktop only:
+        // mobile windows can't be minimized (and Android returns to the app
+        // when the browser tab closes).
+        #[cfg(desktop)]
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.unminimize();
             let _ = window.set_focus();
