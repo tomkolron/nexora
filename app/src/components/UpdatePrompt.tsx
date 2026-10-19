@@ -3,7 +3,7 @@
 import { useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import {
-  dismissUpdate, formatBytes, installUpdate, shouldPrompt, startAutoCheck, useAppUpdate,
+  dismissUpdate, formatBytes, installUpdate, retryUpdate, shouldPrompt, startAutoCheck, useAppUpdate,
 } from '@/lib/appUpdate';
 import { useIsWide } from '@/hooks/useIsWide';
 
@@ -33,6 +33,7 @@ export default function UpdatePrompt() {
 
   const status = update.status;
   const installing = update.phase === 'installing';
+  const failed = update.installFailed && !installing;
   const progress = update.progress;
   const pct = progress?.total ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100)) : null;
   const aboveTabBar = !isWide && !NO_TAB_BAR.some((p) => pathname.startsWith(p));
@@ -55,7 +56,11 @@ export default function UpdatePrompt() {
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
         <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#a78bfa', flexShrink: 0 }} />
         <span style={{ fontSize: 14, fontWeight: 800, color: '#fff' }}>
-          {installing ? 'Updating Nexora…' : `Nexora ${status?.latestVersion ?? ''} is available`}
+          {installing
+            ? 'Updating Nexora…'
+            : failed
+              ? 'The update didn\'t install'
+              : `Nexora ${status?.latestVersion ?? ''} is available`}
         </span>
       </div>
 
@@ -75,10 +80,12 @@ export default function UpdatePrompt() {
         </>
       ) : (
         <>
-          <p style={{ fontSize: 12, color: '#9aa1ad', margin: '0 0 12px' }}>
-            {status?.install === 'inApp'
-              ? `You have ${status.currentVersion}. Install it now and Nexora restarts on the new version.`
-              : `You have ${status?.currentVersion}. Download the new version and open it to install.`}
+          <p style={{ fontSize: 12, color: failed ? '#ef7a6e' : '#9aa1ad', margin: '0 0 12px', wordBreak: 'break-word' }}>
+            {failed
+              ? `${update.error ?? 'Unknown error'}. You're still on ${status?.currentVersion ?? 'the current version'}.`
+              : status?.install === 'inApp'
+                ? `You have ${status.currentVersion}. Install it now and Nexora restarts on the new version.`
+                : `You have ${status?.currentVersion}. Download the new version and open it to install.`}
           </p>
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
             <button
@@ -90,10 +97,13 @@ export default function UpdatePrompt() {
             </button>
             <button
               type="button"
-              onClick={() => void installUpdate()}
-              style={{ ...btn, background: '#a78bfa', color: '#0e0f13' }}
+              disabled={update.phase === 'checking'}
+              onClick={() => void (failed ? retryUpdate() : installUpdate())}
+              style={{ ...btn, background: '#a78bfa', color: '#0e0f13', opacity: update.phase === 'checking' ? 0.6 : 1 }}
             >
-              {status?.install === 'inApp' ? 'Install & restart' : 'Download'}
+              {failed
+                ? (update.phase === 'checking' ? 'Checking…' : 'Retry')
+                : status?.install === 'inApp' ? 'Install & restart' : 'Download'}
             </button>
           </div>
         </>

@@ -4,7 +4,7 @@ import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
 import { useIsWide } from '@/hooks/useIsWide';
 import {
-  checkForUpdates, formatBytes, getAutoCheck, installUpdate, loadCurrentVersion,
+  checkForUpdates, formatBytes, getAutoCheck, installUpdate, loadCurrentVersion, retryUpdate,
   setAutoCheck, useAppUpdate,
 } from '@/lib/appUpdate';
 
@@ -82,8 +82,13 @@ function UpdatesCard() {
           </p>
         </div>
         {status?.available && !installing ? (
-          <button type="button" style={primaryBtn} onClick={() => void installUpdate()}>
-            {status.install === 'inApp' ? 'Install & restart' : 'Download'}
+          <button
+            type="button"
+            style={{ ...primaryBtn, opacity: checking ? 0.6 : 1 }}
+            disabled={checking}
+            onClick={() => void (update.installFailed ? retryUpdate() : installUpdate())}
+          >
+            {update.installFailed ? 'Retry' : status.install === 'inApp' ? 'Install & restart' : 'Download'}
           </button>
         ) : (
           <button

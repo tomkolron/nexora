@@ -23,7 +23,7 @@ versions. Firmware OTA for the ESP32 devices is separate, see
 | Windows (when built) | In-app, NSIS installer in passive mode | |
 | Linux `.deb` | Download: opens the new `.deb` in the browser | Upgrading a package needs root |
 | Android APK | Download: opens the new APK, the user taps it to install | Sideloaded; Android only lets the user approve an install |
-| Any build without the updater public key, or a release published without signatures | Download | Nothing to verify an in-app install with |
+| Any build without the updater public key, or a release published without signatures | Download (an AppImage gets the download page, whose `install.sh` one-liner replaces the installed copy) | Nothing to verify an in-app install with |
 
 `app/src-tauri/src/updater.rs` picks the path (`app_update_check`,
 `app_update_install`), `app/src/lib/appUpdate.ts` holds the state the prompt
@@ -45,8 +45,9 @@ site /releases/updater  ◀─────────────────�
   that have a `.sig` are listed.
 
 The app reaches both routes on the same site as its API
-(`NEXT_PUBLIC_API_URL` without `/api`), so the release bucket can move
-without breaking installed apps.
+(`NEXT_PUBLIC_API_URL` without `/api`, compiled into the Rust side, not
+taken from the webview), so the release bucket can move without breaking
+installed apps.
 
 ## Security
 
@@ -54,6 +55,13 @@ without breaking installed apps.
   (minisign). The app checks it against the public key it was built with
   before installing; a tampered or unsigned file is refused. The manifest
   itself isn't signed, only fetched over https.
+- Downgrades: the manifest's `version` isn't signed, so the app also reads the
+  signature's trusted comment (which is signed). The bundle must be signed
+  after the running binary was built, and its signed file name
+  (`Nexora_1.2.0_amd64.AppImage`) must carry the announced version. An old
+  signed bundle announced as a new version is refused.
+- Download links must be https.
+- A failed install keeps the prompt up with the reason and a Retry button.
 - The private key exists only in GitLab CI variables (and your password
   manager). It is never committed. Setup: `.gitlab/RELEASE_SETUP.md` §1.
 - Android installs are verified by Android itself: an APK only installs over

@@ -29,6 +29,8 @@ export type UpdateState = {
   lastChecked: number | null;
   /** Version the user chose "Later" for; the prompt stays hidden for it. */
   dismissedVersion: string | null;
+  /** The last in-app install failed (`error` says why); the prompt offers Retry. */
+  installFailed: boolean;
 };
 
 const DISMISSED_KEY = 'nexora.update.dismissed';
@@ -61,6 +63,7 @@ let state: UpdateState = {
   progress: null,
   lastChecked: null,
   dismissedVersion: typeof window === 'undefined' ? null : readStorage(DISMISSED_KEY),
+  installFailed: false,
 };
 const listeners = new Set<() => void>();
 
@@ -80,7 +83,8 @@ export function useAppUpdate(): UpdateState {
 
 /** Whether the non-intrusive prompt should show for the current state. */
 export function shouldPrompt(s: UpdateState): boolean {
-  if (s.phase === 'installing') return true;
+  // The user asked for this install: keep the card up to say it failed.
+  if (s.phase === 'installing' || s.installFailed) return true;
   return Boolean(s.status?.available && s.status.latestVersion !== s.dismissedVersion);
 }
 
@@ -102,16 +106,17 @@ let checking: Promise<void> | null = null;
 export function checkForUpdates({ silent = false } = {}): Promise<void> {
   if (state.phase === 'installing') return Promise.resolve();
   if (checking) return checking;
-  const apiBase = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/$/, '');
   checking = (async () => {
     setState({ phase: 'checking', error: silent ? state.error : null });
     try {
-      const status = await invoke<UpdateStatus>('app_update_check', { apiBase });
+      // The site to check is baked into the Rust side, not passed from here.
+      const status = await invoke<UpdateStatus>('app_update_check');
       setState({
         phase: 'idle',
         status,
         currentVersion: status.currentVersion,
         error: null,
+        installFailed: false,
         lastChecked: Date.now(),
       });
     } catch (e) {
@@ -143,7 +148,7 @@ export async function installUpdate(): Promise<void> {
     return;
   }
 
-  setState({ phase: 'installing', error: null, progress: { downloaded: 0, total: null } });
+  setState({ phase: 'installing', error: null, installFailed: false, progress: { downloaded: 0, total: null } });
   const unlisten = await listen<{ downloaded: number; total: number | null }>(
     'app-update://progress',
     (e) => setState({ progress: e.payload }),
@@ -152,18 +157,25 @@ export async function installUpdate(): Promise<void> {
     await invoke('app_update_install');
   } catch (e) {
     console.error('[update] install failed', e);
-    // The pending update was consumed; re-check so "Install" works again.
-    setState({ phase: 'error', error: String(e), progress: null, status: null });
+    // Keep the prompt up with the reason; Retry re-checks first, since the
+    // failed attempt used up the update the Rust side was holding.
+    setState({ phase: 'error', error: String(e), progress: null, installFailed: true });
   } finally {
     unlisten();
   }
+}
+
+/** After a failed install: look again (the release may have changed), then install. */
+export async function retryUpdate(): Promise<void> {
+  await checkForUpdates();
+  if (state.status?.available && state.phase !== 'error') await installUpdate();
 }
 
 /** "Later": hide the prompt until a newer version than this one appears. */
 export function dismissUpdate() {
   const version = state.status?.latestVersion ?? null;
   writeStorage(DISMISSED_KEY, version);
-  setState({ dismissedVersion: version });
+  setState({ dismissedVersion: version, installFailed: false });
 }
 
 export function getAutoCheck(): boolean {

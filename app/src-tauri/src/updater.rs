@@ -74,6 +74,23 @@ struct LatestManifest {
     downloads: HashMap<String, Option<String>>,
 }
 
+/// API the app is built against: the same `NEXT_PUBLIC_API_URL` its web UI
+/// is compiled with (set in the CI release jobs). Baked in here rather than
+/// passed from the webview, so a script in the page can't redirect updates.
+const BUILD_API_URL: Option<&str> = option_env!("NEXT_PUBLIC_API_URL");
+const DEFAULT_API_URL: &str = "https://mqtt.trackbudget.app/api";
+
+/// When this binary was compiled (Unix seconds, from build.rs).
+const BUILT_AT: Option<&str> = option_env!("NEXORA_BUILT_AT");
+
+fn update_site() -> Result<url::Url, String> {
+    site_from_api_base(
+        BUILD_API_URL
+            .filter(|u| !u.trim().is_empty())
+            .unwrap_or(DEFAULT_API_URL),
+    )
+}
+
 /// The website the app talks to, derived from the API base
 /// (`https://host/api` → `https://host/`). Plain HTTP is only accepted for a
 /// local dev server, so a release build never fetches a manifest in the clear.
@@ -99,6 +116,7 @@ fn is_newer(latest: &str, current: &semver::Version) -> bool {
 
 /// Manifest URLs may be written without a scheme (the R2 public URL is often
 /// configured as a bare host); the download page and installer assume https.
+/// Plain http is refused: the user installs what this downloads.
 fn normalize_download_url(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -110,11 +128,15 @@ fn normalize_download_url(raw: &str) -> Option<String> {
         format!("https://{raw}")
     };
     let url = url::Url::parse(&with_scheme).ok()?;
-    matches!(url.scheme(), "https" | "http").then(|| url.to_string())
+    (url.scheme() == "https").then(|| url.to_string())
 }
 
 /// Which `latest.json` download fits this install, or the download page when
 /// none does (an OS or format the release has no build for).
+///
+/// An AppImage always gets the page: a bare AppImage saved by the browser
+/// isn't executable and doesn't replace the installed copy the launcher runs,
+/// while the page leads with the `install.sh` one-liner, which does.
 fn pick_download(
     downloads: &HashMap<String, Option<String>>,
     os: &str,
@@ -123,7 +145,7 @@ fn pick_download(
 ) -> String {
     let key = match os {
         "android" => Some("android-arm64"),
-        "linux" if appimage => Some("linux-x86_64-appimage"),
+        "linux" if appimage => None,
         "linux" => Some("linux-x86_64-deb"),
         "macos" => Some("macos-universal"),
         "windows" => Some("windows-x64-setup"),
@@ -211,6 +233,63 @@ async fn check_download(app: &AppHandle, site: &url::Url) -> Result<UpdateStatus
     })
 }
 
+/// Checks the minisign trusted comment of an update's signature, which the
+/// signature covers, so the manifest can't pair a newer `version` with an
+/// older genuinely-signed bundle (a downgrade):
+///
+/// - the bundle must have been signed after this binary was built, and
+/// - when the signed file name carries a version (`Nexora_1.2.0_amd64.AppImage`),
+///   it must be the announced one. (The macOS `Nexora.app.tar.gz` has none.)
+///
+/// `signature` is the base64 `.sig` file, as in the manifest.
+fn check_signed_release(
+    signature: &str,
+    version: &str,
+    built_at: Option<u64>,
+) -> Result<(), String> {
+    use base64::Engine;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(signature.trim())
+        .map_err(|_| "Update signature is not valid base64".to_string())?;
+    let text =
+        String::from_utf8(decoded).map_err(|_| "Update signature is not text".to_string())?;
+    let comment = text
+        .lines()
+        .find_map(|l| l.strip_prefix("trusted comment:"))
+        .ok_or("Update signature has no trusted comment")?;
+    let field = |key: &str| {
+        comment
+            .split('\t')
+            .find_map(|part| part.trim().strip_prefix(key))
+            .map(str::trim)
+    };
+
+    if let Some(built_at) = built_at {
+        let signed_at: u64 = field("timestamp:")
+            .and_then(|t| t.parse().ok())
+            .ok_or("Update signature has no timestamp")?;
+        if signed_at < built_at {
+            return Err(format!(
+                "Update {version} was signed before this build; refusing a possible downgrade"
+            ));
+        }
+    }
+
+    let file = field("file:").unwrap_or_default();
+    let versions: Vec<semver::Version> = file
+        .split('_')
+        .filter_map(|part| semver::Version::parse(part.trim_start_matches('v')).ok())
+        .collect();
+    let announced = semver::Version::parse(version.trim_start_matches('v'))
+        .map_err(|_| format!("Bad update version {version}"))?;
+    if !versions.is_empty() && !versions.contains(&announced) {
+        return Err(format!(
+            "Update claims version {version} but its signature is for {file}; refusing it"
+        ));
+    }
+    Ok(())
+}
+
 /// Ask the Tauri updater; keeps the update it finds for `app_update_install`.
 #[cfg(desktop)]
 async fn check_in_app(app: &AppHandle, site: &url::Url) -> Result<UpdateStatus, String> {
@@ -225,6 +304,10 @@ async fn check_in_app(app: &AppHandle, site: &url::Url) -> Result<UpdateStatus, 
         .build()
         .map_err(|e| e.to_string())?;
     let update = updater.check().await.map_err(|e| e.to_string())?;
+    if let Some(u) = &update {
+        let built_at = BUILT_AT.and_then(|t| t.parse().ok());
+        check_signed_release(&u.signature, &u.version, built_at)?;
+    }
     let current = app.package_info().version.to_string();
     let status = UpdateStatus {
         latest_version: Some(
@@ -246,11 +329,10 @@ async fn check_in_app(app: &AppHandle, site: &url::Url) -> Result<UpdateStatus, 
     Ok(status)
 }
 
-/// Check for a newer release. `api_base` is the app's API URL; the release
-/// manifests live on the same site.
+/// Check for a newer release on the site the app was built against.
 #[tauri::command]
-pub async fn app_update_check(app: AppHandle, api_base: String) -> Result<UpdateStatus, String> {
-    let site = site_from_api_base(&api_base)?;
+pub async fn app_update_check(app: AppHandle) -> Result<UpdateStatus, String> {
+    let site = update_site()?;
 
     #[cfg(desktop)]
     if can_install_in_app(&app) {
@@ -353,8 +435,47 @@ mod tests {
             normalize_download_url("https://r.example.com/a.deb").as_deref(),
             Some("https://r.example.com/a.deb")
         );
+        assert_eq!(normalize_download_url("http://r.example.com/a.deb"), None);
         assert_eq!(normalize_download_url("  "), None);
         assert_eq!(normalize_download_url("javascript://alert(1)"), None);
+    }
+
+    fn sig(trusted: &str) -> String {
+        use base64::Engine;
+        let text = format!(
+            "untrusted comment: signature from tauri secret key\nRUTVQ...\ntrusted comment: {trusted}\niz3D...\n"
+        );
+        base64::engine::general_purpose::STANDARD.encode(text)
+    }
+
+    #[test]
+    fn accepts_a_bundle_signed_for_the_announced_version() {
+        let s = sig("timestamp:2000\tfile:Nexora_1.2.0_amd64.AppImage");
+        assert!(check_signed_release(&s, "1.2.0", Some(1000)).is_ok());
+        assert!(check_signed_release(&s, "v1.2.0", None).is_ok());
+        // No version in the name (macOS): the timestamp still applies.
+        let mac = sig("timestamp:2000\tfile:Nexora.app.tar.gz");
+        assert!(check_signed_release(&mac, "1.2.0", Some(1000)).is_ok());
+    }
+
+    #[test]
+    fn refuses_an_old_bundle_announced_as_new() {
+        let old = sig("timestamp:2000\tfile:Nexora_1.0.0_amd64.AppImage");
+        assert!(check_signed_release(&old, "99.0.0", Some(1000)).is_err());
+        let mac = sig("timestamp:500\tfile:Nexora.app.tar.gz");
+        assert!(check_signed_release(&mac, "99.0.0", Some(1000)).is_err());
+    }
+
+    #[test]
+    fn refuses_unreadable_signatures() {
+        assert!(check_signed_release("!!!", "1.0.0", None).is_err());
+        let no_comment = {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode("untrusted comment: x\nabc\n")
+        };
+        assert!(check_signed_release(&no_comment, "1.0.0", None).is_err());
+        let no_time = sig("file:Nexora_1.0.0_amd64.AppImage");
+        assert!(check_signed_release(&no_time, "1.0.0", Some(1000)).is_err());
     }
 
     #[test]
@@ -395,9 +516,10 @@ mod tests {
             pick_download(&downloads, "android", false, &site),
             "https://r.example/n.apk"
         );
+        // The AppImage is re-installed with install.sh from the download page.
         assert_eq!(
             pick_download(&downloads, "linux", true, &site),
-            "https://r.example/n.AppImage"
+            "https://site.example/download"
         );
         assert_eq!(
             pick_download(&downloads, "linux", false, &site),
