@@ -118,6 +118,19 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     // Daily database snapshots (kept 7 days).
     crate::backup::start(pool.clone());
 
+    // Builds the previous process was running will never finish; fail them so
+    // clients stop showing (and the build guard stops enforcing) "building".
+    if let Ok(mut conn) = pool.get() {
+        match crate::ota::db::fail_interrupted_builds(&mut conn) {
+            Ok(devices) => {
+                for (user_id, device_id) in devices {
+                    crate::ota::state::try_publish(&mut conn, &mqtt_client, &user_id, &device_id);
+                }
+            }
+            Err(e) => log::error!("[ota] failing interrupted builds: {e}"),
+        }
+    }
+
     // Keep the firmware image directory bounded (hourly).
     crate::ota::cleanup::start(pool.clone(), crate::ota::web::firmware_dir());
 

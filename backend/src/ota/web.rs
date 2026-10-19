@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use super::db;
 use super::regions;
 use super::sketch;
+use super::state;
 use super::{boards, boards::Board};
 use crate::db::{DbPool, db_conn};
 use crate::templates::db::{get_managed_device, list_components, list_devices_for_template};
@@ -343,13 +344,32 @@ pub async fn build_firmware_api(
             "[ota] build queued device={device_id} version={version} board={board_id} env={benv} mode={mode} components={comp_count}"
         );
 
-        let build = match db::create_build(conn, &user.id, &device_id, &version, Some(&board_id)) {
-            Ok(b) => b,
+        // One build or update per device at a time, whichever client starts it:
+        // a second one would race the first to the device. Checked and claimed
+        // in one write transaction so two simultaneous requests can't both pass.
+        let claimed = conn.immediate_transaction(|conn| {
+            let busy = state::current(conn, &device_id)?;
+            if !busy.is_idle() {
+                return Ok(Err(busy.phase));
+            }
+            db::create_build(conn, &user.id, &device_id, &version, Some(&board_id)).map(Ok)
+        });
+        let build = match claimed {
+            Ok(Ok(b)) => b,
+            Ok(Err(phase)) => {
+                let error = if phase == "building" {
+                    "a build is already running for this device"
+                } else {
+                    "this device is being updated"
+                };
+                return HttpResponse::Conflict().json(json!({ "error": error, "phase": phase }));
+            }
             Err(e) => {
                 log::error!("[ota] db create_build: {e}");
                 return HttpResponse::InternalServerError().finish();
             }
         };
+        state::publish(conn, mqtt.get_ref(), &user.id, &device_id).await;
 
         (source, benv, build.id, user.id, version)
     };
@@ -381,6 +401,7 @@ pub async fn build_firmware_api(
                 log::error!("[ota] build FAILED device={dev_id} build={bid}: {}", $msg);
                 if let Ok(mut c) = pool_bg.get() {
                     db::finish_build(&mut c, &bid, "failed", None, None, None, Some($log)).ok();
+                    state::publish(&mut c, &mqtt_bg, &uid, &dev_id).await;
                 }
                 let payload = json!({"status":"failed","error":$msg}).to_string();
                 mqtt_bg.publish(&topic, QoS::AtMostOnce, false, payload.into_bytes()).await.ok();
@@ -409,6 +430,7 @@ pub async fn build_firmware_api(
             log::error!("[ota] compile FAILED device={dev_id} build={bid}\n{tail}");
             if let Ok(mut c) = pool_bg.get() {
                 db::finish_build(&mut c, &bid, "failed", None, None, None, Some(&logs)).ok();
+                state::publish(&mut c, &mqtt_bg, &uid, &dev_id).await;
             }
             let payload = json!({"status":"failed","error":"compile error","log":tail}).to_string();
             mqtt_bg
@@ -442,6 +464,7 @@ pub async fn build_firmware_api(
                 Some(&logs),
             )
             .ok();
+            state::publish(&mut c, &mqtt_bg, &uid, &dev_id).await;
         }
 
         let payload = json!({
@@ -768,6 +791,7 @@ pub async fn trigger_ota_api(
                 Some(&url),
             )
             .ok();
+            state::publish(conn, mqtt.get_ref(), &user.id, &device_id).await;
             HttpResponse::Ok().json(json!({"ok": true, "version": build.version, "url": url}))
         }
         Err(e) => {

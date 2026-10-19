@@ -26,6 +26,7 @@ import { useMqtt } from '@/hooks/useMqtt';
 import { useDeviceTransport } from '@/lib/transport';
 import { AC_CMD_SUFFIX, acCommandPayload, acStateEntries, readAcState } from '@/lib/ac';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
+import { DEVICE_STATUS_COLOR, activeOta, otaStateTopic, type DeviceStatus } from '@/lib/otaState';
 import StartupScheduleEditor from '@/components/StartupScheduleEditor';
 import { StartupSchedule, applySchedule, parseSchedule, supportsStartup } from '@/lib/startup';
 import { useIsWide } from '@/hooks/useIsWide';
@@ -442,7 +443,17 @@ function RoomPageContent() {
       if (run) next[devId] = run; else delete next[devId];
       return next;
     });
-  const otaBusy = Object.values(otaRuns).some(r => r.status === 'building' || r.status === 'deploying');
+  // What the page shows: this client's own runs, plus any build or update
+  // another client (or the server's auto-update) has in progress, from the
+  // backend's retained ota/state. Without the latter the website showed
+  // nothing while the app was building and let a second build race it.
+  const runs: Record<string, OtaRun> = {};
+  for (const d of roomDevices) {
+    const server = user ? activeOta(messages[otaStateTopic(user.id, d.id)]) : null;
+    if (server) runs[d.id] = { status: server.phase };
+  }
+  Object.assign(runs, otaRuns);
+  const otaBusy = Object.values(runs).some(r => r.status === 'building' || r.status === 'deploying');
   const deviceNameOf = (devId: string) => roomDevices.find(d => d.id === devId)?.name ?? devId;
 
   // Build & deploy firmware for every room device (or an explicit subset) —
@@ -739,6 +750,9 @@ function RoomPageContent() {
     if (!pongTs) return 'offline';
     return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
   };
+  // A device mid-update reboots and misses pings: show it as updating, not offline.
+  const deviceStatusOf = (devId: string): DeviceStatus =>
+    runs[devId]?.status === 'deploying' ? 'updating' : statusOf(devId);
   const onlineCount = roomDevices.filter(d => statusOf(d.id) === 'online').length;
   const deviceOnline = onlineCount > 0;
   const controlEnabledFor = (devId: string | undefined) =>
@@ -1004,7 +1018,7 @@ function RoomPageContent() {
   }
 
   // ── Chrome pieces ─────────────────────────────────────────────────────────
-  const isUpdating = Object.values(otaRuns).some(r => r.status === 'deploying');
+  const isUpdating = Object.values(runs).some(r => r.status === 'deploying');
   const onlineText = multiDevice
     ? `${onlineCount}/${roomDevices.length} ONLINE`
     : (deviceOnline ? 'ONLINE' : 'OFFLINE');
@@ -1371,7 +1385,7 @@ function RoomPageContent() {
     </>
   );
 
-  const codeRun = codeDevice ? otaRuns[codeDevice.id] : undefined;
+  const codeRun = codeDevice ? runs[codeDevice.id] : undefined;
   const codeTab = !codeDevice ? (
     <div style={{ padding: 40, border: '2px dashed #2c313c', borderRadius: 12, textAlign: 'center' }}>
       <div style={{ color: '#c6cad4', fontSize: 15, fontWeight: 800, marginBottom: 6 }}>No device to build for</div>
@@ -1385,7 +1399,7 @@ function RoomPageContent() {
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
           {roomDevices.map(d => {
             const active = d.id === codeDevice.id;
-            const run = otaRuns[d.id];
+            const run = runs[d.id];
             return (
               <button
                 key={d.id}
@@ -1400,7 +1414,7 @@ function RoomPageContent() {
               >
                 <span style={{
                   width: 7, height: 7, borderRadius: '50%',
-                  background: statusOf(d.id) === 'online' ? '#34d27b' : '#6f7787',
+                  background: DEVICE_STATUS_COLOR[deviceStatusOf(d.id)],
                 }} />
                 {d.name}
                 {run && (
@@ -1505,13 +1519,16 @@ function RoomPageContent() {
         <div style={{ display: 'grid', gap: 10 }}>
           {roomDevices.map((d, index) => {
             const compCount = componentsForDevice(d.id).length;
-            const online = statusOf(d.id) === 'online';
+            const status = deviceStatusOf(d.id);
             return (
               <div key={d.id} style={deviceCardStyle}>
                 <div style={{ minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: online ? '#34d27b' : '#6f7787' }} />
+                    <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: DEVICE_STATUS_COLOR[status] }} />
                     <span style={{ color: '#fff', fontSize: 15, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.name}</span>
+                    {status === 'updating' && (
+                      <span style={{ color: DEVICE_STATUS_COLOR.updating, fontSize: 10.5, fontWeight: 800, flexShrink: 0 }}>UPDATING</span>
+                    )}
                   </div>
                   <div style={{ color: '#6f7787', fontSize: 11, fontFamily: 'monospace', marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.id}</div>
                   <div style={{ color: '#8a919d', fontSize: 12, marginTop: 4 }}>
@@ -1571,7 +1588,7 @@ function RoomPageContent() {
       </div>
 
       {/* OTA status strip — one row per device build/deploy run */}
-      {Object.entries(otaRuns).map(([devId, run]) => (
+      {Object.entries(runs).map(([devId, run]) => (
         <div key={devId} style={{
           display: 'flex', alignItems: 'center', gap: 9, flexShrink: 0,
           padding: isWide ? '7px 22px' : `6px 16px`,

@@ -19,6 +19,7 @@ import {
 } from '@/lib/commands';
 import { AC_CMD_SUFFIX, acStateEntries } from '@/lib/ac';
 import { useMqtt } from '@/hooks/useMqtt';
+import { activeOta, otaStateTopic } from '@/lib/otaState';
 import { useIsWide } from '@/hooks/useIsWide';
 import { useDeviceTransport } from '@/lib/transport';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
@@ -141,6 +142,9 @@ export default function DashboardPage() {
     ?? messages[`home/${user?.id}/devices/${deviceId}/${topicSuffix}`]
     ?? optimisticStates[`${deviceId}/${topicSuffix}`]
     ?? deviceSeedStates[deviceId]?.[topicSuffix];
+
+  const isDeviceUpdating = (deviceId: string) =>
+    Boolean(user) && activeOta(messages[otaStateTopic(user!.id, deviceId)])?.phase === 'deploying';
 
   const getDeviceStatus = (deviceId: string): 'online' | 'offline' => {
     if (FORCE_CONNECTED) return 'online';
@@ -287,6 +291,7 @@ export default function DashboardPage() {
             intDevices={intDevicesByRoom[it.room.id]}
             roomDevices={roomDevs}
             deviceConnected={isDevConnected}
+            deviceUpdating={isDeviceUpdating}
             layout={layout}
             online={devOnline}
             connected={roomDevs.some(d => isDevConnected(d.id))}

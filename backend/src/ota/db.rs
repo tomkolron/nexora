@@ -53,6 +53,24 @@ pub fn finish_build(
         .execute(conn)
 }
 
+/// Fails every build still marked "building". Called at startup: the task that
+/// would have finished them died with the previous process. Returns the
+/// (user_id, device_id) of each so their OTA state can be re-published.
+pub fn fail_interrupted_builds(conn: &mut SqliteConnection) -> QueryResult<Vec<(String, String)>> {
+    let stuck = firmware_builds::table.filter(firmware_builds::status.eq("building"));
+    let devices = stuck
+        .select((firmware_builds::user_id, firmware_builds::device_id))
+        .distinct()
+        .load(conn)?;
+    diesel::update(stuck)
+        .set((
+            firmware_builds::status.eq("failed"),
+            firmware_builds::log.eq("interrupted by a server restart"),
+        ))
+        .execute(conn)?;
+    Ok(devices)
+}
+
 pub fn get_build(conn: &mut SqliteConnection, id: &str) -> QueryResult<Option<FirmwareBuild>> {
     firmware_builds::table.find(id).first(conn).optional()
 }
