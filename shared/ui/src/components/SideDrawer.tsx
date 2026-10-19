@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { clearSessionToken, isNative } from '@/lib/mobileSession';
 
 const NAV_ITEMS = [
+  { href: '/automations', label: 'Automations' },
   { href: '/rooms', label: 'Rooms' },
   { href: '/devices', label: 'Devices' },
   { href: '/integrations', label: 'Integrations' },

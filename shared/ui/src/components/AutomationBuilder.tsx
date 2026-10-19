@@ -1,0 +1,322 @@
+'use client';
+// The step-by-step automation builder: 1 When → 2 Only if → 3 Then, with the
+// finished rule read back as a sentence before saving.
+
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Automation, AutomationInput, Condition, createAutomation, describeAutomation, describeInstant,
+  draftError, EVERY_DAY, apiError, hhmmOf, nextLocalTime, Person, Power, SwitchTarget, targetKey,
+  Trigger, updateAutomation, WEEKDAYS, WEEKEND,
+} from '../lib/automations';
+import { Button, C, Choice, DayPicker, Label, Note, Sheet, Step, TextInput, TimeInput } from './AutomationUI';
+
+type Kind = 'time' | 'arrive' | 'leave';
+type WindowMode = 'any' | 'after' | 'before' | 'between';
+
+type Draft = {
+  kind: Kind;
+  repeat: 'once' | 'weekly';
+  time: string;
+  days: number[];
+  /** 'anyone' | 'everyone' | a person id */
+  who: string;
+  windowMode: WindowMode;
+  from: string;
+  to: string;
+  onlySomeDays: boolean;
+  condDays: number[];
+  presence: 'any' | 'someone_home' | 'nobody_home';
+  actions: Record<string, Power>;
+  name: string;
+  enabled: boolean;
+};
+
+export type BuilderPreset = Partial<Pick<Draft, 'kind' | 'repeat' | 'time' | 'actions'>>;
+
+function blank(preset?: BuilderPreset): Draft {
+  return {
+    kind: 'arrive', repeat: 'weekly', time: '18:00', days: [...EVERY_DAY], who: 'anyone',
+    windowMode: 'any', from: '18:00', to: '06:00', onlySomeDays: false, condDays: [...EVERY_DAY],
+    presence: 'any', actions: {}, name: '', enabled: true, ...preset,
+  };
+}
+
+function fromAutomation(a: Automation, tz: string): Draft {
+  const d = blank();
+  d.name = a.name;
+  d.enabled = a.enabled;
+  a.actions.forEach(x => { d.actions[targetKey(x.target)] = x.state; });
+  const t = a.trigger;
+  if (t.type === 'once') {
+    d.kind = 'time'; d.repeat = 'once'; d.time = hhmmOf(new Date(t.at), tz);
+  } else if (t.type === 'weekly') {
+    d.kind = 'time'; d.repeat = 'weekly'; d.time = t.time; d.days = [...t.days];
+  } else {
+    d.kind = t.type;
+    d.who = t.who.kind === 'person' ? t.who.person_id : t.who.kind;
+  }
+  const w = a.condition.window;
+  if (w) {
+    d.from = w.from; d.to = w.to;
+    d.windowMode = w.to === '00:00' ? 'after' : w.from === '00:00' ? 'before' : 'between';
+  }
+  if (a.condition.days) { d.onlySomeDays = true; d.condDays = [...a.condition.days]; }
+  if (a.condition.presence) d.presence = a.condition.presence;
+  return d;
+}
+
+function toInput(d: Draft, targets: Record<string, SwitchTarget>, tz: string, now = new Date()): AutomationInput {
+  let trigger: Trigger;
+  const condition: Condition = {};
+  if (d.kind === 'time') {
+    trigger = d.repeat === 'once'
+      ? { type: 'once', at: nextLocalTime(d.time, now, tz).toISOString() }
+      : { type: 'weekly', time: d.time, days: d.days };
+    if (d.presence !== 'any') condition.presence = d.presence;
+  } else {
+    const who = d.who === 'anyone' || d.who === 'everyone' ? { kind: d.who } as const : { kind: 'person' as const, person_id: d.who };
+    trigger = { type: d.kind, who };
+    if (d.windowMode === 'after') condition.window = { from: d.from, to: '00:00' };
+    if (d.windowMode === 'before') condition.window = { from: '00:00', to: d.to };
+    if (d.windowMode === 'between') condition.window = { from: d.from, to: d.to };
+    if (d.onlySomeDays) condition.days = d.condDays;
+  }
+  const actions = Object.entries(d.actions)
+    .filter(([key]) => targets[key])
+    .map(([key, state]) => ({ target: targets[key].target, state }));
+  return { name: d.name.trim(), enabled: d.enabled, trigger, condition, actions };
+}
+
+export default function AutomationBuilder({
+  open, editing, preset, targets, people, timezone, onSaved, onClose, onManagePeople,
+}: {
+  open: boolean;
+  editing: Automation | null;
+  preset?: BuilderPreset;
+  targets: SwitchTarget[];
+  people: Person[];
+  timezone: string;
+  onSaved: (a: Automation) => void;
+  onClose: () => void;
+  onManagePeople: () => void;
+}) {
+  const [draft, setDraft] = useState<Draft>(blank());
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setDraft(editing ? fromAutomation(editing, timezone) : blank(preset));
+    setError(null);
+    setSaving(false);
+  }, [open, editing, preset, timezone]);
+
+  const byKey = useMemo(() => Object.fromEntries(targets.map(t => [t.key, t])), [targets]);
+  const rooms = useMemo(() => {
+    const out: { room: string; items: SwitchTarget[] }[] = [];
+    targets.forEach(t => {
+      const g = out.find(r => r.room === t.roomName);
+      if (g) g.items.push(t); else out.push({ room: t.roomName, items: [t] });
+    });
+    return out;
+  }, [targets]);
+
+  const set = (p: Partial<Draft>) => setDraft(d => ({ ...d, ...p }));
+  const input = toInput(draft, byKey, timezone);
+  const problem = draftError(input);
+  const sentence = describeAutomation(input, people, byKey, undefined, undefined, timezone);
+
+  const save = async () => {
+    if (problem) { setError(problem); return; }
+    setSaving(true);
+    setError(null);
+    try {
+      const saved = editing ? await updateAutomation(editing.id, input) : await createAutomation(input);
+      onSaved(saved);
+    } catch (e) {
+      setError(apiError(e));
+      setSaving(false);
+    }
+  };
+
+  const setAction = (key: string, state: Power | null) => setDraft(d => {
+    const actions = { ...d.actions };
+    if (state === null || actions[key] === state) delete actions[key]; else actions[key] = state;
+    return { ...d, actions };
+  });
+
+  const presenceKind = draft.kind === 'arrive' || draft.kind === 'leave';
+  const whoOptions = [
+    { value: 'anyone', label: 'Anyone', hint: draft.kind === 'arrive' ? 'Every time someone gets home' : 'Every time someone leaves' },
+    draft.kind === 'arrive'
+      ? { value: 'everyone', label: 'First one home', hint: 'Only when the house was empty' }
+      : { value: 'everyone', label: 'Last one out', hint: 'Only when the house is now empty' },
+    ...people.map(p => ({ value: p.id, label: p.name })),
+  ];
+
+  const triStyle = (sel: boolean, color: string): React.CSSProperties => ({
+    padding: '7px 12px', borderRadius: 9, fontSize: 12, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
+    border: `2px solid ${sel ? color : C.border}`, background: sel ? `${color}22` : C.raised, color: sel ? color : '#7b8290',
+  });
+
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={editing ? 'Edit automation' : 'New automation'}
+      subtitle={`Times are in ${timezone.replace(/_/g, ' ')}.`}
+      maxWidth={560}
+      footer={
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontSize: 14, lineHeight: 1.5, color: C.body }}>
+            <span style={{ color: C.text, fontWeight: 800 }}>{sentence.when}</span>
+            <span style={{ color: C.accent, fontWeight: 800 }}> → </span>
+            <span style={{ fontWeight: 700 }}>{sentence.then}</span>
+          </div>
+          {error && <Note tone="error">{error}</Note>}
+          <div style={{ display: 'flex', gap: 9 }}>
+            <Button onClick={onClose}>Cancel</Button>
+            <div style={{ flex: 1 }}>
+              <Button kind="primary" full onClick={save} disabled={saving || Boolean(problem)}>
+                {saving ? 'Saving…' : editing ? 'Save changes' : 'Create automation'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      }
+    >
+      <Step n={1} title="When">
+        <Choice<Kind>
+          value={draft.kind}
+          onChange={kind => set({ kind })}
+          options={[
+            { value: 'time', label: 'At a time', hint: 'A timer or schedule' },
+            { value: 'arrive', label: 'Someone arrives', hint: 'Phone joins the Wi-Fi' },
+            { value: 'leave', label: 'Someone leaves', hint: 'Phone leaves the Wi-Fi' },
+          ]}
+        />
+        {draft.kind === 'time' && (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <TimeInput label="Time" value={draft.time} onChange={time => set({ time })} />
+              <Choice<'once' | 'weekly'>
+                size="sm"
+                value={draft.repeat}
+                onChange={repeat => set({ repeat })}
+                options={[{ value: 'once', label: 'Once' }, { value: 'weekly', label: 'Repeat' }]}
+              />
+            </div>
+            {draft.repeat === 'once' ? (
+              <div style={{ fontSize: 13, color: C.muted }}>
+                Runs {describeInstant(nextLocalTime(draft.time, undefined, timezone), undefined, undefined, timezone)}, then removes itself.
+              </div>
+            ) : (
+              <>
+                <DayPicker days={draft.days} onChange={days => set({ days })} />
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <Button small onClick={() => set({ days: [...EVERY_DAY] })}>Every day</Button>
+                  <Button small onClick={() => set({ days: [...WEEKDAYS] })}>Weekdays</Button>
+                  <Button small onClick={() => set({ days: [...WEEKEND] })}>Weekends</Button>
+                </div>
+              </>
+            )}
+          </>
+        )}
+        {presenceKind && (
+          <>
+            <Label>WHO</Label>
+            <Choice value={draft.who} onChange={who => set({ who })} options={whoOptions} />
+            {people.length === 0 && (
+              <Note tone="warn">
+                No phones registered yet, so only &ldquo;Anyone&rdquo; rules can run once you add one.{' '}
+                <button onClick={onManagePeople} style={{ background: 'none', border: 'none', padding: 0, color: C.accent, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', fontSize: 13 }}>
+                  Add a phone →
+                </button>
+              </Note>
+            )}
+          </>
+        )}
+      </Step>
+
+      <Step n={2} title="Only if" hint="optional">
+        {presenceKind ? (
+          <>
+            <Label>TIME OF DAY</Label>
+            <Choice<WindowMode>
+              size="sm"
+              value={draft.windowMode}
+              onChange={windowMode => set({ windowMode })}
+              options={[
+                { value: 'any', label: 'Any time' },
+                { value: 'after', label: 'After…' },
+                { value: 'before', label: 'Before…' },
+                { value: 'between', label: 'Between…' },
+              ]}
+            />
+            {draft.windowMode !== 'any' && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', color: C.muted, fontSize: 13, fontWeight: 700 }}>
+                {draft.windowMode !== 'before' && <TimeInput label="From" value={draft.from} onChange={from => set({ from })} />}
+                {draft.windowMode === 'between' && <span>and</span>}
+                {draft.windowMode !== 'after' && <TimeInput label="Until" value={draft.to} onChange={to => set({ to })} />}
+                {draft.windowMode === 'after' && <span>until midnight</span>}
+                {draft.windowMode === 'before' && <span>from midnight</span>}
+              </div>
+            )}
+            <Label>DAYS</Label>
+            <Choice<'all' | 'some'>
+              size="sm"
+              value={draft.onlySomeDays ? 'some' : 'all'}
+              onChange={v => set({ onlySomeDays: v === 'some' })}
+              options={[{ value: 'all', label: 'Every day' }, { value: 'some', label: 'Only on…' }]}
+            />
+            {draft.onlySomeDays && <DayPicker days={draft.condDays} onChange={condDays => set({ condDays })} />}
+          </>
+        ) : (
+          <>
+            <Label>WHO&apos;S HOME</Label>
+            <Choice<Draft['presence']>
+              size="sm"
+              value={draft.presence}
+              onChange={presence => set({ presence })}
+              options={[
+                { value: 'any', label: "Doesn't matter" },
+                { value: 'someone_home', label: 'Someone is home' },
+                { value: 'nobody_home', label: 'Nobody is home' },
+              ]}
+            />
+          </>
+        )}
+      </Step>
+
+      <Step n={3} title="Then">
+        {targets.length === 0 ? (
+          <Note>No lights or switches yet. Add a toggle, dimmer or TV to a room, or connect an integration.</Note>
+        ) : rooms.map(r => (
+          <div key={r.room} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <Label>{r.room.toUpperCase()}</Label>
+            {r.items.map(t => {
+              const st = draft.actions[t.key];
+              return (
+                <div key={t.key} style={{
+                  display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 11,
+                  background: C.raised, border: `2px solid ${st ? (st === 'on' ? `${C.on}66` : `${C.off}66`) : C.border}`,
+                }}>
+                  <span style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 700, color: st ? C.text : C.body, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {t.name}
+                  </span>
+                  <button type="button" aria-pressed={st === 'on'} onClick={() => setAction(t.key, 'on')} style={triStyle(st === 'on', C.on)}>Turn on</button>
+                  <button type="button" aria-pressed={st === 'off'} onClick={() => setAction(t.key, 'off')} style={triStyle(st === 'off', C.off)}>Turn off</button>
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      </Step>
+
+      <div style={{ paddingLeft: 34, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <Label>NAME (OPTIONAL)</Label>
+        <TextInput value={draft.name} maxLength={80} placeholder="e.g. Porch light at dusk" onChange={e => set({ name: e.target.value })} />
+      </div>
+    </Sheet>
+  );
+}
