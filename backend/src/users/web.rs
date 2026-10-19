@@ -15,8 +15,9 @@ use super::models::{GOOGLE_VENDOR, NewUser, User};
 use crate::auth_codes::PendingCodes;
 use crate::db::{DbPool, db_conn};
 use crate::tokens::{
-    SESSION_TTL_DAYS, SessionToken, create_session_token, verify_google_link_token, verify_token,
+    SESSION_TTL_DAYS, SessionToken, create_session_token, verify_token,
 };
+use super::google_link::{Completion, GoogleLinks};
 
 // ── HTML / JS string escaping helpers ─────────────────────────────────────────
 
@@ -193,16 +194,19 @@ pub struct AuthStartQuery {
     tauri: Option<String>,
     /// Desktop app passes its local callback port; backend embeds it in the OAuth state.
     callback_port: Option<u16>,
-    /// A token from `POST /users/me/google/link`: attach the Google account to
-    /// the signed-in user instead of signing in. Carried through the OAuth state.
+    /// An intent id from `POST /users/me/google/link`: connect the Google
+    /// account to the signed-in user instead of signing in (see google_link.rs).
     link: Option<String>,
 }
 
-/// OAuth `state` = `<platform>` or `<platform>~<link token>`. Tokens are
-/// base64url + '.', so they never contain '~'.
+/// OAuth `state` = `<platform>` or `<platform>~<link intent id>`. Intent ids
+/// are UUIDs, so they never contain '~'.
 const STATE_LINK_SEPARATOR: char = '~';
 
-pub async fn google_auth_start(query: web::Query<AuthStartQuery>) -> HttpResponse {
+pub async fn google_auth_start(
+    links: web::Data<GoogleLinks>,
+    query: web::Query<AuthStartQuery>,
+) -> HttpResponse {
     let client_id = std::env::var("GOOGLE_CLIENT_ID").expect("GOOGLE_CLIENT_ID must be set");
     let redirect_uri = std::env::var("REDIRECT_URI").expect("REDIRECT_URI must be set");
     let state = if let Some(port) = query.callback_port {
@@ -216,7 +220,7 @@ pub async fn google_auth_start(query: web::Query<AuthStartQuery>) -> HttpRespons
     };
     let state = match query.link.as_deref() {
         Some(link) => {
-            if verify_google_link_token(link).is_err() {
+            if !links.intent_exists(link) {
                 return HttpResponse::BadRequest().body("Invalid or expired link request");
             }
             format!("{state}{STATE_LINK_SEPARATOR}{link}")
@@ -246,6 +250,8 @@ pub async fn google_auth_start(query: web::Query<AuthStartQuery>) -> HttpRespons
 pub async fn google_auth_callback(
     pool: web::Data<DbPool>,
     codes: web::Data<PendingCodes>,
+    links: web::Data<GoogleLinks>,
+    req: HttpRequest,
     query: web::Query<HashMap<String, String>>,
 ) -> HttpResponse {
     let code = match query.get("code") {
@@ -278,46 +284,11 @@ pub async fn google_auth_callback(
         None => (raw_state, None),
     };
 
-    let user = if let Some(link) = link {
-        // Linking Google to the account the user is signed in to. The link
-        // token proves the session; Google proves the address.
-        let Ok(user_id) = verify_google_link_token(link) else {
-            return oauth_error(
-                state,
-                true,
-                "link_expired",
-                "That request to connect Google expired. Go back to your profile and try again.",
-            );
-        };
-        let user = match get_user_by_id(conn, &user_id) {
-            Ok(Some(u)) => u,
-            Ok(None) => return HttpResponse::BadRequest().body("Account not found"),
-            Err(e) => {
-                error!("DB error during Google link: {}", e);
-                return HttpResponse::InternalServerError().body("Database error");
-            }
-        };
-        if !user_info.verified_email || !user.email.eq_ignore_ascii_case(&user_info.email) {
-            return oauth_error(
-                state,
-                true,
-                "google_email_mismatch",
-                &format!(
-                    "Your Google account must use the same email as your Nexora account ({}). Choose that Google account and try again.",
-                    user.email
-                ),
-            );
-        }
-        if let Err(e) = link_google(conn, &user.id, user_info.picture.as_deref()) {
-            error!("Failed to link Google: {}", e);
-            return HttpResponse::InternalServerError().body("Database error");
-        }
-        info!("Google linked to account: {}", user.email);
-        match get_user_by_id(conn, &user.id) {
-            Ok(Some(u)) => u,
-            _ => return HttpResponse::InternalServerError().body("Database error"),
-        }
-    } else {
+    if let Some(intent) = link {
+        return finish_google_link(conn, &req, &links, state, intent, &user_info);
+    }
+
+    let user = {
         match google_sign_in_user(conn, user_info) {
             Ok(u) => u,
             Err(GoogleSignInError::PasswordAccountExists) => {
@@ -353,34 +324,57 @@ pub async fn google_auth_callback(
     let token = create_session_token(&user.id, user.session_version);
 
     if let Some(port) = desktop_port {
-        // Desktop dev: redirect to the app's local HTTP callback server.
+        let code = uuid::Uuid::new_v4().to_string();
+        codes.insert(code.clone(), token).await;
+        desktop_redirect(port, &code)
+    } else if is_tauri {
+        let code = uuid::Uuid::new_v4().to_string();
+        codes.insert(code.clone(), token).await;
+        tauri_redirect(&code)
+    } else if is_mobile {
+        // Legacy Capacitor in-app webview login: redirect back to the frontend's /auth/callback page.
         let code = uuid::Uuid::new_v4().to_string();
         codes.insert(code.clone(), token).await;
         HttpResponse::Found()
             .append_header((
                 "Location",
-                format!("http://127.0.0.1:{}/callback?code={}", port, code),
+                format!("{}/auth/callback?code={}", frontend_url, code),
             ))
             .finish()
-    } else if is_tauri {
-        // Tauri Android: Chrome blocks JS navigation (window.location.replace) to
-        // custom URL schemes without a user gesture, and also ignores 302 redirects
-        // to them. The reliable fix is the Android Intent URL scheme — Chrome DOES
-        // follow 302 redirects to intent:// and opens the target app directly.
-        // Chrome maps  intent://callback?code=X#Intent;scheme=com.nexora.app;...
-        // to the intent data URI  com.nexora.app://callback?code=X  which Tauri's
-        // deep-link plugin delivers to onOpenUrl / getCurrent.
-        let code = uuid::Uuid::new_v4().to_string();
-        codes.insert(code.clone(), token).await;
+    } else {
+        HttpResponse::Found()
+            .cookie(session_cookie(token))
+            .append_header(("Location", format!("{}/dashboard", frontend_url)))
+            .finish()
+    }
+}
 
-        // Primary redirect: intent:// URL that Chrome follows without a user gesture.
-        let intent_url = format!(
-            "intent://callback?code={code}#Intent;scheme=com.nexora.app;package=com.nexora.app;S.browser_fallback_url=https%3A%2F%2Fmqtt.trackbudget.app;end"
-        );
-        // Fallback deep-link for non-Chrome browsers (Firefox, etc.) or manual tap.
-        let deep_link = format!("com.nexora.app://callback?code={code}");
-        let body = format!(
-            r#"<!DOCTYPE html>
+/// Desktop: redirect to the app's local HTTP callback server.
+fn desktop_redirect(port: u16, code: &str) -> HttpResponse {
+    HttpResponse::Found()
+        .append_header((
+            "Location",
+            format!("http://127.0.0.1:{}/callback?code={}", port, code),
+        ))
+        .finish()
+}
+
+/// Tauri Android: Chrome blocks JS navigation (window.location.replace) to
+/// custom URL schemes without a user gesture, and also ignores 302 redirects
+/// to them. The reliable fix is the Android Intent URL scheme — Chrome DOES
+/// follow 302 redirects to intent:// and opens the target app directly.
+/// Chrome maps  intent://callback?code=X#Intent;scheme=com.nexora.app;...
+/// to the intent data URI  com.nexora.app://callback?code=X  which Tauri's
+/// deep-link plugin delivers to onOpenUrl / getCurrent.
+fn tauri_redirect(code: &str) -> HttpResponse {
+    // Primary redirect: intent:// URL that Chrome follows without a user gesture.
+    let intent_url = format!(
+        "intent://callback?code={code}#Intent;scheme=com.nexora.app;package=com.nexora.app;S.browser_fallback_url=https%3A%2F%2Fmqtt.trackbudget.app;end"
+    );
+    // Fallback deep-link for non-Chrome browsers (Firefox, etc.) or manual tap.
+    let deep_link = format!("com.nexora.app://callback?code={code}");
+    let body = format!(
+        r#"<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
@@ -395,29 +389,105 @@ pub async fn google_auth_callback(
   </div>
 </body>
 </html>"#,
-            intent_url_html = html_escape(&intent_url),
-            intent_url_js = js_string_escape(&intent_url),
-            deep_link_html = html_escape(&deep_link),
+        intent_url_html = html_escape(&intent_url),
+        intent_url_js = js_string_escape(&intent_url),
+        deep_link_html = html_escape(&deep_link),
+    );
+    HttpResponse::Ok()
+        .content_type("text/html; charset=utf-8")
+        .body(body)
+}
+
+/// The account a link intent targets, if this Google identity may join it:
+/// Google must have verified the address and it must be the account's email.
+fn google_link_target(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    user_info: &GoogleUserInfo,
+) -> Result<User, (&'static str, String)> {
+    let user = match get_user_by_id(conn, user_id) {
+        Ok(Some(u)) => u,
+        _ => {
+            return Err((
+                "link_expired",
+                "That request to connect Google expired. Go back to your profile and try again."
+                    .to_string(),
+            ));
+        }
+    };
+    if !user_info.verified_email || !user.email.eq_ignore_ascii_case(&user_info.email) {
+        return Err((
+            "google_email_mismatch",
+            format!(
+                "Your Google account must use the same email as your Nexora account ({}). Choose that Google account and try again.",
+                user.email
+            ),
+        ));
+    }
+    Ok(user)
+}
+
+const LINK_SESSION_MISMATCH: &str = "Connecting Google has to be finished where it was started, while signed in to that Nexora account. Go to your profile and press Connect again.";
+
+/// The callback half of linking (see google_link.rs). The intent is consumed
+/// whatever happens, so a link URL works at most once.
+fn finish_google_link(
+    conn: &mut SqliteConnection,
+    req: &HttpRequest,
+    links: &GoogleLinks,
+    state: &str,
+    intent: &str,
+    user_info: &GoogleUserInfo,
+) -> HttpResponse {
+    let Some(user_id) = links.take_intent(intent) else {
+        return oauth_error(
+            state,
+            true,
+            "link_expired",
+            "That request to connect Google expired. Go back to your profile and try again.",
         );
-        HttpResponse::Ok()
-            .content_type("text/html; charset=utf-8")
-            .body(body)
-    } else if is_mobile {
-        // Legacy Capacitor in-app webview login: redirect back to the frontend's /auth/callback page.
-        let code = uuid::Uuid::new_v4().to_string();
-        codes.insert(code.clone(), token).await;
-        HttpResponse::Found()
-            .append_header((
-                "Location",
-                format!("{}/auth/callback?code={}", frontend_url, code),
-            ))
-            .finish()
+    };
+    let user = match google_link_target(conn, &user_id, user_info) {
+        Ok(u) => u,
+        Err((code, message)) => return oauth_error(state, true, code, &message),
+    };
+
+    if state == "web" {
+        // This browser must hold the session the intent was made from;
+        // otherwise someone else's link URL was opened here.
+        let session_user = authenticate(req, conn).ok().map(|(u, _)| u.id);
+        if session_user.as_deref() != Some(user.id.as_str()) {
+            return oauth_error(state, true, "link_session_mismatch", LINK_SESSION_MISMATCH);
+        }
+        if let Err(e) = link_google(conn, &user.id, user_info.picture.as_deref()) {
+            error!("Failed to link Google: {}", e);
+            return HttpResponse::InternalServerError().body("Database error");
+        }
+        info!("Google linked to account: {}", user.email);
+        return HttpResponse::Found()
+            .append_header(("Location", format!("{}/profile?linked=google", frontend_url())))
+            .finish();
+    }
+
+    // Native: the system browser has no session. Hand the app a completion
+    // code; it finishes with its own Bearer token.
+    let completion = || {
+        links.create_completion(Completion {
+            user_id: user.id.clone(),
+            picture: user_info.picture.clone(),
+        })
+    };
+    if let Some(port) = state.strip_prefix("desktop:").and_then(|p| p.parse().ok()) {
+        desktop_redirect(port, &completion())
+    } else if state == "tauri" {
+        tauri_redirect(&completion())
     } else {
-        let landing = if link.is_some() { "profile?linked=google" } else { "dashboard" };
-        HttpResponse::Found()
-            .cookie(session_cookie(token))
-            .append_header(("Location", format!("{}/{}", frontend_url, landing)))
-            .finish()
+        oauth_error(
+            state,
+            true,
+            "link_unsupported",
+            "Connect Google from the Nexora app or website.",
+        )
     }
 }
 
@@ -673,5 +743,89 @@ mod tests {
             google_sign_in_user(conn, unverified("gina@example.com")),
             Err(GoogleSignInError::EmailUnverified)
         ));
+    }
+
+    fn init_secret() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        // SAFETY: set once before any test in this module reads it; the value
+        // is the same everywhere it's set.
+        ONCE.call_once(|| unsafe {
+            std::env::set_var("SESSION_SECRET_KEY", "unit-test-session-secret-0123456789");
+        });
+    }
+
+    fn location(r: &HttpResponse) -> String {
+        r.headers().get("Location").map(|v| v.to_str().unwrap().to_string()).unwrap_or_default()
+    }
+
+    #[test]
+    fn web_links_need_the_intents_session_in_the_finishing_browser() {
+        init_secret();
+        let db = db();
+        let conn = &mut db.1.get().unwrap();
+        let alice = create_user(
+            conn,
+            NewUser::with_password("A".into(), "alice@example.com".into(), "$argon2id$x".into()),
+        )
+        .unwrap();
+        let bob = create_user(conn, NewUser::new("B".into(), "bob@example.com".into(), None, None)).unwrap();
+        let links = GoogleLinks::new();
+        let with_cookie = |user: Option<&User>| {
+            let mut r = actix_web::test::TestRequest::default();
+            if let Some(u) = user {
+                r = r.cookie(Cookie::new("session_token", create_session_token(&u.id, 0)));
+            }
+            r.to_http_request()
+        };
+
+        // Someone else's link URL opened in a browser without / with another session.
+        for session in [None, Some(&bob)] {
+            let intent = links.create_intent(&alice.id);
+            let r = finish_google_link(conn, &with_cookie(session), &links, "web", &intent, &google("alice@example.com"));
+            assert!(location(&r).ends_with("/profile?auth_error=link_session_mismatch"), "{}", location(&r));
+            assert!(links.take_intent(&intent).is_none(), "intent consumed");
+        }
+        assert!(!get_user_by_id(conn, &alice.id).unwrap().unwrap().has_google());
+
+        // A different Google account.
+        let intent = links.create_intent(&alice.id);
+        let r = finish_google_link(conn, &with_cookie(Some(&alice)), &links, "web", &intent, &google("other@example.com"));
+        assert!(location(&r).ends_with("auth_error=google_email_mismatch"));
+
+        // The rightful browser.
+        let intent = links.create_intent(&alice.id);
+        let r = finish_google_link(conn, &with_cookie(Some(&alice)), &links, "web", &intent, &google("Alice@example.com"));
+        assert!(location(&r).ends_with("/profile?linked=google"), "{}", location(&r));
+        assert!(get_user_by_id(conn, &alice.id).unwrap().unwrap().has_google());
+
+        // Reusing the intent fails.
+        let r = finish_google_link(conn, &with_cookie(Some(&alice)), &links, "web", &intent, &google("alice@example.com"));
+        assert!(location(&r).ends_with("auth_error=link_expired"));
+    }
+
+    #[test]
+    fn native_links_hand_back_a_completion_instead_of_linking() {
+        init_secret();
+        let db = db();
+        let conn = &mut db.1.get().unwrap();
+        let alice = create_user(
+            conn,
+            NewUser::with_password("A".into(), "alice@example.com".into(), "$argon2id$x".into()),
+        )
+        .unwrap();
+        let links = GoogleLinks::new();
+        let req = actix_web::test::TestRequest::default().to_http_request();
+
+        let intent = links.create_intent(&alice.id);
+        let r = finish_google_link(conn, &req, &links, "desktop:4321", &intent, &google("alice@example.com"));
+        let loc = location(&r);
+        let code = loc.strip_prefix("http://127.0.0.1:4321/callback?code=").expect(&loc);
+        assert!(code.starts_with(super::super::google_link::COMPLETION_PREFIX));
+        assert!(!get_user_by_id(conn, &alice.id).unwrap().unwrap().has_google(), "not linked yet");
+        assert_eq!(links.take_completion(code).unwrap().user_id, alice.id);
+
+        let intent = links.create_intent(&alice.id);
+        let r = finish_google_link(conn, &req, &links, "mobile", &intent, &google("alice@example.com"));
+        assert_eq!(r.status(), 200, "legacy mobile gets an explanation page");
     }
 }

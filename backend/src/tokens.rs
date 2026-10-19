@@ -92,44 +92,45 @@ fn verify_signed(token: &str) -> Result<serde_json::Value, &'static str> {
     serde_json::from_slice(&payload_bytes).map_err(|_| "Invalid payload")
 }
 
-const GOOGLE_LINK_PURPOSE: &str = "google_link";
-const GOOGLE_LINK_TTL_MINUTES: i64 = 10;
+const DEVICE_PURPOSE: &str = "device";
+const DEVICE_TTL_DAYS: i64 = 90;
 
-/// A short-lived token that lets the Google OAuth callback attach a Google
-/// identity to an account the caller is already signed in to. It travels in
-/// the OAuth `state`, so it carries no session: on its own it can only link a
-/// Google account whose verified email already matches the account's.
-pub fn create_google_link_token(user_id: &str) -> String {
+/// A long-lived "this device has signed in to <email> before" marker, issued
+/// on every successful password sign-in. It grants no access by itself; it
+/// only exempts the device from the per-email brute-force slowdown (see
+/// login_throttle), so attackers spread over many IPs can't lock the owner
+/// out of a device they already use. Bound to the email so it can't help
+/// with anyone else's account.
+pub fn create_device_token(email: &str) -> String {
     let payload = serde_json::json!({
-        "purpose": GOOGLE_LINK_PURPOSE,
-        "link_user_id": user_id,
-        "exp": (Utc::now() + Duration::minutes(GOOGLE_LINK_TTL_MINUTES)).timestamp(),
+        "purpose": DEVICE_PURPOSE,
+        "email": email,
+        "jti": uuid::Uuid::new_v4().to_string(),
+        "exp": (Utc::now() + Duration::days(DEVICE_TTL_DAYS)).timestamp(),
     });
     sign_payload(&payload.to_string())
 }
 
-/// Verify a Google link token. Returns the user id it was issued for.
-pub fn verify_google_link_token(token: &str) -> Result<String, &'static str> {
+/// Verify a device token. Returns `(email, jti)`.
+pub fn verify_device_token(token: &str) -> Result<(String, String), &'static str> {
     let v = verify_signed(token)?;
-    if v.get("purpose").and_then(|p| p.as_str()) != Some(GOOGLE_LINK_PURPOSE) {
-        return Err("Not a link token");
+    if v.get("purpose").and_then(|p| p.as_str()) != Some(DEVICE_PURPOSE) {
+        return Err("Not a device token");
     }
     match v.get("exp").and_then(|e| e.as_i64()) {
         Some(exp) if exp >= Utc::now().timestamp() => {}
         Some(_) => return Err("Token expired"),
         None => return Err("Missing expiry"),
     }
-    v.get("link_user_id")
-        .and_then(|u| u.as_str())
-        .map(str::to_string)
-        .ok_or("Missing user id")
+    let field = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+    Ok((field("email").ok_or("Missing email")?, field("jti").ok_or("Missing jti")?))
 }
 
 pub fn verify_token(token: &str) -> Result<SessionToken, &'static str> {
     let session: SessionToken =
         serde_json::from_value(verify_signed(token)?).map_err(|_| "Invalid payload")?;
 
-    // Download and Google link tokens share the key and format but carry no
+    // Download and device tokens share the key and format but carry no
     // user_id, so this is what keeps one from being accepted as a session.
     if session.user_id.is_none() {
         return Err("Not a session token");

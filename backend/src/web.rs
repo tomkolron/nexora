@@ -31,8 +31,9 @@ use crate::templates::{
 };
 use crate::sync::web::{changes_api, push_api, snapshot_api};
 use crate::login_throttle::LoginThrottle;
+use crate::users::google_link::GoogleLinks;
 use crate::users::{
-    change_password, exchange_code, get_user_api, google_auth_callback, google_auth_start,
+    change_password, complete_google_link, exchange_code, get_user_api, google_auth_callback, google_auth_start,
     google_link_intent, login, revoke_sessions, signout, signup, update_profile,
 };
 
@@ -63,6 +64,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
 
     let pending_codes = web::Data::new(PendingCodes::new());
     let login_throttle = web::Data::new(LoginThrottle::new());
+    let google_links = web::Data::new(GoogleLinks::new());
 
     // Rate limit: max ~10 requests/minute per client IP on auth endpoints.
     let auth_governor = GovernorConfigBuilder::default()
@@ -177,6 +179,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .app_data(mqtt_data.clone())
             .app_data(pending_codes.clone())
             .app_data(login_throttle.clone())
+            .app_data(google_links.clone())
             .app_data(web::PayloadConfig::new(16 * 1024 * 1024)) // firmware uploads (~1MB)
             // Auth — rate-limited per client IP (OAuth and password sign-in).
             .service(
@@ -220,6 +223,10 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/users/me/password", web::post().to(change_password))
         .route("/users/me/sessions/revoke", web::post().to(revoke_sessions))
         .route("/users/me/google/link", web::post().to(google_link_intent))
+        .route(
+            "/users/me/google/link/complete",
+            web::post().to(complete_google_link),
+        )
         .route("/devices/led", web::post().to(control_led_api))
         // Templates
         .route("/templates", web::get().to(list_templates_api))

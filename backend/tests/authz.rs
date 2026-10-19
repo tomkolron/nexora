@@ -313,6 +313,13 @@ static ROUTES: &[Route] = &[
     ),
     r!(
         "POST",
+        "/users/me/google/link/complete",
+        "/users/me/google/link/complete",
+        AuthedOwnerSkipped("needs a completion from the Google callback; see email_auth.rs"),
+        || json!({"code": "link-nope"})
+    ),
+    r!(
+        "POST",
         "/devices/led",
         "/devices/led",
         Authed,

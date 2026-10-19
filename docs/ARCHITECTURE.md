@@ -175,8 +175,8 @@ module/
 | `commands` | Scene commands -- named sets of component-to-state mappings |
 | `ota` | Firmware build pipeline: sketch generation from component config, PlatformIO compilation, artifact storage, OTA push over MQTT, progress tracking |
 | `integrations` | Third-party integration CRUD, credential encryption, delegates to Python sidecar for device discovery and command execution |
-| `tokens` | HMAC-SHA256 session, firmware-download and Google-link tokens (sessions: 7-day TTL, revocable via `users.session_version`) |
-| `login_throttle` | In-memory lockout after repeated failed password checks (per email+IP, per email, per user) |
+| `tokens` | HMAC-SHA256 session, firmware-download and device tokens (sessions: 7-day TTL, revocable via `users.session_version`) |
+| `login_throttle` | In-memory lockout / backoff after failed password checks (per email+network, per email, per device, per user) |
 | `crypto` | AES-256-GCM encrypt/decrypt for integration credentials |
 | `auth_codes` | In-memory one-time code store for mobile OAuth (60-second TTL) |
 
@@ -362,9 +362,13 @@ users
 
 All `/auth/*` routes share the per-IP rate limit. Password errors are generic
 (`401 invalid_credentials` for wrong password, unknown email, or a Google-only
-account). Five failures in 15 minutes lock that *email + client IP* pair for
-15 minutes, and 50 failures across all IPs lock the email except from IPs that
-signed in to it successfully before (`429 locked_out`, also for unknown emails).
+account). Five failures in 15 minutes lock that *email + client network*
+(IPv4 /24, IPv6 /48) for 15 minutes (`429 locked_out`, also for unknown
+emails). Past 50 failures per email across all networks, attempts for that
+email are spaced out (1 s doubling to 30 s, one at a time) but never refused
+outright. Devices that signed in to the email before send a signed device token
+(`nexora_device` cookie on web, `device_token` in the body from the app) and
+skip the per-email slowdown.
 Attempts are reserved before the Argon2 check, so parallel guesses count.
 
 ### Users
@@ -375,7 +379,8 @@ Attempts are reserved before the Argon2 check, so parallel guesses count.
 | `PUT` | `/users/me` | Change display name `{name}` |
 | `POST` | `/users/me/password` | Set or change password `{current_password?, new_password}`; revokes other sessions, returns a new `{token}` |
 | `POST` | `/users/me/sessions/revoke` | Sign out every session, including this one |
-| `POST` | `/users/me/google/link` | `{link}` token (10 min) for `/auth/google/login?link=…` |
+| `POST` | `/users/me/google/link` | Single-use link intent `{link}` (10 min) for `/auth/google/login?link=…` |
+| `POST` | `/users/me/google/link/complete` | Native apps finish a link with the completion code from the callback `{code}` |
 
 ### Rooms (Templates)
 
@@ -590,8 +595,14 @@ Every 30 seconds (background Tokio task):
 - Google sign-in never attaches to an existing password account, because that account's
   email was never verified (an attacker could pre-register a victim's address). The callback
   refuses with `auth_error=account_exists`; the owner signs in with the password and uses
-  **Profile → Connect Google**, which needs both the session (a signed link token in the OAuth
-  state) and a Google account whose verified email matches.
+  **Profile → Connect Google**. That creates a single-use server-side intent whose id travels
+  in the OAuth state. The callback consumes it and requires a Google account whose
+  *verified* email matches. On web, the same browser must also present the intent user's
+  session cookie. In the native apps, the callback only returns a single-use completion code,
+  which the app redeems with its own Bearer token (`/users/me/google/link/complete`). So a
+  victim who is sent someone else's link URL can't attach their Google identity to that
+  account.
+- Google identities with an unverified email never create or enter an account.
 - A Google user can add a password from the profile only within 15 minutes of signing in
   (`iat`), so a stolen older session can't plant a permanent credential.
 - No email sending exists yet, so there is no email verification or password reset by email.
@@ -617,7 +628,7 @@ Every 30 seconds (background Tokio task):
 ### Rate Limiting
 
 - Auth endpoints: 10 requests/minute per IP, burst of 5 (actix-governor)
-- Password checks: lockout per email + IP (5 failures / 15 min) and per email (50, trusted IPs exempt) (`login_throttle`)
+- Password checks: lockout per email + network (5 failures / 15 min), backoff per email after 50 (known devices exempt) (`login_throttle`)
 - `/exchange` exempt (protected by unguessable UUID)
 
 ### Network Security

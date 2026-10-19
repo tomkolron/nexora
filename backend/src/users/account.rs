@@ -7,7 +7,8 @@
 //! - Google sign-in never attaches to an existing password account: its email
 //!   was never verified, so it may be squatted. Instead the owner signs in
 //!   with the password and connects Google from the profile page, which needs
-//!   both the session and a Google account with the same verified email.
+//!   both the session and a Google account with the same verified email,
+//!   bound together as described in google_link.rs.
 //! - A Google user can add a password from the profile page within a few
 //!   minutes of signing in, so a stolen old session can't plant one.
 //!
@@ -19,9 +20,11 @@ use log::{error, info};
 use serde::Deserialize;
 use serde_json::json;
 
+use super::db::link_google;
 use super::db::{
     bump_session_version, create_password_user, get_user_by_email_ci, set_password, update_name,
 };
+use super::google_link::GoogleLinks;
 use super::models::{NewUser, User};
 use super::password::{
     PASSWORD_MAX_CHARS, hash_password, normalize_email, normalize_name, validate_password,
@@ -29,9 +32,13 @@ use super::password::{
 };
 use super::web::{authenticate, clear_session_cookie, require_auth, session_cookie};
 use crate::db::{DbPool, db_conn};
-use crate::login_throttle::{Limit, LoginThrottle, MAX_FAILURES, MAX_GLOBAL_FAILURES};
+use crate::login_throttle::{FREE_GLOBAL_FAILURES, Limit, LoginThrottle, MAX_FAILURES, network_of};
 use crate::rate_limit::request_client_ip;
-use crate::tokens::{create_google_link_token, create_session_token};
+use crate::tokens::{create_device_token, create_session_token, verify_device_token};
+
+/// Cookie carrying the web app's device token (see tokens::create_device_token).
+const DEVICE_COOKIE: &str = "nexora_device";
+const DEVICE_COOKIE_DAYS: i64 = 90;
 
 /// How recently a passwordless (Google) user must have signed in to add a
 /// password. Longer than a sign-in round trip, shorter than a stolen session.
@@ -61,17 +68,34 @@ fn locked_out(retry_after: std::time::Duration) -> HttpResponse {
 }
 
 /// A signed-in response: the session cookie for the web app and the token in
-/// the body for native clients.
+/// the body for native clients. Password sign-ins (`device_email`) also get
+/// a device token, as a cookie and in the body.
 fn signed_in(
     mut resp: actix_web::HttpResponseBuilder,
     user: &User,
     session_version: i32,
+    device_email: Option<&str>,
 ) -> HttpResponse {
     let token = create_session_token(&user.id, session_version);
-    resp.cookie(session_cookie(token.clone())).json(json!({
+    resp.cookie(session_cookie(token.clone()));
+    let mut body = json!({
         "token": token,
         "user": { "id": user.id, "name": user.name, "email": user.email },
-    }))
+    });
+    if let Some(email) = device_email {
+        let device = create_device_token(email);
+        resp.cookie(
+            actix_web::cookie::Cookie::build(DEVICE_COOKIE, device.clone())
+                .http_only(true)
+                .same_site(actix_web::cookie::SameSite::None)
+                .secure(true)
+                .max_age(actix_web::cookie::time::Duration::days(DEVICE_COOKIE_DAYS))
+                .path("/")
+                .finish(),
+        );
+        body["device_token"] = json!(device);
+    }
+    resp.json(body)
 }
 
 /// Argon2 is deliberately slow; keep it off the async workers.
@@ -85,28 +109,34 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     }
 }
 
-/// `email|ip`: the unit of the hard lockout and of trust (see login_throttle).
-fn email_ip_key(email: &str, req: &HttpRequest) -> String {
-    let ip = request_client_ip(req).map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
-    format!("{email}|{ip}")
+/// The device token's id, if the request carries a valid one for `email`
+/// (body for native apps, cookie for the web).
+fn trusted_device(req: &HttpRequest, body_token: Option<&str>, email: &str) -> Option<String> {
+    let cookie = req.cookie(DEVICE_COOKIE).map(|c| c.value().to_string());
+    [body_token.map(str::to_string), cookie]
+        .into_iter()
+        .flatten()
+        .find_map(|t| verify_device_token(&t).ok().filter(|(e, _)| e == email))
+        .map(|(_, jti)| jti)
 }
 
-/// The limits a sign-in attempt counts against: the (email, IP) pair always,
-/// and the per-email ceiling unless this pair signed in successfully before.
-fn login_limits(throttle: &LoginThrottle, email: &str, pair: &str) -> Vec<Limit> {
-    let mut limits = vec![Limit::new(format!("pair:{pair}"), MAX_FAILURES, true)];
-    if !throttle.is_trusted(pair) {
-        limits.push(Limit::new(
-            format!("email:{email}"),
-            MAX_GLOBAL_FAILURES,
-            false,
-        ));
+/// The limits a sign-in attempt counts against (see login_throttle). A
+/// device that signed in to this email before only has its own hard limit;
+/// anyone else gets the per-(email, network) hard limit and the per-email
+/// backoff.
+fn login_limits(req: &HttpRequest, body_token: Option<&str>, email: &str) -> Vec<Limit> {
+    if let Some(jti) = trusted_device(req, body_token, email) {
+        return vec![Limit::hard(format!("device:{jti}"), MAX_FAILURES)];
     }
-    limits
+    let network = request_client_ip(req).map_or_else(|| "unknown".to_string(), network_of);
+    vec![
+        Limit::hard(format!("net:{email}|{network}"), MAX_FAILURES),
+        Limit::backoff(format!("email:{email}"), FREE_GLOBAL_FAILURES),
+    ]
 }
 
 fn user_limits(user_id: &str) -> Vec<Limit> {
-    vec![Limit::new(format!("user:{user_id}"), MAX_FAILURES, true)]
+    vec![Limit::hard(format!("user:{user_id}"), MAX_FAILURES)]
 }
 
 // ── Sign up ──────────────────────────────────────────────────────────────────
@@ -164,7 +194,12 @@ pub async fn signup(pool: web::Data<DbPool>, body: web::Json<SignupBody>) -> Htt
     match create_password_user(conn, NewUser::with_password(name, email, hash)) {
         Ok(Some(user)) => {
             info!("New email user created: {}", user.email);
-            signed_in(HttpResponse::Created(), &user, user.session_version)
+            signed_in(
+                HttpResponse::Created(),
+                &user,
+                user.session_version,
+                Some(&user.email),
+            )
         }
         Ok(None) => bad_request(SIGNUP_EMAIL_TAKEN),
         Err(e) => {
@@ -180,6 +215,9 @@ pub async fn signup(pool: web::Data<DbPool>, body: web::Json<SignupBody>) -> Htt
 pub struct LoginBody {
     pub email: String,
     pub password: String,
+    /// The device token from an earlier sign-in (native apps; the web app
+    /// sends it as a cookie).
+    pub device_token: Option<String>,
 }
 
 pub async fn login(
@@ -199,9 +237,9 @@ pub async fn login(
         return HttpResponse::Unauthorized()
             .json(json!({ "error": "invalid_credentials", "message": INVALID_CREDENTIALS }));
     }
-    let pair = email_ip_key(&email, &req);
     // Reserved before the slow verify, so parallel guesses count too.
-    let attempt = match throttle.begin(login_limits(&throttle, &email, &pair)) {
+    let limits = login_limits(&req, body.device_token.as_deref(), &email);
+    let attempt = match throttle.begin(limits) {
         Ok(a) => a,
         Err(retry_after) => return locked_out(retry_after),
     };
@@ -228,9 +266,13 @@ pub async fn login(
     match user {
         Some(user) if ok => {
             attempt.succeed();
-            throttle.trust(&pair);
             info!("Email user logged in: {}", user.email);
-            signed_in(HttpResponse::Ok(), &user, user.session_version)
+            signed_in(
+                HttpResponse::Ok(),
+                &user,
+                user.session_version,
+                Some(&email),
+            )
         }
         _ => {
             attempt.fail();
@@ -338,7 +380,7 @@ pub async fn change_password(
                 },
                 user.email
             );
-            signed_in(HttpResponse::Ok(), &user, version)
+            signed_in(HttpResponse::Ok(), &user, version, None)
         }
         Err(e) => {
             error!("[auth] set password failed: {e}");
@@ -376,9 +418,13 @@ pub async fn revoke_sessions(pool: web::Data<DbPool>, req: HttpRequest) -> HttpR
     }
 }
 
-/// Starts connecting Google to the signed-in account. The client opens
-/// `/auth/google/login?link=<token>` (plus its usual platform parameters).
-pub async fn google_link_intent(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
+/// Starts connecting Google to the signed-in account: a single-use intent
+/// the client passes as `/auth/google/login?link=<id>` (see google_link.rs).
+pub async fn google_link_intent(
+    pool: web::Data<DbPool>,
+    links: web::Data<GoogleLinks>,
+    req: HttpRequest,
+) -> HttpResponse {
     let conn = &mut db_conn!(pool);
     let user = match require_auth(&req, conn) {
         Ok(u) => u,
@@ -390,5 +436,48 @@ pub async fn google_link_intent(pool: web::Data<DbPool>, req: HttpRequest) -> Ht
             "message": "Google is already connected.",
         }));
     }
-    HttpResponse::Ok().json(json!({ "link": create_google_link_token(&user.id) }))
+    HttpResponse::Ok().json(json!({ "link": links.create_intent(&user.id) }))
+}
+
+#[derive(Deserialize)]
+pub struct CompleteLinkBody {
+    pub code: String,
+}
+
+/// Native apps finish connecting Google here, with the completion code the
+/// OAuth callback sent back to the app. The code must have been issued for
+/// the account this Bearer token belongs to.
+pub async fn complete_google_link(
+    pool: web::Data<DbPool>,
+    links: web::Data<GoogleLinks>,
+    req: HttpRequest,
+    body: web::Json<CompleteLinkBody>,
+) -> HttpResponse {
+    let conn = &mut db_conn!(pool);
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let Some(completion) = links.take_completion(&body.code) else {
+        return HttpResponse::BadRequest().json(json!({
+            "error": "link_expired",
+            "message": "That request to connect Google expired. Try again.",
+        }));
+    };
+    if completion.user_id != user.id {
+        return HttpResponse::Forbidden().json(json!({
+            "error": "link_session_mismatch",
+            "message": "That Google sign-in was for a different Nexora account. Press Connect again from your profile.",
+        }));
+    }
+    match link_google(conn, &user.id, completion.picture.as_deref()) {
+        Ok(_) => {
+            info!("Google linked to account: {}", user.email);
+            HttpResponse::Ok().json(json!({ "ok": true }))
+        }
+        Err(e) => {
+            error!("[auth] link google failed: {e}");
+            internal_error()
+        }
+    }
 }

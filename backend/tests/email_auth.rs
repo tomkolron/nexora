@@ -8,9 +8,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use common::*;
 use hmac::{Hmac, Mac};
 use nexora::login_throttle::MAX_FAILURES;
-use nexora::tokens::{
-    create_google_link_token, create_token, verify_google_link_token, verify_token,
-};
+use nexora::tokens::{create_device_token, create_token, verify_token};
 use serde_json::{Value, json};
 use sha2::Sha256;
 
@@ -414,7 +412,7 @@ async fn profile_name_can_be_changed() {
 }
 
 #[actix_web::test]
-async fn google_link_tokens_are_only_for_password_accounts_and_only_for_linking() {
+async fn google_link_intents_are_single_use_and_carried_in_the_oauth_state() {
     let ctx = Ctx::new();
     let app = app!(ctx);
     let g = ctx.user("gina");
@@ -433,14 +431,112 @@ async fn google_link_tokens_are_only_for_password_accounts_and_only_for_linking(
     )
     .await;
     assert_eq!(status, 200);
-    let link = body["link"].as_str().unwrap();
-    assert_eq!(verify_google_link_token(link).unwrap(), alice_id);
+    let link = body["link"].as_str().unwrap().to_string();
+    assert_eq!(me(&app, &link).await.0, 401, "not a session");
 
-    // Not interchangeable with sessions in either direction.
-    assert_eq!(me(&app, link).await.0, 401);
-    assert!(verify_google_link_token(&alice.token).is_err());
-    assert!(verify_google_link_token(&create_google_link_token("x")).is_ok());
-    assert!(verify_google_link_token(&format!("{link}x")).is_err());
+    let start = |q: String| {
+        atest::TestRequest::get()
+            .uri(&format!("/auth/google/login?{q}"))
+            .to_request()
+    };
+    let resp = atest::call_service(&app, start(format!("link={link}"))).await;
+    assert_eq!(resp.status(), 302);
+    let location = resp
+        .headers()
+        .get("Location")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        location.contains(&format!("state=web%7E{link}")),
+        "{location}"
+    );
+    let resp = atest::call_service(&app, start("link=made-up".into())).await;
+    assert_eq!(resp.status(), 400);
+
+    // The callback consumes the intent: a link URL works once.
+    assert_eq!(
+        ctx.links.take_intent(&link).as_deref(),
+        Some(alice_id.as_str())
+    );
+    assert_eq!(ctx.links.take_intent(&link), None);
+    let resp = atest::call_service(&app, start(format!("link={link}"))).await;
+    assert_eq!(resp.status(), 400, "used intent can't start another flow");
+}
+
+#[actix_web::test]
+async fn native_link_completion_needs_the_intended_session() {
+    // Attack: Mallory signs up as the victim's address, mints a link and gets
+    // the victim to finish Google in their own app. The completion code then
+    // reaches the victim's app, whose session isn't Mallory's.
+    use nexora::users::google_link::Completion;
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let (_, body) = signup(&app, "victim@example.com", PW).await;
+    let mallory = bearer(body["token"].as_str().unwrap());
+    let mallory_id = body["user"]["id"].as_str().unwrap().to_string();
+    let victim = ctx.user("someone-else");
+
+    let complete = |code: &str| json!({ "code": code });
+    let code = ctx.links.create_completion(Completion {
+        user_id: mallory_id.clone(),
+        picture: None,
+    });
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/users/me/google/link/complete",
+        As::Bearer(&victim),
+        Some(&complete(&code)),
+    )
+    .await;
+    assert_eq!(status, 403);
+    assert_eq!(body["error"], "link_session_mismatch");
+    // ...and it's spent.
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/users/me/google/link/complete",
+        As::Bearer(&mallory),
+        Some(&complete(&code)),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(
+        me(&app, &mallory.token).await.1["auth_methods"]["google"],
+        false
+    );
+
+    // The rightful flow: the app holding the intent's session finishes it, once.
+    let code = ctx.links.create_completion(Completion {
+        user_id: mallory_id,
+        picture: Some("https://img".into()),
+    });
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/users/me/google/link/complete",
+        As::Bearer(&mallory),
+        Some(&complete(&code)),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (_, user) = me(&app, &mallory.token).await;
+    assert_eq!(
+        user["auth_methods"],
+        json!({"google": true, "password": true})
+    );
+    assert_eq!(user["profile_picture"], "https://img");
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/users/me/google/link/complete",
+        As::Bearer(&mallory),
+        Some(&complete(&code)),
+    )
+    .await;
+    assert_eq!(status, 400, "single use");
 }
 
 #[actix_web::test]
@@ -463,12 +559,30 @@ async fn login_from<S: Svc<B>, B: actix_web::body::MessageBody>(
     email: &str,
     password: &str,
 ) -> u16 {
-    let req = atest::TestRequest::post()
+    login_with(app, ip, json!({"email": email, "password": password}), None).await
+}
+
+async fn login_with<S: Svc<B>, B: actix_web::body::MessageBody>(
+    app: &S,
+    ip: &str,
+    body: Value,
+    device_cookie: Option<&str>,
+) -> u16 {
+    let ip: std::net::IpAddr = ip.parse().unwrap();
+    let mut req = atest::TestRequest::post()
         .uri("/auth/login")
-        .peer_addr(format!("{ip}:40000").parse().unwrap())
-        .set_json(json!({"email": email, "password": password}))
-        .to_request();
-    atest::call_service(app, req).await.status().as_u16()
+        .peer_addr(std::net::SocketAddr::new(ip, 40000))
+        .set_json(body);
+    if let Some(c) = device_cookie {
+        req = req.cookie(actix_web::cookie::Cookie::new(
+            "nexora_device",
+            c.to_string(),
+        ));
+    }
+    atest::call_service(app, req.to_request())
+        .await
+        .status()
+        .as_u16()
 }
 
 #[actix_web::test]
@@ -534,5 +648,74 @@ async fn a_bearer_token_wins_over_the_session_cookie() {
     assert_eq!(
         atest::call_service(&app, both("garbage")).await.status(),
         401
+    );
+}
+
+#[actix_web::test]
+async fn one_ipv6_48_is_one_bucket() {
+    // Customers get a /48 or /56; rotating addresses inside it must not
+    // yield more guesses.
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    assert_eq!(signup(&app, "alice@example.com", PW).await.0, 201);
+    for i in 0..MAX_FAILURES {
+        let ip = format!("2001:db8:1:{:x}::1", i * 0x100);
+        assert_eq!(
+            login_from(&app, &ip, "alice@example.com", "wrong password!!").await,
+            401
+        );
+    }
+    assert_eq!(
+        login_from(&app, "2001:db8:1:ff00::7", "alice@example.com", PW).await,
+        429
+    );
+    assert_eq!(
+        login_from(&app, "2001:db8:2::1", "alice@example.com", PW).await,
+        200
+    );
+}
+
+#[actix_web::test]
+async fn a_distributed_attack_slows_strangers_but_not_the_owners_devices() {
+    use nexora::login_throttle::FREE_GLOBAL_FAILURES;
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let (_, body) = signup(&app, "alice@example.com", PW).await;
+    let device = body["device_token"]
+        .as_str()
+        .expect("device token")
+        .to_string();
+
+    // Guesses from many networks, each within its own hard limit.
+    let mut sent = 0;
+    'outer: for net in 0..=FREE_GLOBAL_FAILURES / (MAX_FAILURES - 1) + 1 {
+        for _ in 0..MAX_FAILURES - 1 {
+            let ip = format!("198.51.{net}.1");
+            login_from(&app, &ip, "alice@example.com", "wrong password!!").await;
+            sent += 1;
+            if sent > FREE_GLOBAL_FAILURES {
+                break 'outer;
+            }
+        }
+    }
+    // A new device is slowed down (and told when to retry), not locked out.
+    // (Refusals are instant, so the 1 s spacing can't elapse in between.)
+    assert_eq!(
+        login_from(&app, "192.0.2.1", "alice@example.com", PW).await,
+        429
+    );
+    // A device token for another email doesn't help.
+    let plain = json!({"email": "alice@example.com", "password": PW});
+    let other = create_device_token("mallory@example.com");
+    assert_eq!(
+        login_with(&app, "192.0.2.1", plain.clone(), Some(&other)).await,
+        429
+    );
+    // The owner's device gets straight in, by body token or cookie.
+    let with_token = json!({"email": "alice@example.com", "password": PW, "device_token": device});
+    assert_eq!(login_with(&app, "192.0.2.1", with_token, None).await, 200);
+    assert_eq!(
+        login_with(&app, "192.0.2.1", plain, Some(&device)).await,
+        200
     );
 }
