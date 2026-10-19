@@ -69,6 +69,12 @@ public:
   // whenever the app's debug panel asks for it (a "debug" message).
   void publishSystemInfo();
 
+  // Publish the machine-readable heartbeat on home/<uid>/devices/<did>/health
+  // (non-retained JSON: rssi, uptime, heap, min_heap, reset). Sent on connect
+  // and every NEXORA_HEALTH_INTERVAL_MS; the backend's Home health page and
+  // its diagnoses (weak signal, crashes, offline) are built on it.
+  void publishHealth();
+
   PubSubClient& mqtt() { return _client; }
   const DeviceOptions& options() const { return _opts; }
 
@@ -136,6 +142,7 @@ private:
   Component        _components[NEXORA_MAX_COMPONENTS];
   size_t           _count = 0;
   uint32_t         _lastSensorMs = 0;
+  uint32_t         _lastHealthMs = 0;
   uint32_t         _lastReconnectMs = 0;
   uint32_t         _lastWifiLogMs = 0;
   uint32_t         _lastBlinkMs = 0;

@@ -4,6 +4,7 @@ import { useState } from 'react';
 import NextLink from 'next/link';
 import { usePathname } from 'next/navigation';
 import SideDrawer, { HamburgerIcon } from '@/components/SideDrawer';
+import { SEVERITY_COLOR, attentionCount, useHealthSummary } from '../lib/health';
 
 const tabs = [
   { href: '/dashboard', label: 'Home' },
@@ -13,6 +14,9 @@ const tabs = [
 export default function MobileTabBar() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
+  // A dot on the menu button points at Home health (inside the drawer).
+  const { summary } = useHealthSummary();
+  const alert = attentionCount(summary) > 0;
 
   return (
     <>
@@ -73,8 +77,15 @@ export default function MobileTabBar() {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
+            position: 'relative',
           }}>
             <HamburgerIcon />
+            {alert && (
+              <span aria-label="Home health needs attention" style={{
+                position: 'absolute', top: 5, right: 5, width: 8, height: 8, borderRadius: 999,
+                background: summary && summary.critical > 0 ? SEVERITY_COLOR.critical : SEVERITY_COLOR.warning,
+              }} />
+            )}
           </span>
         </button>
       </div>

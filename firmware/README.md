@@ -46,6 +46,7 @@ Base: `home/{userId}/devices/{deviceId}`
 | tv | `<key>/power_cmd`, `<key>/volume_cmd`, `<key>/app_cmd` | `<key>/power`, `<key>/volume`, `<key>/app` |
 | sensor / gauge | — | `<key>` |
 | (lifecycle) | `ping` → replies `pong` | `fw` (retained), `ota/cmd` → `ota/status` |
+| (health) | `restart` (reboots) | `status` (retained `online`; last will `offline`), `health` every 60 s: `{"rssi","uptime","heap","min_heap","reset"}` |
 
 The AC whole-state JSON matches `frontend/src/lib/ac.ts` exactly (one IR frame =
 one beep).

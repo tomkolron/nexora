@@ -3,6 +3,8 @@ import NextLink from 'next/link';
 import { usePathname } from 'next/navigation';
 import LogoutButton from '@/components/LogoutButton';
 import NexoraLogo from '@/components/NexoraLogo';
+import { HealthBadge } from './HomeHealth';
+import { useHealthSummary } from '../lib/health';
 
 const allLinks = [
   { href: '/dashboard', label: 'Home' },
@@ -10,11 +12,13 @@ const allLinks = [
   { href: '/rooms', label: 'Rooms' },
   { href: '/devices', label: 'Devices' },
   { href: '/integrations', label: 'Integrations' },
+  { href: '/health', label: 'Health' },
   { href: '/download', label: 'Download' },
 ];
 
 export default function NavBar({ hideDownload = false }: { hideDownload?: boolean }) {
   const pathname = usePathname();
+  const { summary } = useHealthSummary();
   const links = hideDownload ? allLinks.filter(l => l.href !== '/download') : allLinks;
   return (
     <nav style={{
@@ -36,9 +40,11 @@ export default function NavBar({ hideDownload = false }: { hideDownload?: boolea
                 fontWeight: active ? 800 : 700,
                 color: active ? '#ffffff' : '#666d7a',
                 marginRight: 24,
+                display: 'inline-flex', alignItems: 'center',
               }}
             >
               {l.label}
+              {l.href === '/health' && <HealthBadge summary={summary} />}
             </NextLink>
           );
         })}

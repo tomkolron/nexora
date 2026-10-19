@@ -173,6 +173,7 @@ module/
 | `devices` | MQTT broker auth (Mosquitto go-auth callbacks), device state persistence, sensor reading storage with auto-pruning (5000 rows per topic) |
 | `templates` | Room and component CRUD, managed device assignment, grid layout persistence |
 | `commands` | Scene commands -- named sets of component-to-state mappings |
+| `health` | Home health: per-device connectivity/vitals (`device_health`), connection history (`device_events`, 30-day / 1000-per-device retention), diagnosed issues (`health_issues`). A monitor thread pings quiet devices, marks unresponsive ones offline and re-evaluates every home each minute |
 | `ota` | Firmware build pipeline: sketch generation from component config, PlatformIO compilation, artifact storage, OTA push over MQTT, progress tracking |
 | `integrations` | Third-party integration CRUD, credential encryption, delegates to Python sidecar for device discovery and command execution |
 | `tokens` | HMAC-SHA256 token creation and verification (7-day TTL) |
@@ -199,7 +200,8 @@ The backend subscribes to `home/#` and processes every incoming message:
 | `home/{uid}/devices/{did}/ota/status` | Record OTA progress/result in `device_firmware` + `ota_events` |
 | `home/{uid}/devices/{did}/log` | Debug log (not persisted) |
 | `home/{uid}/devices/{did}/status` = "online" | Auto-trigger pending OTA if any |
-| `home/{uid}/devices/{did}/pong` | Ignored (frontend liveness) |
+| `home/{uid}/devices/{did}/pong` | Ignored (frontend liveness); refreshes last-seen |
+| `home/{uid}/devices/{did}/status`, `/health` | Connection events + vitals in `device_health` / `device_events` |
 | `home/{uid}/devices/{did}/bridge/*` | Ignored (bridge traffic) |
 | Everything else | Upsert to `device_states`; if numeric, also insert to `sensor_readings` |
 
@@ -402,6 +404,14 @@ users
 | `GET` | `/devices/{id}/ota` | Get OTA status + events |
 | `GET` | `/firmware/{build_id}/binary` | Download firmware artifact |
 
+### Home health
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/home-health` | All devices (ESP32 + integrations) with status/vitals, open issues by severity |
+| `GET` | `/home-health/summary` | Open issue counts (nav badge, dashboard banner) |
+| `POST` | `/devices/{id}/restart` | Ask a device to reboot |
+
 ### Commands (Scenes)
 
 | Method | Path | Purpose |
@@ -446,7 +456,9 @@ home/{userId}/
     {componentKey}_cmd       # Command (app publishes, device subscribes)
     {componentKey}/ac_cmd    # Consolidated AC command (JSON)
     {componentKey}/{field}   # AC sub-fields: power, temp, mode, fan, swing
-    status                   # "online" on connect (LWT)
+    status                   # "online" on connect; broker publishes "offline" (last will)
+    health                   # Heartbeat JSON every 60 s: rssi, uptime, heap, min_heap, reset
+    restart                  # Reboot request (Home health page)
     ping / pong              # Liveness heartbeat
     fw                       # Firmware version report
     ota/cmd                  # OTA manifest (backend -> device)
