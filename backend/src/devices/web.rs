@@ -25,14 +25,25 @@ pub struct MqttAclRequest {
     pub acc: Option<i32>, // 1=read, 2=write, 3=readwrite
 }
 
+/// Compares secrets without an early exit, so response timing doesn't reveal
+/// how many leading bytes of a guess were right.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 pub async fn mqtt_auth_api(
     pool: web::Data<DbPool>,
     body: web::Json<MqttAuthRequest>,
 ) -> HttpResponse {
-    // Allow the internal backend MQTT user (env-based, not in DB)
+    // Allow the internal backend MQTT user (env-based, not in DB). Both halves
+    // must be configured: an unset MQTT_PASSWORD must not mean "empty password
+    // logs in as the superuser".
     let internal_user = std::env::var("MQTT_USER").unwrap_or_default();
     let internal_pass = std::env::var("MQTT_PASSWORD").unwrap_or_default();
-    if !internal_user.is_empty() && body.username == internal_user && body.password == internal_pass
+    if !internal_user.is_empty()
+        && !internal_pass.is_empty()
+        && body.username == internal_user
+        && constant_time_eq(body.password.as_bytes(), internal_pass.as_bytes())
     {
         return HttpResponse::Ok().finish();
     }

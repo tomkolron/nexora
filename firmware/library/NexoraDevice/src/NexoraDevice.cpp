@@ -4,6 +4,7 @@
 #include "NexoraLan.h"
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include <esp_system.h>
 #include <time.h>
 
 // SNTP's sync status is the only trustworthy "has the clock been set from the
@@ -446,6 +447,8 @@ void NexoraDevice::reconnect() {
     // Anything driven while the broker was unreachable — a startup rule, a LAN
     // command, a button — is invisible to the app until we say so.
     republishStates();
+    // The debug panel's first line: what's running and why it last restarted.
+    publishSystemInfo();
   } else {
     Serial.printf("failed rc=%d\n", _client.state());
     _mqttFailCount++;
@@ -459,6 +462,7 @@ void NexoraDevice::subscribeAll() {
   _client.subscribe(topic("ping").c_str());
   _client.subscribe(topic("ota/cmd").c_str());
   _client.subscribe(topic("nvs_clear").c_str());
+  _client.subscribe(topic("debug").c_str());
   if (_bridge) _bridge->subscribe();
   for (size_t i = 0; i < _count; i++) {
     const Component& c = _components[i];
@@ -481,6 +485,42 @@ void NexoraDevice::subscribeAll() {
   }
 }
 
+// ── Diagnostics ───────────────────────────────────────────────────────────────
+
+void NexoraDevice::publishLog(const String& msg) {
+  Serial.printf("[log] %s\n", msg.c_str());
+  if (_client.connected()) _client.publish(topic("log").c_str(), msg.c_str(), false);
+}
+
+static const char* resetReasonName(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON:   return "power-on";
+    case ESP_RST_EXT:       return "reset pin";
+    case ESP_RST_SW:        return "software restart";
+    case ESP_RST_PANIC:     return "crash";
+    case ESP_RST_INT_WDT:   return "interrupt watchdog";
+    case ESP_RST_TASK_WDT:  return "task watchdog";
+    case ESP_RST_WDT:       return "watchdog";
+    case ESP_RST_DEEPSLEEP: return "deep-sleep wake";
+    case ESP_RST_BROWNOUT:  return "brownout";
+    case ESP_RST_SDIO:      return "SDIO";
+    default:                return "unknown";
+  }
+}
+
+void NexoraDevice::publishSystemInfo() {
+  unsigned long up = millis() / 1000;
+  char line[256];
+  snprintf(line, sizeof(line),
+           "fw %s | %s | up %luh%02lum%02lus | heap %u KB free (min %u KB) | "
+           "WiFi %d dBm ch %d | IP %s | last reset: %s",
+           _opts.fwVersion, ESP.getChipModel(), up / 3600, (up / 60) % 60, up % 60,
+           (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getMinFreeHeap() / 1024),
+           (int)WiFi.RSSI(), (int)WiFi.channel(), WiFi.localIP().toString().c_str(),
+           resetReasonName(esp_reset_reason()));
+  publishLog(line);
+}
+
 // ── Inbound messages ──────────────────────────────────────────────────────────
 
 void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int length) {
@@ -494,6 +534,7 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
 
   if (suffix == "ping") { _client.publish(topic("pong").c_str(), "1", false); return; }
   if (suffix == "ota/cmd") { if (_ota) _ota->handleCommand(msg); return; }
+  if (suffix == "debug") { publishSystemInfo(); return; }
   if (suffix == "bridge/req") { if (_bridge) _bridge->onRequest(msg); return; }
   if (suffix == "nvs_clear") {
     Serial.println("[nexora] nvs_clear received — erasing credentials and restarting");

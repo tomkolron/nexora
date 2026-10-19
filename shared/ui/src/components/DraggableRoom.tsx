@@ -5,6 +5,7 @@ import DeviceWidget from '@/components/DeviceWidget';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
 import { DeviceDashboard, IntegrationDevice, ManagedDevice, Template, TemplateComponent, resolveComponentDevice, sendIntegrationDeviceCommand } from '@/lib/api';
 import { ActionState } from '@/lib/commands';
+import { DEVICE_STATUS_COLOR } from '@/lib/otaState';
 
 const CONTROLLABLE = ['toggle', 'ac', 'tv', 'dimmer'];
 
@@ -21,6 +22,8 @@ type Props = {
   roomDevices?: ManagedDevice[];
   /** Per-device connectivity — falls back to the room-level `connected`. */
   deviceConnected?: (deviceId: string) => boolean;
+  /** True while a firmware update is being pushed to the device. */
+  deviceUpdating?: (deviceId: string) => boolean;
   layout: 'wide' | 'narrow';
   online: boolean;
   connected: boolean;
@@ -57,7 +60,7 @@ function DotsIcon() {
   );
 }
 
-export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], roomDevices, deviceConnected, layout, online, connected, getState, onCommand, onRoomAction, onEditRoom }: Props) {
+export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], roomDevices, deviceConnected, deviceUpdating, layout, online, connected, getState, onCommand, onRoomAction, onEditRoom }: Props) {
   const controls = useDragControls();
   const [menuOpen, setMenuOpen] = useState(false);
   const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
@@ -75,9 +78,13 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
   const devicesOnline = (deviceTotal > 0 && deviceConnected)
     ? roomDevices!.filter(d => deviceConnected(d.id)).length
     : 0;
-  const statusColor = deviceTotal > 0
-    ? (devicesOnline === deviceTotal ? '#34d27b' : devicesOnline > 0 ? '#f5c144' : '#6f7787')
-    : (online ? '#34d27b' : '#6f7787');
+  // An update outranks connectivity: the device is rebooting, not gone.
+  const updating = deviceTotal > 0 && Boolean(deviceUpdating) && roomDevices!.some(d => deviceUpdating!(d.id));
+  const statusColor = updating
+    ? DEVICE_STATUS_COLOR.updating
+    : deviceTotal > 0
+      ? (devicesOnline === deviceTotal ? '#34d27b' : devicesOnline > 0 ? '#f5c144' : '#6f7787')
+      : (online ? '#34d27b' : '#6f7787');
 
   const runRoom = (target: ActionState) => {
     setMenuOpen(false);
@@ -145,6 +152,11 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
         {deviceTotal > 1 && (
           <span style={{ fontSize: 11, fontWeight: 700, color: '#9aa1ad', flexShrink: 0 }}>
             {devicesOnline}/{deviceTotal}
+          </span>
+        )}
+        {updating && (
+          <span style={{ fontSize: 10.5, fontWeight: 800, color: DEVICE_STATUS_COLOR.updating, flexShrink: 0 }}>
+            UPDATING
           </span>
         )}
 

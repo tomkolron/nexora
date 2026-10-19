@@ -27,6 +27,7 @@ import { useIsWide } from '@/hooks/useIsWide';
 import { sendDeviceCommand } from '@/lib/transport';
 import { AC_CMD_SUFFIX, acCommandPayload, acStateEntries, readAcState } from '@/lib/ac';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
+import { DEVICE_STATUS_COLOR, activeOta, otaStateTopic, type DeviceStatus } from '@/lib/otaState';
 import StartupScheduleEditor from '@/components/StartupScheduleEditor';
 import { StartupSchedule, applySchedule, parseSchedule, supportsStartup } from '@/lib/startup';
 
@@ -353,6 +354,9 @@ function buildComponentUpdate(draft: EditDraftState, original: TemplateComponent
   };
 }
 
+/** How often an open debug panel asks the device for its system info. */
+const DEBUG_POLL_MS = 30_000;
+
 function RoomPageContent() {
   const searchParams = useSearchParams();
   const id = searchParams.get('id') ?? '';
@@ -439,7 +443,23 @@ function RoomPageContent() {
       if (run) next[devId] = run; else delete next[devId];
       return next;
     });
-  const otaBusy = Object.values(otaRuns).some(r => r.status === 'building' || r.status === 'deploying');
+  // What the page shows: this client's own runs, plus any build or update
+  // another client (or the server's auto-update) has in progress, from the
+  // backend's retained ota/state. Without the latter the website showed
+  // nothing while the app was building and let a second build race it.
+  const runs: Record<string, OtaRun> = {};
+  for (const d of roomDevices) {
+    const server = user ? activeOta(messages[otaStateTopic(user.id, d.id)]) : null;
+    if (server) runs[d.id] = { status: server.phase };
+  }
+  // This client's own run wins (it carries the build id and deploy time), except
+  // a finished one (an undismissed error or "done"): that must not hide a build
+  // or update someone else has started since.
+  for (const [devId, run] of Object.entries(otaRuns)) {
+    const finished = run.status === 'done' || run.status === 'error';
+    if (!(finished && runs[devId])) runs[devId] = run;
+  }
+  const otaBusy = Object.values(runs).some(r => r.status === 'building' || r.status === 'deploying');
   const deviceNameOf = (devId: string) => roomDevices.find(d => d.id === devId)?.name ?? devId;
 
   // Build & deploy firmware for every room device (or an explicit subset) —
@@ -728,6 +748,9 @@ function RoomPageContent() {
     if (!pongTs) return 'offline';
     return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
   };
+  // A device mid-update reboots and misses pings: show it as updating, not offline.
+  const deviceStatusOf = (devId: string): DeviceStatus =>
+    runs[devId]?.status === 'deploying' ? 'updating' : statusOf(devId);
   const onlineCount = roomDevices.filter(d => statusOf(d.id) === 'online').length;
   const deviceOnline = onlineCount > 0;
   const controlEnabledFor = (devId: string | undefined) =>
@@ -745,14 +768,27 @@ function RoomPageContent() {
   const sketchSaveRef = useRef<null | (() => Promise<void>)>(null);
   useEffect(() => { listBoards().then(r => setBoards(r.boards)).catch(() => {}); }, []);
 
-  // Append incoming log messages to the debug panel (keep last 100).
+  // Append incoming log messages to the debug panel (keep last 100). Keyed on
+  // the arrival time, not the text, so a repeated message still shows up.
   const logTopic = user && codeDevice ? `home/${user.id}/devices/${codeDevice.id}/log` : '';
+  const logTs = logTopic ? timestamps[logTopic] : undefined;
   useEffect(() => {
-    if (!logTopic) return;
+    if (!logTopic || !logTs) return;
     const msg = messages[logTopic];
     if (!msg) return;
-    setDebugLogs(prev => [...prev.slice(-99), msg]);
-  }, [messages[logTopic]]); // eslint-disable-line react-hooks/exhaustive-deps
+    const at = new Date(logTs).toLocaleTimeString();
+    setDebugLogs(prev => [...prev.slice(-99), `${at}  ${msg}`]);
+  }, [logTs]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // While the panel is open, ask the device for its system info (firmware,
+  // uptime, heap, WiFi, last reset) now and every 30 s; it answers on /log.
+  useEffect(() => {
+    if (!showDebug || !user || !codeDevice || !connected) return;
+    const ask = () => publish(`home/${user.id}/devices/${codeDevice.id}/debug`, '1');
+    ask();
+    const timer = setInterval(ask, DEBUG_POLL_MS);
+    return () => clearInterval(timer);
+  }, [showDebug, user?.id, codeDevice?.id, connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const roomDeviceIds = roomDevices.map(d => d.id).join(',');
   useEffect(() => {
@@ -992,7 +1028,7 @@ function RoomPageContent() {
   }
 
   // ── Chrome pieces ─────────────────────────────────────────────────────────
-  const isUpdating = Object.values(otaRuns).some(r => r.status === 'deploying');
+  const isUpdating = Object.values(runs).some(r => r.status === 'deploying');
   const onlineText = multiDevice
     ? `${onlineCount}/${roomDevices.length} ONLINE`
     : (deviceOnline ? 'ONLINE' : 'OFFLINE');
@@ -1359,7 +1395,17 @@ function RoomPageContent() {
     </>
   );
 
-  const codeRun = codeDevice ? otaRuns[codeDevice.id] : undefined;
+  const codeRun = codeDevice ? runs[codeDevice.id] : undefined;
+  // What the client knows about the device without asking it — the top of the
+  // debug panel, shown even when the device itself is silent.
+  const codeStatus = codeDevice ? deviceStatusOf(codeDevice.id) : 'offline';
+  const codePong = user && codeDevice ? timestamps[`home/${user.id}/devices/${codeDevice.id}/pong`] : undefined;
+  const debugSummary: Array<[string, string]> = codeDevice ? [
+    ['device', `${codeDevice.name} (${codeDevice.id})`],
+    ['status', `${codeStatus}${codePong ? ` · last seen ${Math.round((Date.now() - codePong) / 1000)} s ago` : ' · never seen this session'}`],
+    ['firmware', `${fwVersion ?? 'unknown'}${otaPhase ? ` · last OTA: ${otaPhase}${otaTargetVersion ? ` → ${otaTargetVersion}` : ''}` : ''}`],
+    ['broker', connected ? 'connected' : 'disconnected'],
+  ] : [];
   const codeTab = !codeDevice ? (
     <div style={{ padding: 40, border: '2px dashed #2c313c', borderRadius: 12, textAlign: 'center' }}>
       <div style={{ color: '#c6cad4', fontSize: 15, fontWeight: 800, marginBottom: 6 }}>No device to build for</div>
@@ -1373,7 +1419,7 @@ function RoomPageContent() {
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
           {roomDevices.map(d => {
             const active = d.id === codeDevice.id;
-            const run = otaRuns[d.id];
+            const run = runs[d.id];
             return (
               <button
                 key={d.id}
@@ -1388,7 +1434,7 @@ function RoomPageContent() {
               >
                 <span style={{
                   width: 7, height: 7, borderRadius: '50%',
-                  background: statusOf(d.id) === 'online' ? '#34d27b' : '#6f7787',
+                  background: DEVICE_STATUS_COLOR[deviceStatusOf(d.id)],
                 }} />
                 {d.name}
                 {run && (
@@ -1457,8 +1503,17 @@ function RoomPageContent() {
                 <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 6 }}>
                   <button onClick={() => setDebugLogs([])} style={pill(false)}>Clear</button>
                 </div>
+                <div style={{ color: '#9aa1ad', marginBottom: 8 }}>
+                  {debugSummary.map(([k, v]) => (
+                    <div key={k}><span style={{ color: '#6f7787' }}>{k}</span>  {v}</div>
+                  ))}
+                </div>
                 {debugLogs.length === 0
-                  ? <span style={{ color: '#3a4150' }}>No log messages received yet. Call dev.publishLog(&quot;hello&quot;) on the device.</span>
+                  ? <span style={{ color: '#6f7787' }}>
+                      {codeStatus === 'offline'
+                        ? 'The device is offline, so it cannot report.'
+                        : 'Waiting for the device… Firmware built before system reporting was added stays silent here until it is updated once.'}
+                    </span>
                   : debugLogs.map((m, i) => <div key={i} style={{ color: '#5ed0c5' }}>{m}</div>)
                 }
               </div>
@@ -1493,13 +1548,16 @@ function RoomPageContent() {
         <div style={{ display: 'grid', gap: 10 }}>
           {roomDevices.map((d, index) => {
             const compCount = componentsForDevice(d.id).length;
-            const online = statusOf(d.id) === 'online';
+            const status = deviceStatusOf(d.id);
             return (
               <div key={d.id} style={deviceCardStyle}>
                 <div style={{ minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: online ? '#34d27b' : '#6f7787' }} />
+                    <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: DEVICE_STATUS_COLOR[status] }} />
                     <span style={{ color: '#fff', fontSize: 15, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.name}</span>
+                    {status === 'updating' && (
+                      <span style={{ color: DEVICE_STATUS_COLOR.updating, fontSize: 10.5, fontWeight: 800, flexShrink: 0 }}>UPDATING</span>
+                    )}
                   </div>
                   <div style={{ color: '#6f7787', fontSize: 11, fontFamily: 'monospace', marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.id}</div>
                   <div style={{ color: '#8a919d', fontSize: 12, marginTop: 4 }}>
@@ -1557,7 +1615,7 @@ function RoomPageContent() {
       </div>
 
       {/* OTA status strip — one row per device build/deploy run */}
-      {Object.entries(otaRuns).map(([devId, run]) => (
+      {Object.entries(runs).map(([devId, run]) => (
         <div key={devId} style={{
           display: 'flex', alignItems: 'center', gap: 9, flexShrink: 0,
           padding: isWide ? '7px 22px' : '6px 16px',

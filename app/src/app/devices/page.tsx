@@ -16,6 +16,7 @@ import {
 } from '@/lib/api';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
 import { useMqtt } from '@/hooks/useMqtt';
+import { DEVICE_STATUS_COLOR, DEVICE_STATUS_LABEL, activeOta, deviceStatus, otaStateTopic, type DeviceStatus } from '@/lib/otaState';
 import { useLocalDevices } from '@/hooks/useLocalDevices';
 import { PONG_TIMEOUT_MS, PING_INTERVAL_MS, FORCE_CONNECTED } from '@/lib/deviceConstants';
 import {
@@ -250,10 +251,10 @@ export default function DevicesPage() {
     await doProvSend(provGatt, provSsid, provPass);
   }
 
-  const onlineDot = (online: boolean) => (
+  const onlineDot = (status: DeviceStatus) => (
     <span style={{
       width: 8, height: 8, borderRadius: '50%', flexShrink: 0,
-      background: online ? '#6bd089' : '#3a4150',
+      background: status === 'updating' ? DEVICE_STATUS_COLOR.updating : status === 'online' ? '#6bd089' : '#3a4150',
       display: 'inline-block',
     }} />
   );
@@ -304,21 +305,21 @@ export default function DevicesPage() {
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: isWide ? 'repeat(auto-fill, minmax(300px, 1fr))' : '1fr', gap: 12 }}>
               {devices.map(d => {
-                const online = isOnline(d.id);
+                const status = deviceStatus(isOnline(d.id), user ? activeOta(messages[otaStateTopic(user.id, d.id)]) : null);
                 const rName = roomName(d.template_id);
                 return (
                   <div key={d.id} style={{ background: '#15171d', border: '2px solid #2c313c', borderRadius: 14, padding: '14px 16px 13px' }}>
                     {/* Name row */}
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                      {onlineDot(online)}
+                      {onlineDot(status)}
                       <span style={{ fontSize: 15, fontWeight: 800, color: '#f4f5f8' }}>{d.name}</span>
                       <div style={{
                         marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 5,
                         padding: '2px 8px', borderRadius: 999, fontSize: 10, fontWeight: 800, letterSpacing: '0.06em',
-                        background: online ? 'rgba(107,208,137,0.1)' : '#1b1e26',
-                        color: online ? '#6bd089' : '#6f7787', flexShrink: 0,
+                        background: status === 'updating' ? 'rgba(234,179,8,0.12)' : status === 'online' ? 'rgba(107,208,137,0.1)' : '#1b1e26',
+                        color: status === 'updating' ? DEVICE_STATUS_COLOR.updating : status === 'online' ? '#6bd089' : '#6f7787', flexShrink: 0,
                       }}>
-                        {online ? 'ONLINE' : 'OFFLINE'}
+                        {DEVICE_STATUS_LABEL[status]}
                       </div>
                     </div>
                     {/* Room */}

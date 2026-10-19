@@ -28,3 +28,6 @@ url = "2.5.0"
 aes-gcm = "0.10"
 actix-governor = "0.6"
 libc = "0.2"
+
+[dev-dependencies]
+actix-http = "3"

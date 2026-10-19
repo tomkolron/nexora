@@ -80,6 +80,24 @@ pub struct UpdateDeviceBody {
     pub template_id: Option<String>,
 }
 
+/// A device may only be placed in a room its owner owns. Returns the response
+/// to send when `template_id` names a room that isn't `user_id`'s.
+fn reject_foreign_room(
+    conn: &mut diesel::SqliteConnection,
+    template_id: Option<&str>,
+    user_id: &str,
+) -> Option<HttpResponse> {
+    let tid = template_id?;
+    match get_template(conn, tid, user_id) {
+        Ok(Some(_)) => None,
+        Ok(None) => Some(HttpResponse::NotFound().json(json!({"error": "room not found"}))),
+        Err(e) => {
+            log::error!("{e}");
+            Some(HttpResponse::InternalServerError().finish())
+        }
+    }
+}
+
 // ── Templates ─────────────────────────────────────────────────────────────────
 
 pub async fn list_templates_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
@@ -381,6 +399,9 @@ pub async fn create_device_api(
         Ok(u) => u,
         Err(r) => return r,
     };
+    if let Some(resp) = reject_foreign_room(conn, body.template_id.as_deref(), &user.id) {
+        return resp;
+    }
     match create_managed_device(conn, &user.id, body.template_id.as_deref(), &body.name) {
         Ok(d) => {
             publish_sync_available(mqtt.get_ref(), &user.id).await;
@@ -452,6 +473,9 @@ pub async fn update_device_api(
         Ok(u) => u,
         Err(r) => return r,
     };
+    if let Some(resp) = reject_foreign_room(conn, body.template_id.as_deref(), &user.id) {
+        return resp;
+    }
     match update_managed_device(
         conn,
         &path.into_inner(),

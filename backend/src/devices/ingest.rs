@@ -126,6 +126,13 @@ fn run_writer(rx: Receiver<Incoming>, mqtt: AsyncClient) {
             for (user_id, device_id) in online {
                 deliver_waiting_build(&mut conn, &mqtt, &user_id, &device_id);
             }
+            // An OTA report can end an update (or fail it): tell every client.
+            let mut reported = HashSet::new();
+            for m in batch.iter().filter(|m| m.suffix == "fw" || m.suffix == "ota/status") {
+                if reported.insert((&m.user_id, &m.device_id)) {
+                    crate::ota::state::try_publish(&mut conn, &mqtt, &m.user_id, &m.device_id);
+                }
+            }
         }
 
         if last_prune.elapsed() >= PRUNE_EVERY {
@@ -201,11 +208,14 @@ fn write_one(
         log::debug!("[device] {}: {}", m.device_id, m.payload);
         return Ok(());
     }
-    // ota/cmd is the backend's own outbound manifest (we subscribe to home/#),
-    // not device state — storing it would sync a download token to clients.
+    // ota/cmd and ota/state are the backend's own messages and debug is the
+    // app asking the device for its system info (we subscribe to home/#), not
+    // device state — storing ota/cmd would sync a download token to clients.
     if m.suffix == "status"
         || m.suffix == "pong"
         || m.suffix == "ota/cmd"
+        || m.suffix == "ota/state"
+        || m.suffix == "debug"
         || m.suffix.starts_with("bridge/")
         || m.payload.is_empty()
     {
@@ -234,6 +244,7 @@ fn deliver_waiting_build(
     match mqtt.try_publish(&topic, QoS::AtLeastOnce, false, payload) {
         Ok(()) => {
             crate::ota::auto::record(conn, user_id, device_id, &build).ok();
+            crate::ota::state::try_publish(conn, mqtt, user_id, device_id);
             log::info!("[ota] auto-triggered v{} → device={device_id}", build.version);
         }
         Err(e) => log::error!("[ota] auto-trigger publish failed for device={device_id}: {e}"),
@@ -369,6 +380,8 @@ mod tests {
                 msg("bridge/res", "{}"),
                 msg("log", "hi"),
                 msg("ota/cmd", r#"{"url":"https://x/firmware/b/binary?token=t"}"#),
+                msg("ota/state", r#"{"phase":"building"}"#),
+                msg("debug", "1"),
             ],
             &mut charted,
         )

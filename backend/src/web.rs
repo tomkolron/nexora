@@ -118,6 +118,19 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     // Daily database snapshots (kept 7 days).
     crate::backup::start(pool.clone());
 
+    // Builds the previous process was running will never finish; fail them so
+    // clients stop showing (and the build guard stops enforcing) "building".
+    if let Ok(mut conn) = pool.get() {
+        match crate::ota::db::fail_interrupted_builds(&mut conn) {
+            Ok(devices) => {
+                for (user_id, device_id) in devices {
+                    crate::ota::state::try_publish(&mut conn, &mqtt_client, &user_id, &device_id);
+                }
+            }
+            Err(e) => log::error!("[ota] failing interrupted builds: {e}"),
+        }
+    }
+
     // Keep the firmware image directory bounded (hourly).
     crate::ota::cleanup::start(pool.clone(), crate::ota::web::firmware_dir());
 
@@ -159,11 +172,6 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .app_data(mqtt_data.clone())
             .app_data(pending_codes.clone())
             .app_data(web::PayloadConfig::new(16 * 1024 * 1024)) // firmware uploads (~1MB)
-            .route("/health", web::get().to(health))
-            // /exchange sits outside /auth so actix-web's scope router doesn't
-            // swallow it. The UUID code is single-use and unguessable, so no
-            // rate-limiter is needed.
-            .route("/exchange", web::get().to(exchange_code))
             // Auth — rate-limited (OAuth initiation and callback only)
             .service(
                 web::scope("/auth")
@@ -174,112 +182,125 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                     .route("/google/callback", web::get().to(google_auth_callback))
                     .route("/signout", web::get().to(signout)),
             )
-            // Users
-            .route("/users/me", web::get().to(get_user_api))
-            .route("/devices/led", web::post().to(control_led_api))
-            // Templates
-            .route("/templates", web::get().to(list_templates_api))
-            .route("/templates", web::post().to(create_template_api))
-            .route("/templates/reorder", web::put().to(reorder_templates_api))
-            .route("/templates/{id}", web::get().to(get_template_api))
-            .route("/templates/{id}", web::put().to(update_template_api))
-            .route("/templates/{id}", web::delete().to(delete_template_api))
-            .route(
-                "/templates/{id}/components",
-                web::post().to(create_component_api),
-            )
-            // Components
-            .route("/components/{id}", web::put().to(update_component_api))
-            .route("/components/{id}", web::delete().to(delete_component_api))
-            // Managed devices
-            .route("/devices", web::get().to(list_devices_api))
-            .route("/devices", web::post().to(create_device_api))
-            .route("/devices/{id}", web::get().to(get_device_api))
-            .route("/devices/{id}", web::put().to(update_device_api))
-            .route("/devices/{id}", web::delete().to(delete_device_api))
-            .route(
-                "/devices/{id}/decommission",
-                web::post().to(decommission_device_api),
-            )
-            .route("/devices/{id}/readings", web::get().to(get_readings_api))
-            // OTA
-            .route(
-                "/devices/{id}/ota/build",
-                web::post().to(build_firmware_api),
-            )
-            .route(
-                "/devices/{id}/ota/upload",
-                web::post().to(upload_firmware_api),
-            )
-            .route("/devices/{id}/ota", web::post().to(trigger_ota_api))
-            .route("/devices/{id}/ota", web::get().to(ota_status_api))
-            .route(
-                "/firmware/{build_id}/binary",
-                web::get().to(download_firmware_api),
-            )
-            // Editable sketch + board registry
-            .route("/devices/{id}/sketch", web::get().to(get_sketch_api))
-            .route("/devices/{id}/sketch", web::put().to(save_sketch_api))
-            .route(
-                "/devices/{id}/sketch/merge-preview",
-                web::post().to(merge_preview_api),
-            )
-            .route(
-                "/devices/{id}/sketch/settings",
-                web::post().to(sketch_settings_api),
-            )
-            .route("/boards", web::get().to(boards_api))
-            // Commands (cross-room scenes)
-            .route("/commands", web::get().to(list_commands_api))
-            .route("/commands", web::post().to(create_command_api))
-            .route("/commands/{id}", web::put().to(update_command_api))
-            .route("/commands/{id}", web::delete().to(delete_command_api))
-            // Integrations
-            .route("/integrations/plugins", web::get().to(list_plugins_api))
-            .route(
-                "/integrations/all-devices",
-                web::get().to(list_all_integration_devices_api),
-            )
-            .route("/integrations", web::get().to(list_integrations_api))
-            .route("/integrations", web::post().to(create_integration_api))
-            .route(
-                "/integrations/{id}",
-                web::delete().to(delete_integration_api),
-            )
-            .route(
-                "/integrations/{id}/devices",
-                web::get().to(list_integration_devices_api),
-            )
-            .route(
-                "/integrations/{id}/sync",
-                web::post().to(sync_integration_api),
-            )
-            .route(
-                "/integrations/{id}/devices/{device_id}/room",
-                web::put().to(assign_device_room_api),
-            )
-            .route(
-                "/integrations/{id}/devices/{device_id}/command",
-                web::post().to(send_device_command_api),
-            )
-            .route(
-                "/rooms/{room_id}/integration-devices",
-                web::get().to(list_room_integration_devices_api),
-            )
-            .route(
-                "/rooms/{room_id}/integration-devices/order",
-                web::put().to(reorder_room_integration_devices_api),
-            )
-            // Sync (local-first clients)
-            .route("/sync/snapshot", web::get().to(snapshot_api))
-            .route("/sync/changes", web::get().to(changes_api))
-            .route("/sync/push", web::post().to(push_api))
-            // MQTT auth (internal — called by mosquitto-go-auth)
-            .route("/mqtt/auth", web::post().to(mqtt_auth_api))
-            .route("/mqtt/superuser", web::post().to(mqtt_superuser_api))
-            .route("/mqtt/acl", web::post().to(mqtt_acl_api))
+            .configure(configure_api)
     })
     .bind((host, port))?
     .run()
     .await
+}
+
+/// Every API route except the rate-limited `/auth` scope, which needs the
+/// governor built in `start_server`. Tests mount this so they exercise the
+/// same route table production serves.
+pub fn configure_api(cfg: &mut web::ServiceConfig) {
+    cfg
+        .route("/health", web::get().to(health))
+        // /exchange sits outside /auth so actix-web's scope router doesn't
+        // swallow it. The UUID code is single-use and unguessable, so no
+        // rate-limiter is needed.
+        .route("/exchange", web::get().to(exchange_code))
+        // Users
+        .route("/users/me", web::get().to(get_user_api))
+        .route("/devices/led", web::post().to(control_led_api))
+        // Templates
+        .route("/templates", web::get().to(list_templates_api))
+        .route("/templates", web::post().to(create_template_api))
+        .route("/templates/reorder", web::put().to(reorder_templates_api))
+        .route("/templates/{id}", web::get().to(get_template_api))
+        .route("/templates/{id}", web::put().to(update_template_api))
+        .route("/templates/{id}", web::delete().to(delete_template_api))
+        .route(
+            "/templates/{id}/components",
+            web::post().to(create_component_api),
+        )
+        // Components
+        .route("/components/{id}", web::put().to(update_component_api))
+        .route("/components/{id}", web::delete().to(delete_component_api))
+        // Managed devices
+        .route("/devices", web::get().to(list_devices_api))
+        .route("/devices", web::post().to(create_device_api))
+        .route("/devices/{id}", web::get().to(get_device_api))
+        .route("/devices/{id}", web::put().to(update_device_api))
+        .route("/devices/{id}", web::delete().to(delete_device_api))
+        .route(
+            "/devices/{id}/decommission",
+            web::post().to(decommission_device_api),
+        )
+        .route("/devices/{id}/readings", web::get().to(get_readings_api))
+        // OTA
+        .route(
+            "/devices/{id}/ota/build",
+            web::post().to(build_firmware_api),
+        )
+        .route(
+            "/devices/{id}/ota/upload",
+            web::post().to(upload_firmware_api),
+        )
+        .route("/devices/{id}/ota", web::post().to(trigger_ota_api))
+        .route("/devices/{id}/ota", web::get().to(ota_status_api))
+        .route(
+            "/firmware/{build_id}/binary",
+            web::get().to(download_firmware_api),
+        )
+        // Editable sketch + board registry
+        .route("/devices/{id}/sketch", web::get().to(get_sketch_api))
+        .route("/devices/{id}/sketch", web::put().to(save_sketch_api))
+        .route(
+            "/devices/{id}/sketch/merge-preview",
+            web::post().to(merge_preview_api),
+        )
+        .route(
+            "/devices/{id}/sketch/settings",
+            web::post().to(sketch_settings_api),
+        )
+        .route("/boards", web::get().to(boards_api))
+        // Commands (cross-room scenes)
+        .route("/commands", web::get().to(list_commands_api))
+        .route("/commands", web::post().to(create_command_api))
+        .route("/commands/{id}", web::put().to(update_command_api))
+        .route("/commands/{id}", web::delete().to(delete_command_api))
+        // Integrations
+        .route("/integrations/plugins", web::get().to(list_plugins_api))
+        .route(
+            "/integrations/all-devices",
+            web::get().to(list_all_integration_devices_api),
+        )
+        .route("/integrations", web::get().to(list_integrations_api))
+        .route("/integrations", web::post().to(create_integration_api))
+        .route(
+            "/integrations/{id}",
+            web::delete().to(delete_integration_api),
+        )
+        .route(
+            "/integrations/{id}/devices",
+            web::get().to(list_integration_devices_api),
+        )
+        .route(
+            "/integrations/{id}/sync",
+            web::post().to(sync_integration_api),
+        )
+        .route(
+            "/integrations/{id}/devices/{device_id}/room",
+            web::put().to(assign_device_room_api),
+        )
+        .route(
+            "/integrations/{id}/devices/{device_id}/command",
+            web::post().to(send_device_command_api),
+        )
+        .route(
+            "/rooms/{room_id}/integration-devices",
+            web::get().to(list_room_integration_devices_api),
+        )
+        .route(
+            "/rooms/{room_id}/integration-devices/order",
+            web::put().to(reorder_room_integration_devices_api),
+        )
+        // Sync (local-first clients)
+        .route("/sync/snapshot", web::get().to(snapshot_api))
+        .route("/sync/changes", web::get().to(changes_api))
+        .route("/sync/push", web::post().to(push_api))
+        // MQTT auth (internal — called by mosquitto-go-auth)
+        .route("/mqtt/auth", web::post().to(mqtt_auth_api))
+        .route("/mqtt/superuser", web::post().to(mqtt_superuser_api))
+        .route("/mqtt/acl", web::post().to(mqtt_acl_api));
 }
