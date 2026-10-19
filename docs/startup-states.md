@@ -154,11 +154,16 @@ deliberate restarts (`nvs_clear`, BLE re-provisioning). RGB and AC values are
 stored normalised (`#rrggbb`, the five AC fields), so an entry's size is
 bounded whatever the command payload carried.
 
+"Nothing driven" is saved as `{}`, never as a missing key, so the two cases stay
+apart: a missing key means a device that has never saved state (the first boot
+after upgrading from firmware without this), and on that boot alone the
+schedule applies as it used to.
+
 At boot, `esp_reset_reason()` decides what happens:
 
 | Reset | Examples | What the outputs do |
 |---|---|---|
-| **Warm** — the power never went away | OTA, `ESP.restart()`, crash, watchdog, reset pin | Return to the saved state, held against the schedule both at boot and at the NTP re-evaluation: a firmware update at 15:00 does not turn the lights off because a rule says `06:00`–`18:00` → `OFF`. |
+| **Warm** — the power never went away | OTA, `ESP.restart()`, crash, watchdog, reset pin | Return to the saved state, held against the schedule both at boot and at the NTP re-evaluation: a firmware update at 15:00 does not turn the lights off because a rule says `06:00`–`18:00` → `OFF`. A component with no saved value was never driven since the last cold boot, so it stays at its default — also held. |
 | **Cold** — the power was cut | power-on, brownout | Unchanged: defaults, then the schedule. The saved state is overwritten with what that produced, so a later OTA does not resurrect the state from before the cut. |
 
 Cold boots are deliberately left alone. Switching a heater or a pump back on,

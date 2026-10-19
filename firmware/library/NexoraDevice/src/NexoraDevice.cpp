@@ -778,7 +778,11 @@ void NexoraDevice::setLastState(size_t idx, const String& value) {
 }
 
 void NexoraDevice::restoreStates() {
-  if (_savedStates.length() == 0) return; // first boot, or nothing ever driven
+  // No entry at all: this device has never saved state — the first boot after
+  // upgrading from firmware that did not. Nothing to restore and nothing to
+  // hold, so the schedule applies as it used to. ("{}" is different: saved,
+  // with nothing driven since the last cold boot.)
+  if (_savedStates.length() == 0) return;
 
   JsonDocument doc;
   if (deserializeJson(doc, _savedStates)) {
@@ -790,6 +794,11 @@ void NexoraDevice::restoreStates() {
   for (size_t i = 0; i < _count; i++) {
     const Component& c = _components[i];
     if (!persistsState(c.type)) continue;
+    // Held whether or not there is a value to put back. A component missing
+    // from the save was never driven since the last cold boot, so its default
+    // *is* its last state — and a warm restart must not let a startup rule
+    // change it any more than one that was driven.
+    _restored[i] = true;
 
     JsonObjectConst entry = saved[c.key];
     if (entry.isNull()) continue;
@@ -806,7 +815,6 @@ void NexoraDevice::restoreStates() {
     } else if (!actuate(c, i, value)) {
       continue;
     }
-    _restored[i] = true;
     Serial.printf("[nexora] restored %s = %s\n", c.key.c_str(), value.c_str());
   }
 }
@@ -822,10 +830,11 @@ void NexoraDevice::persistStates() {
     entry["t"] = (int)c.type;
     entry["v"] = _lastState[i];
   }
-  // Nothing driven (a cold boot with no schedule): an empty entry, so the next
-  // warm restart has nothing to restore rather than something stale.
-  String out;
-  if (!doc.isNull()) serializeJson(doc, out);
+  // Nothing driven (a cold boot with no schedule) is saved as "{}", not as a
+  // missing key: the next warm restart then holds everything at its default
+  // instead of mistaking this for a device that has never saved state.
+  String out = "{}";
+  if (!doc.isNull()) { out = ""; serializeJson(doc, out); }
   // The common case after a restore: the state just re-derived is the one NVS
   // already holds. Skip the write.
   if (out == _savedStates) return;
@@ -835,8 +844,7 @@ void NexoraDevice::persistStates() {
     Serial.println("[nexora] state not saved: NVS unavailable");
     return;
   }
-  bool ok = out.length() == 0 ? prefs.remove(NVS_STATE_KEY)
-                              : prefs.putString(NVS_STATE_KEY, out) == out.length();
+  bool ok = prefs.putString(NVS_STATE_KEY, out) == out.length();
   prefs.end();
   if (!ok) {
     // Leave _savedStates as it was, so the next change (or flush) tries again
