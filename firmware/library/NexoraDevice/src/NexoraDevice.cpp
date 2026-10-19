@@ -48,6 +48,39 @@ static constexpr uint32_t WIFI_DOWN_BLE_THRESHOLD_MS = 60000;
 // One NexoraDevice per sketch (the normal case).
 static NexoraDevice* s_self = nullptr;
 
+// Last driven component state, so a restart comes back to it. Its own namespace,
+// like the clock: nvs_clear is a re-provisioning action, and what the lights
+// were doing is not a credential. One JSON string for the whole device —
+// `{"led":{"t":0,"v":"ON"}, ...}` — so a write is one NVS entry however many
+// components changed, and a component dropped from the sketch drops out of NVS
+// on the next save rather than lingering under a key of its own.
+static constexpr const char* NVS_STATE_NS  = "nexstate";
+static constexpr const char* NVS_STATE_KEY = "v1";
+
+// Did this reset leave the power on? Then nothing outside the chip changed and
+// the outputs should come back exactly as they were. Power-on and brownout are
+// the "power cut" case the startup schedule exists for. Anything else — OTA and
+// every other ESP.restart(), a crash, a watchdog, the reset pin — is warm.
+static const char* resetReasonName(esp_reset_reason_t r); // with the diagnostics below
+
+static bool isWarmReset(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON:
+    case ESP_RST_BROWNOUT:
+    case ESP_RST_UNKNOWN:
+      return false;
+    default:
+      return true;
+  }
+}
+
+// Components whose state is a value we drive and can drive again. Sensors are
+// read, not driven; a TV command is an action ("volume up"), not a state.
+static bool persistsState(ComponentType t) {
+  return t == ComponentType::Toggle || t == ComponentType::Dimmer
+      || t == ComponentType::Rgb    || t == ComponentType::AC;
+}
+
 // SHTC3 static state — sensor is read once per interval cycle and both the
 // temperature and humidity gauges pull from the cached values.
 #ifdef NEXORA_HAS_SHTC3
@@ -224,11 +257,26 @@ void NexoraDevice::begin() {
     }
   }
 
-  // Baked-in time-of-day states, applied off the restored clock. This runs even
-  // when the device is about to drop into BLE provisioning below: an unclaimed
-  // or de-provisioned device is exactly the one that most needs its lights to
-  // come on by itself.
+  // Put the outputs back. This runs even when the device is about to drop into
+  // BLE provisioning below: an unclaimed or de-provisioned device is exactly
+  // the one that most needs its lights to come on by itself.
+  //
+  // Who wins between the saved state and the baked-in time-of-day schedule
+  // depends on how the device went down:
+  //  - warm (OTA, a crash, a watchdog): the power never left, so the last state
+  //    the user chose is still the truth. Restore it and hold it against the
+  //    schedule — a firmware update at 15:00 must not turn the lights off just
+  //    because a rule says 06:00–18:00 → OFF.
+  //  - cold (power-on, brownout): this is what the schedule is for, and it
+  //    decides first. The saved state fills in only where it has no opinion.
+  // Nothing has been published yet, so the app never sees the defaults above:
+  // the first state it hears after a restart is the restored one.
+  const esp_reset_reason_t reset = esp_reset_reason();
+  const bool warm = isWarmReset(reset);
+  Serial.printf("[nexora] reset: %s (%s)\n", resetReasonName(reset), warm ? "warm" : "cold");
+  if (warm) restoreStates(/*warm=*/true);
   if (_schedule) _schedule->applyAtBoot();
+  if (!warm) restoreStates(/*warm=*/false);
 
   // ── Resolve credentials (NVS from BLE provisioning > compiled-in opts) ──────
   // All five fields are loaded here; NVS wins when present (set by NexoraBLEProv).
@@ -312,6 +360,9 @@ void NexoraDevice::loop() {
   // to keep happening while the link is down, since that checkpoint is what the
   // next cold boot reads.
   if (_schedule) _schedule->loop();
+  // Same reasoning: a state changed by a LAN command or a startup rule while
+  // the router is down still has to survive the next restart.
+  if (_statesDirty && millis() - _statesDirtyMs >= NEXORA_STATE_PERSIST_DELAY_MS) persistStates();
 
   // Wi-Fi gate — everything downstream needs the link. Non-blocking so a bare
   // board (or a flaky network) keeps running, blinking, and logging.
@@ -330,6 +381,7 @@ void NexoraDevice::loop() {
   if (!_wifiUp) onWifiConnected();
 
   if (_bleFallbackActive && _bleProv && _bleProv->poll()) {
+    persistStates();
     delay(500);
     ESP.restart();
   }
@@ -542,6 +594,7 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
     prefs.begin(NVS_NS, false);
     prefs.clear();
     prefs.end();
+    persistStates();
     delay(500);
     ESP.restart();
     return;
@@ -599,7 +652,7 @@ bool NexoraDevice::actuate(const Component& c, size_t idx, const String& value) 
     case ComponentType::Toggle: {
       bool on = (value == "ON");
       digitalWrite(c.pin, (on != c.activeLow) ? HIGH : LOW);
-      _lastState[idx] = on ? "ON" : "OFF";
+      setLastState(idx, on ? "ON" : "OFF");
       publishState(c.key, _lastState[idx]); // echo for the app
       return true;
     }
@@ -607,7 +660,7 @@ bool NexoraDevice::actuate(const Component& c, size_t idx, const String& value) 
     case ComponentType::Dimmer: {
       int pct = constrain(value.toInt(), 0, 100);
       analogWrite(c.pin, map(pct, 0, 100, 0, 255));
-      _lastState[idx] = String(pct);
+      setLastState(idx, String(pct));
       publishState(c.key, _lastState[idx]); // echo for the app
       return true;
     }
@@ -618,7 +671,7 @@ bool NexoraDevice::actuate(const Component& c, size_t idx, const String& value) 
       analogWrite(c.pin,  (hex >> 16) & 0xFF);
       analogWrite(c.pinG, (hex >> 8)  & 0xFF);
       analogWrite(c.pinB, hex & 0xFF);
-      _lastState[idx] = value;
+      setLastState(idx, value);
       publishState(c.key, value); // echo for the app
       return true;
     }
@@ -627,7 +680,7 @@ bool NexoraDevice::actuate(const Component& c, size_t idx, const String& value) 
       // Whole AC state arrives as one JSON message → one IR frame (one beep).
       AcState s;
       if (!parseAcState(value, s)) return false;
-      _lastState[idx] = value;
+      setLastState(idx, value);
       if (c.ac) c.ac(s);   // user-supplied IR transmission
       echoAc(c, s);        // echo individual state topics for the app
       return true;
@@ -654,6 +707,91 @@ bool NexoraDevice::applyState(const String& key, const String& value) {
 bool NexoraDevice::userCommanded(const String& key) const {
   int idx = indexOf(key);
   return idx >= 0 && _userCommanded[idx];
+}
+
+bool NexoraDevice::restoredAtBoot(const String& key) const {
+  int idx = indexOf(key);
+  return idx >= 0 && _restored[idx];
+}
+
+// ── State persistence ─────────────────────────────────────────────────────────
+
+void NexoraDevice::setLastState(size_t idx, const String& value) {
+  if (_lastState[idx] == value) return;
+  _lastState[idx] = value;
+  _statesDirty = true;
+  _statesDirtyMs = millis();
+}
+
+void NexoraDevice::restoreStates(bool warm) {
+  {
+    Preferences prefs;
+    if (prefs.begin(NVS_STATE_NS, true)) {
+      _savedStates = prefs.getString(NVS_STATE_KEY, "");
+      prefs.end();
+    }
+  }
+  if (_savedStates.length() == 0) return; // first boot, or nothing ever driven
+
+  JsonDocument doc;
+  if (deserializeJson(doc, _savedStates)) {
+    Serial.println("[nexora] saved state unreadable; ignoring");
+    return;
+  }
+  JsonObjectConst saved = doc.as<JsonObjectConst>();
+
+  for (size_t i = 0; i < _count; i++) {
+    const Component& c = _components[i];
+    if (!persistsState(c.type)) continue;
+    // Cold boot: a component the schedule already drove keeps that value.
+    if (!warm && _lastState[i].length() > 0) continue;
+
+    JsonObjectConst entry = saved[c.key];
+    if (entry.isNull()) continue;
+    // A rebuilt sketch can reuse a key for a different kind of component, and
+    // "ON" means nothing to a dimmer. Same type or nothing.
+    if ((entry["t"] | -1) != (int)c.type) continue;
+    String value = entry["v"] | "";
+    if (value.length() == 0) continue;
+
+    if (c.type == ComponentType::AC) {
+      // Memory only, never an IR frame. Across a warm restart the AC unit kept
+      // its own state and re-sending it would just beep; across a power cut it
+      // probably lost power too, and we cannot tell what it is doing now.
+      if (!warm) continue;
+      _lastState[i] = value;
+    } else if (!actuate(c, i, value)) {
+      continue;
+    }
+    _restored[i] = warm;
+    Serial.printf("[nexora] restored %s = %s\n", c.key.c_str(), value.c_str());
+  }
+}
+
+void NexoraDevice::persistStates() {
+  _statesDirty = false;
+
+  JsonDocument doc;
+  for (size_t i = 0; i < _count; i++) {
+    const Component& c = _components[i];
+    if (!persistsState(c.type) || _lastState[i].length() == 0) continue;
+    JsonObject entry = doc[c.key].to<JsonObject>();
+    entry["t"] = (int)c.type;
+    entry["v"] = _lastState[i];
+  }
+  if (doc.isNull()) return; // nothing driven yet; keep whatever is saved
+
+  String out;
+  serializeJson(doc, out);
+  // The common case after a restore: the state just re-derived is the one NVS
+  // already holds. Skip the write.
+  if (out == _savedStates) return;
+
+  Preferences prefs;
+  if (!prefs.begin(NVS_STATE_NS, false)) return;
+  prefs.putString(NVS_STATE_KEY, out);
+  prefs.end();
+  _savedStates = out;
 }
 
 void NexoraDevice::republishStates() {

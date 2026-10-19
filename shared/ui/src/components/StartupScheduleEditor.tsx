@@ -66,9 +66,10 @@ export default function StartupScheduleEditor({
     <div style={sectionStyle}>
       <label style={labelStyle}>WHEN IT POWERS ON</label>
       <p style={helpStyle}>
-        Checked once at boot, in order — the first window that contains the
-        current time wins. Baked into the firmware, so it works with the network
-        down.
+        Checked when the power comes back, in order — the first window that
+        contains the current time wins. Baked into the firmware, so it works
+        with the network down. A restart that keeps the power on, like a
+        firmware update, leaves the output as it was.
       </p>
 
       {value.rules.map((rule, i) => {
@@ -119,7 +120,7 @@ export default function StartupScheduleEditor({
       <p style={helpStyle}>
         {value.fallback
           ? 'Used outside every window above, and on a first-ever boot when the device has never known the time.'
-          : 'Nothing set — outside those windows the output stays off, as it is on any cold boot.'}
+          : 'Nothing set — outside those windows the output goes back to how it was before the power went out.'}
       </p>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 14 }}>
         {value.fallback ? (

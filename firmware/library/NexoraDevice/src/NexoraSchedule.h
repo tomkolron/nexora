@@ -42,6 +42,14 @@
 // since boot. Someone who reached for a physical switch, the app, or a LAN
 // command has expressed an intent more current than any baked-in rule, and
 // re-applying over the top of it would look like the device fighting them.
+//
+// ## Warm restarts
+//
+// None of this is for a restart that did not cut the power — an OTA update, a
+// crash, a watchdog. NexoraDevice restores the last driven state from NVS on
+// those and marks it held (NexoraDevice::restoredAtBoot), and the schedule
+// skips held components both at boot and after NTP. On a cold boot the schedule
+// goes first and the saved state only fills in where it has no opinion.
 
 #include "NexoraConfig.h"
 
