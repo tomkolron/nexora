@@ -13,6 +13,9 @@
 #include "NexoraSchedule.h"
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
+#include <vector>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 namespace nexora {
 
@@ -69,6 +72,13 @@ public:
   // whenever the app's debug panel asks for it (a "debug" message).
   void publishSystemInfo();
 
+  // Thread-safe variants of publishState()/publishLog() for code running on
+  // its own FreeRTOS task (e.g. a cloud-AC worker): PubSubClient may only be
+  // touched from loop(), so these queue the message and loop() sends it once
+  // the broker is connected. Bounded — the oldest entries go when it's full.
+  void postState(const String& key, const String& value, bool retain = true);
+  void postLog(const String& msg);
+
   PubSubClient& mqtt() { return _client; }
   const DeviceOptions& options() const { return _opts; }
 
@@ -124,6 +134,8 @@ private:
   void readSensors();
   float readSensor(const Component& c);
 
+  void flushOutbox();         // sends what postState()/postLog() queued
+
   void setLed(bool on);
   void updateStatusLed();
   void startBleFallback();
@@ -149,6 +161,9 @@ private:
   NexoraBridge*    _bridge = nullptr;
   NexoraLan*       _lan = nullptr;
   NexoraSchedule*  _schedule = nullptr;
+  struct Outgoing { String key; String value; bool retain; bool log; };
+  std::vector<Outgoing> _outbox;            // guarded by _outboxLock
+  SemaphoreHandle_t _outboxLock = nullptr;
   PhysicalButton   _buttons[NEXORA_MAX_COMPONENTS];
   size_t           _buttonCount = 0;
   // Parallel to _components. _lastState is the value last driven onto the

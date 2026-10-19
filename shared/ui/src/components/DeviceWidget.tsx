@@ -6,7 +6,7 @@ import SensorChart from '@/components/SensorChart';
 import Slider from './Slider';
 import {
   AC_FANS, AC_MODES, AC_SWINGS, AC_TEMP_MAX, AC_TEMP_MIN, AcState,
-  acCommandPayload, readAcState,
+  acCommandPayload, readAcState, acCloudIssue,
 } from '@/lib/ac';
 
 export function parseComponentColor(config: string): string {
@@ -198,6 +198,8 @@ export default function DeviceWidget({ component, state, getState, connected, on
   const acMode = ac.mode;
   const acFan  = ac.fan;
   const acSwing = ac.swing;
+  // Cloud ACs (AUX) report their cloud link; null when fine or not a cloud AC.
+  const acIssue = acCloudIssue(getState?.(`${base}/cloud`));
 
   // TV sub-state
   const tvOn  = (getState?.(`${base}/power`) ?? 'OFF') === 'ON';
@@ -231,6 +233,15 @@ export default function DeviceWidget({ component, state, getState, connected, on
   // ── Panel contents ──────────────────────────────────────────────────────────
   const acPanelContent = (
     <>
+      {acIssue && (
+        <div style={{
+          padding: '10px 14px', borderRadius: 12, marginBottom: 14,
+          background: 'rgba(251,191,36,0.10)', border: '2px solid rgba(251,191,36,0.45)',
+          fontSize: 13, fontWeight: 600, color: '#fbbf24',
+        }}>
+          {acIssue}
+        </div>
+      )}
       {/* Power row */}
       <div style={{
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
@@ -395,8 +406,8 @@ export default function DeviceWidget({ component, state, getState, connected, on
             <IconSwatch icon={<AcIcon size={20} />} />
             <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
               <span style={{ fontSize: 15, fontWeight: 700, color: '#e8eaf0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{component.label}</span>
-              <span style={{ fontSize: 12, fontWeight: 600, color: '#8a919d' }}>
-                {acOn ? `${acTemp}°C · ${acMode}` : 'Off'}
+              <span style={{ fontSize: 12, fontWeight: 600, color: acIssue ? '#fbbf24' : '#8a919d', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {acIssue ?? (acOn ? `${acTemp}°C · ${acMode}` : 'Off')}
               </span>
             </div>
             <button onClick={toggleAcPower} style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer' }}>
