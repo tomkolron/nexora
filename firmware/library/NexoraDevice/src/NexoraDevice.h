@@ -131,10 +131,9 @@ private:
   bool actuate(const Component& c, size_t idx, const String& value);
   int  indexOf(const String& key) const; // -1 when unknown
   void republishStates();
-  // Drive components back to the state saved in NVS. `warm` = the reset did not
-  // cut the power (see begin()); then every saved state is restored and held
-  // against the schedule. Otherwise only components the schedule left alone are.
-  void restoreStates(bool warm);
+  // Drive components back to the state saved in NVS and hold them against the
+  // startup schedule. Warm resets only — see begin().
+  void restoreStates();
   // The one writer of _lastState: records the change and schedules a save.
   void setLastState(size_t idx, const String& value);
 

@@ -48,8 +48,8 @@
 // None of this is for a restart that did not cut the power — an OTA update, a
 // crash, a watchdog. NexoraDevice restores the last driven state from NVS on
 // those and marks it held (NexoraDevice::restoredAtBoot), and the schedule
-// skips held components both at boot and after NTP. On a cold boot the schedule
-// goes first and the saved state only fills in where it has no opinion.
+// skips held components both at boot and after NTP. A cold boot (power-on,
+// brownout) is untouched by that: defaults, then this schedule, as always.
 
 #include "NexoraConfig.h"
 

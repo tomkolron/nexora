@@ -18,9 +18,7 @@ on*:
   night); `from == to` means all day. Checked in order, first match wins.
 - **Otherwise** — the state used outside every window, and on a first-ever boot
   when the device has never known the time. Optional; with none set the output
-  returns to its last state (see [Restarts keep the last state](#restarts-keep-the-last-state)),
-  or stays off if it has never been set. Set it to `OFF` for a component that
-  should always come back off after a power cut.
+  stays off, as it would on any cold boot.
 
 AC and TV components are not offered: their state is a whole IR frame rather
 than a value, and nothing about a power cut makes an air conditioner's last
@@ -144,39 +142,54 @@ resolving credentials. Two consequences worth knowing:
 
 ## Restarts keep the last state
 
-Every toggle, dimmer, RGB and AC value the device drives — from the app, a LAN
-command, or a startup rule — is saved to NVS (namespace `nexstate`, one JSON
-string for the whole device) about two seconds after it last changed
-(`NEXORA_STATE_PERSIST_DELAY_MS`), so dragging a dimmer is one flash write, not
-fifty. A write that would store what NVS already holds is skipped. OTA flushes
-the pending save before it restarts into the new image, as do the other
-deliberate restarts (`nvs_clear`, BLE re-provisioning).
+A restart that does not cut the power — an OTA update above all — must not
+change what the outputs are doing. So every toggle, dimmer, RGB and AC value
+the device drives (from the app, a LAN command, or a startup rule) is saved to
+NVS (namespace `nexstate`, one JSON string for the whole device) about two
+seconds after it last changed (`NEXORA_STATE_PERSIST_DELAY_MS`), so dragging a
+dimmer is one flash write, not fifty. A write that would store what NVS already
+holds is skipped; a failed write is logged and retried on the next change. OTA
+flushes the pending save before it restarts into the new image, as do the other
+deliberate restarts (`nvs_clear`, BLE re-provisioning). RGB and AC values are
+stored normalised (`#rrggbb`, the five AC fields), so an entry's size is
+bounded whatever the command payload carried.
 
-At boot, `esp_reset_reason()` decides who wins between that saved state and the
-schedule:
+At boot, `esp_reset_reason()` decides what happens:
 
 | Reset | Examples | What the outputs do |
 |---|---|---|
-| **Warm** — the power never went away | OTA, `ESP.restart()`, crash, watchdog, reset pin | Return to the saved state. Held against the schedule, both at boot and at the NTP re-evaluation: a firmware update at 15:00 does not turn the lights off because a rule says `06:00`–`18:00` → `OFF`. |
-| **Cold** — the power was cut | power-on, brownout | The schedule decides first, as above. Components it has no opinion on (no matching window, no *Otherwise*) return to the saved state. |
+| **Warm** — the power never went away | OTA, `ESP.restart()`, crash, watchdog, reset pin | Return to the saved state, held against the schedule both at boot and at the NTP re-evaluation: a firmware update at 15:00 does not turn the lights off because a rule says `06:00`–`18:00` → `OFF`. |
+| **Cold** — the power was cut | power-on, brownout | Unchanged: defaults, then the schedule. The saved state is overwritten with what that produced, so a later OTA does not resurrect the state from before the cut. |
 
-This happens with the pins, before Wi-Fi and before anything is published, so
-the first state the app hears after a restart is the restored one — no flicker
-to "off" while the device comes back. The device then republishes it on MQTT
+Cold boots are deliberately left alone. Switching a heater or a pump back on,
+unattended, hours after the mains failed is not something to do without the
+user asking — and the startup schedule is how they ask. Brownout is cold for a
+second reason: a relay switching on is a classic cause of one on a weak supply,
+and restoring it would brown out again, forever.
+
+The warm path has a crash-loop guard of its own. A flag in RTC no-init memory is
+set just before restoring and cleared once the device has been up
+`NEXORA_RESTORE_GUARD_MS` (15 s). If the next boot finds it still set and the
+reset was not a deliberate `ESP.restart()`, the restored state may be what is
+crashing the device, so that boot leaves the outputs at their defaults and the
+device stays reachable over MQTT and OTA.
+
+The restore happens with the pins, before Wi-Fi and before anything is
+published, so the first state the app hears after an update is the restored one
+— no flicker to "off" while the device comes back. It then republishes on MQTT
 connect as before, which also overwrites any stale retained value.
 
 Why on the device rather than the backend re-sending the state it has in
 `device_states`: commands are not retained, the backend is not on the LAN path,
-and a device restored from its own flash is right with the router down and
-with the last LAN or button change the backend never saw. A rebuilt sketch that
-reuses a key for a different component type ignores the saved value (`"ON"`
-means nothing to a dimmer); a component removed from the sketch drops out of
-NVS on the next save.
+and a device restored from its own flash is right with the router down and with
+the last LAN change the backend never saw. A rebuilt sketch that reuses a key
+for a different component type ignores the saved value (`"ON"` means nothing to
+a dimmer); a component removed from the sketch drops out of NVS on the next
+save.
 
 AC is restored to memory only — the state is republished, but no IR frame is
-sent. Across a warm restart the unit kept its own state and re-sending it would
-just beep; across a power cut it probably lost power too, so nothing is claimed.
-TVs have no state to restore.
+sent, because across a warm restart the unit kept its own state and re-sending
+it would just beep. TVs have no state to restore.
 
 ## Limits
 

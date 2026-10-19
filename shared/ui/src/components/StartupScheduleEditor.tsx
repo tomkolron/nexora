@@ -120,7 +120,7 @@ export default function StartupScheduleEditor({
       <p style={helpStyle}>
         {value.fallback
           ? 'Used outside every window above, and on a first-ever boot when the device has never known the time.'
-          : 'Nothing set — outside those windows the output goes back to how it was before the power went out.'}
+          : 'Nothing set — outside those windows the output stays off, as it is on any cold boot.'}
       </p>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 14 }}>
         {value.fallback ? (
