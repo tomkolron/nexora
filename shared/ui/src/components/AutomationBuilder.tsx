@@ -127,11 +127,15 @@ export default function AutomationBuilder({
   const sentence = describeAutomation(input, people, byKey, undefined, undefined, timezone);
 
   const save = async () => {
-    if (problem) { setError(problem); return; }
+    // Rebuilt now, not at the last render: a "once at 22:00" must point at the
+    // next 22:00 from the moment of saving, even if the sheet sat open a while.
+    const fresh = toInput(draft, byKey, timezone);
+    const err = draftError(fresh);
+    if (err) { setError(err); return; }
     setSaving(true);
     setError(null);
     try {
-      const saved = editing ? await updateAutomation(editing.id, input) : await createAutomation(input);
+      const saved = editing ? await updateAutomation(editing.id, fresh) : await createAutomation(fresh);
       onSaved(saved);
     } catch (e) {
       setError(apiError(e));

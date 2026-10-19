@@ -6,11 +6,11 @@
 //                     on/off switch, "Test now", Edit and Delete.
 //   People tab      — whose phones count, the Wi-Fi watcher, leaving delay.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ManagedDevice } from '@/lib/api';
 import {
   apiError, Automation, browserTimezone, deleteAutomation, describeAutomation, describeCountdown,
-  describeInstant, getAutomationSettings, isTimer, listServerDevices, loadSwitchTargets, runAutomation,
+  describeInstant, isTimer, listServerDevices, loadSwitchTargets, runAutomation,
   saveAutomationSettings, setAutomationEnabled, SwitchTarget, useAutomations, useAutomationSettings, usePeople,
 } from '../lib/automations';
 import AutomationBuilder, { BuilderPreset } from './AutomationBuilder';
@@ -31,25 +31,16 @@ export default function AutomationsView() {
   const { people, reload: reloadPeople } = usePeople();
   const [targets, setTargets] = useState<SwitchTarget[]>([]);
   const [devices, setDevices] = useState<ManagedDevice[]>([]);
-  const { settings, setSettings } = useAutomationSettings();
+  const { settings, setSettings, reload: reloadSettings } = useAutomationSettings();
   const [tab, setTab] = useState<Tab>('rules');
   const [builder, setBuilder] = useState<{ open: boolean; editing: Automation | null; preset?: BuilderPreset }>({ open: false, editing: null });
   const [error, setError] = useState<string | null>(null);
   const [tested, setTested] = useState<string | null>(null);
 
-  const loadSettings = useCallback(() => getAutomationSettings().then(s => {
-    // First visit (or a server still on UTC): adopt this browser's timezone,
-    // so "18:00" means 6 PM where the user lives.
-    const tz = browserTimezone();
-    if (s.timezone === 'UTC' && tz !== 'UTC') return saveAutomationSettings({ timezone: tz }).then(setSettings);
-    setSettings(s);
-  }).catch(e => setError(apiError(e))), []); // eslint-disable-line react-hooks/exhaustive-deps
-
   useEffect(() => {
     loadSwitchTargets().then(setTargets).catch(e => setError(apiError(e)));
     listServerDevices().then(setDevices).catch(() => {});
-    loadSettings();
-  }, [loadSettings]);
+  }, []);
 
   const tz = settings?.timezone;
   const deviceTz = browserTimezone();
@@ -212,7 +203,7 @@ export default function AutomationsView() {
           people={people}
           settings={settings}
           devices={devices}
-          onChanged={() => { reloadPeople(); loadSettings(); }}
+          onChanged={() => { reloadPeople(); reloadSettings(); }}
         />
       )}
 

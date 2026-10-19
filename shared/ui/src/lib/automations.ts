@@ -70,7 +70,10 @@ export type Neighbor = {
 };
 
 export type AutomationSettings = {
+  /** IANA zone the server evaluates clock times in ("UTC" until set). */
   timezone: string;
+  /** False until some client chose a timezone. */
+  timezone_set: boolean;
   away_after_minutes: number;
   scanner_device_ids: string[];
   last_scan_at: string | null;
@@ -125,9 +128,21 @@ export function useAutomations(enabled = true) {
 
 export const SETTINGS_KEY = '/automations/settings';
 
+/**
+ * Settings, adopting this browser's timezone the first time any screen asks
+ * for them — so a quick "turn off at 22:00" from the Home screen means 22:00
+ * where the user is, not on the server, even before the Automations page has
+ * ever been opened.
+ */
+export async function getSettingsAdoptingTimezone(): Promise<AutomationSettings> {
+  const s = await getAutomationSettings();
+  if (s.timezone_set) return s;
+  return saveAutomationSettings({ timezone: browserTimezone() });
+}
+
 export function useAutomationSettings(enabled = true) {
   const { data, mutate } = useSWR<AutomationSettings>(
-    enabled ? SETTINGS_KEY : null, getAutomationSettings, { shouldRetryOnError: false },
+    enabled ? SETTINGS_KEY : null, getSettingsAdoptingTimezone, { shouldRetryOnError: false },
   );
   return { settings: data ?? null, setSettings: (s: AutomationSettings) => mutate(s, { revalidate: false }), reload: () => mutate() };
 }
@@ -354,12 +369,13 @@ export function describeTrigger(t: Trigger, people: Person[], now: Date = new Da
   }
 }
 
-/** "after 6:00 PM" / "before 7:00 AM" / "between 10:00 PM and 6:00 AM". */
+/** "between 6:00 PM and midnight" / "between 10:00 PM and 6:00 AM". */
 export function describeWindow(w: TimeWindow, hour12?: boolean): string {
+  // Spell out both ends: "after 6 PM" would hide that the window closes at
+  // midnight, and an arrival at 00:30 doesn't count.
   if (w.from === w.to) return 'at any time';
-  if (w.to === '00:00') return `after ${formatClock(w.from, hour12)}`;
-  if (w.from === '00:00') return `before ${formatClock(w.to, hour12)}`;
-  return `between ${formatClock(w.from, hour12)} and ${formatClock(w.to, hour12)}`;
+  const end = (t: string) => (t === '00:00' ? 'midnight' : formatClock(t, hour12));
+  return `between ${end(w.from)} and ${end(w.to)}`;
 }
 
 export function describeCondition(c: Condition, hour12?: boolean): string {

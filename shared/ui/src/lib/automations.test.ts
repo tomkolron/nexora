@@ -29,7 +29,7 @@ describe('plain-language descriptions', () => {
       condition: { window: { from: '18:00', to: '00:00' } },
       actions: [{ target: porch.target, state: 'on' }],
     }, [tom], targets, undefined, true);
-    expect(porchRule).toEqual({ when: 'When Tom arrives home after 6:00 PM', then: 'Turn on Porch light' });
+    expect(porchRule).toEqual({ when: 'When Tom arrives home between 6:00 PM and midnight', then: 'Turn on Porch light' });
 
     const livingRule = describeAutomation({
       trigger: { type: 'arrive', who: { kind: 'anyone' } },
@@ -53,8 +53,8 @@ describe('plain-language descriptions', () => {
   });
 
   it('describes windows, including ones that wrap midnight', () => {
-    expect(describeWindow({ from: '18:00', to: '00:00' }, true)).toBe('after 6:00 PM');
-    expect(describeWindow({ from: '00:00', to: '07:00' }, true)).toBe('before 7:00 AM');
+    expect(describeWindow({ from: '18:00', to: '00:00' }, true)).toBe('between 6:00 PM and midnight');
+    expect(describeWindow({ from: '00:00', to: '07:00' }, true)).toBe('between midnight and 7:00 AM');
     expect(describeWindow({ from: '22:00', to: '06:00' }, true)).toBe('between 10:00 PM and 6:00 AM');
     expect(describeWindow({ from: '00:00', to: '00:00' }, true)).toBe('at any time');
   });

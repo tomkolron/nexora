@@ -26,7 +26,9 @@ export function DeviceTimerSheet({ open, onClose, target, name }: {
 }) {
   const { automations, reload } = useAutomations(open);
   const { people } = usePeople(open);
-  const tz = useAutomationSettings(open).settings?.timezone;
+  // Resolves (and, first time, adopts the browser's zone) before "at" is usable.
+  const settings = useAutomationSettings(open).settings;
+  const tz = settings?.timezone;
   const [state, setState] = useState<Power>('off');
   const [at, setAt] = useState('22:00');
   const [busy, setBusy] = useState(false);
@@ -81,7 +83,7 @@ export function DeviceTimerSheet({ open, onClose, target, name }: {
           <Label>…OR AT</Label>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
             <TimeInput label="At" value={at} onChange={setAt} />
-            <Button kind="primary" disabled={busy} onClick={addAt}>Set for {describeInstant(nextLocalTime(at, undefined, tz), undefined, undefined, tz)}</Button>
+            <Button kind="primary" disabled={busy || !settings} onClick={addAt}>Set for {describeInstant(nextLocalTime(at, undefined, tz), undefined, undefined, tz)}</Button>
           </div>
         </div>
         {error && <Note tone="error">{error}</Note>}
