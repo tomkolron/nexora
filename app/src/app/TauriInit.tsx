@@ -9,7 +9,9 @@ import { storeSessionToken, getSessionToken } from '@/lib/mobileSession';
 import { setupTauriMutations } from '@/lib/localMutations';
 import { useGetUser } from '@/lib/api';
 import { mutate } from 'swr';
-import { SIGNED_IN_EVENT, takeReturnPath } from '@nexora/ui/lib/auth';
+import {
+  GOOGLE_LINK_CODE_PREFIX, GOOGLE_LINK_RESULT_EVENT, SIGNED_IN_EVENT, completeGoogleLink, takeReturnPath,
+} from '@nexora/ui/lib/auth';
 import { useMqtt } from '@/hooks/useMqtt';
 
 // Wire up local-first mutation adapter once at module load.
@@ -69,6 +71,14 @@ export default function TauriInit() {
     window.addEventListener(SIGNED_IN_EVENT, onSignedIn);
 
     async function handleCode(code: string) {
+      if (code.startsWith(GOOGLE_LINK_CODE_PREFIX)) {
+        // Connect Google (from the profile): finished with this app's own
+        // session, never by signing in.
+        const result = await completeGoogleLink(code);
+        router.replace(takeReturnPath() ?? '/profile');
+        window.dispatchEvent(new CustomEvent(GOOGLE_LINK_RESULT_EVENT, { detail: result }));
+        return;
+      }
       const baseCandidates: string[] = [];
       if (apiBase) baseCandidates.push(apiBase);
       if (apiBase && apiBase.includes('localhost')) {

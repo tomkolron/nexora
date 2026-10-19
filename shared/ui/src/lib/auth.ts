@@ -19,7 +19,11 @@ const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
 /** Fired on window after a password sign-in on native, so the app can sync. */
 export const SIGNED_IN_EVENT = 'nexora:signed-in';
 
-type SessionResponse = { token: string; user: { id: string; name: string; email: string } };
+type SessionResponse = {
+  token: string;
+  user: { id: string; name: string; email: string };
+  device_token?: string;
+};
 
 /** The server's user-facing message for a failed auth request. */
 export function authErrorMessage(err: unknown, fallback = 'Something went wrong. Try again.'): string {
@@ -46,9 +50,37 @@ export const OAUTH_ERROR_MESSAGES: Record<string, string> = {
   google_email_mismatch:
     'Your Google account must use the same email as your Nexora account. Choose that Google account and try again.',
   link_expired: 'That request to connect Google expired. Try again.',
+  link_session_mismatch:
+    'Connecting Google has to be finished where it was started, while signed in to that Nexora account. Press Connect again from your profile.',
+  link_unsupported: 'Connect Google from the Nexora app or website.',
   google_email_unverified:
     "Your Google account's email address isn't verified. Verify it with Google, or sign up with email and password instead.",
 };
+
+// Device token: proof that this device signed in to an email before, which
+// exempts it from the per-email brute-force slowdown (see the backend's
+// login_throttle). Not a credential. The web app gets it as an httpOnly
+// cookie; the native app keeps it here and sends it with each sign-in.
+const DEVICE_TOKEN_KEY = 'nexora:device-tokens';
+
+function deviceTokens(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(DEVICE_TOKEN_KEY) ?? '{}') as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+function rememberDeviceToken(email: string, token: string | undefined) {
+  if (!isNative() || !token) return;
+  try {
+    localStorage.setItem(DEVICE_TOKEN_KEY, JSON.stringify({ ...deviceTokens(), [email]: token }));
+  } catch {
+    /* storage unavailable: the device just isn't remembered */
+  }
+}
+
+const deviceTokenFor = (email: string) => (isNative() ? deviceTokens()[email] : undefined);
 
 async function adoptSession(token: string) {
   if (isNative()) await storeSessionToken(token);
@@ -60,7 +92,12 @@ async function clearApiCache() {
 }
 
 export async function loginWithPassword(email: string, password: string): Promise<void> {
-  const res = await api.post<SessionResponse>('/auth/login', { email: email.trim(), password });
+  const res = await api.post<SessionResponse>('/auth/login', {
+    email: email.trim(),
+    password,
+    device_token: deviceTokenFor(email.trim().toLowerCase()),
+  });
+  rememberDeviceToken(res.data.user.email, res.data.device_token);
   await adoptSession(res.data.token);
   await clearApiCache();
 }
@@ -71,6 +108,7 @@ export async function signupWithPassword(name: string, email: string, password: 
     email: email.trim(),
     password,
   });
+  rememberDeviceToken(res.data.user.email, res.data.device_token);
   await adoptSession(res.data.token);
   await clearApiCache();
 }
@@ -94,10 +132,30 @@ export async function updateProfileName(name: string): Promise<string> {
   return res.data.name;
 }
 
-/** A short-lived token for `/auth/google/login?link=…` (connect Google). */
+/** A single-use id for `/auth/google/login?link=…` (connect Google). */
 export async function createGoogleLink(): Promise<string> {
   const res = await api.post<{ link: string }>('/users/me/google/link');
   return res.data.link;
+}
+
+/** Codes with this prefix finish connecting Google instead of signing in. */
+export const GOOGLE_LINK_CODE_PREFIX = 'link-';
+/** Fired on window with `{ ok: boolean; message: string }` after a native link attempt. */
+export const GOOGLE_LINK_RESULT_EVENT = 'nexora:google-link-result';
+export type GoogleLinkResult = { ok: boolean; message: string };
+
+/**
+ * Native apps: finish connecting Google with the code the OAuth callback
+ * sent back. It only works for the account this app is signed in to.
+ */
+export async function completeGoogleLink(code: string): Promise<GoogleLinkResult> {
+  try {
+    await api.post('/users/me/google/link/complete', { code });
+    await mutate('/users/me');
+    return { ok: true, message: 'Google connected.' };
+  } catch (err) {
+    return { ok: false, message: authErrorMessage(err, "Connecting Google didn't finish. Try again.") };
+  }
 }
 
 // ── Where to go after the next sign-in ────────────────────────────────────────

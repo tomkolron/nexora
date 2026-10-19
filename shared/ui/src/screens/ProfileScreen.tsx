@@ -10,7 +10,8 @@ import { useGetUser, type User } from '@/lib/api';
 import { googleAuthOpensBrowser, startGoogleAuth } from '@/lib/googleAuth';
 import {
   OAUTH_ERROR_MESSAGES, authErrorCode, authErrorMessage, changePassword, createGoogleLink,
-  setReturnPath, signOut, signOutEverywhere, updateProfileName,
+  GOOGLE_LINK_RESULT_EVENT, setReturnPath, signOut, signOutEverywhere, updateProfileName,
+  type GoogleLinkResult,
 } from '../lib/auth';
 import { mutate } from 'swr';
 import { PASSWORD_MAX_LENGTH, passwordProblem } from '../lib/passwordPolicy';
@@ -256,6 +257,17 @@ function SignInMethods({ user }: { user: User }) {
       document.removeEventListener('visibilitychange', onReturn);
     };
   }, [awaitingBrowser, google, user.email]);
+
+  // The Tauri app reports how the link went once the browser hands back.
+  useEffect(() => {
+    const onResult = (e: Event) => {
+      const { ok, message } = (e as CustomEvent<GoogleLinkResult>).detail;
+      setAwaitingBrowser(false);
+      setMsg({ kind: ok ? 'success' : 'error', text: message });
+    };
+    window.addEventListener(GOOGLE_LINK_RESULT_EVENT, onResult);
+    return () => window.removeEventListener(GOOGLE_LINK_RESULT_EVENT, onResult);
+  }, []);
 
   const connectGoogle = async () => {
     if (linking) return;
