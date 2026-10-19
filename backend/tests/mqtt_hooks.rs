@@ -9,12 +9,16 @@ use std::sync::Mutex;
 use common::*;
 use serde_json::json;
 
-/// The hooks read MQTT_USER / MQTT_PASSWORD per request, so tests that change
-/// them run one at a time.
+/// The hooks read MQTT_USER / MQTT_PASSWORD per request, and changing the
+/// environment while another thread reads it is undefined behaviour. Every test
+/// in this binary holds this lock for its whole run, including ones that never
+/// change the variables, since they still read the environment (the session
+/// key when minting tokens).
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn set_internal(user: Option<&str>, pass: Option<&str>) {
-    // SAFETY: serialized by ENV_LOCK; no other test in this binary reads these.
+    // SAFETY: the caller holds ENV_LOCK, and every test in this binary does, so
+    // no other thread is reading the environment.
     unsafe {
         match user {
             Some(u) => std::env::set_var("MQTT_USER", u),
@@ -194,6 +198,7 @@ async fn only_the_internal_user_is_superuser() {
 
 #[actix_web::test]
 async fn acl_confines_each_user_to_their_own_home_topics() {
+    let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = Ctx::new();
     let app = app!(ctx);
     let acl = |user: &str, topic: &str| json!({"username": user, "topic": topic, "acc": 3});
