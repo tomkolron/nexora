@@ -25,9 +25,10 @@ One table, `automations`, holds both kinds. Each row is a sentence:
 `who` is `anyone`, `everyone` (first person to arrive at an empty home / last to
 leave), or a specific `person`. Days are 0 = Monday … 6 = Sunday. Times are
 `HH:MM` in the user's IANA timezone (`automation_settings.timezone`, NULL until
-set; the first screen that loads the settings — the Automations page or a
-light's timer sheet — adopts the browser's, and the page warns when they
-later differ). Windows are
+set). It follows the user's device: whenever a screen loads the settings —
+the Automations page or a light's timer sheet, and again when the app regains
+focus — a zone that differs from the device's is replaced with the device's,
+which reschedules every timer. Windows are
 half-open `[from, to)`, wrap midnight when `to < from`, and a window that wraps
 belongs to the day it started on — the same rules as
 [startup states](startup-states.md).

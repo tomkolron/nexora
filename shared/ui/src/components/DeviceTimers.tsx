@@ -26,7 +26,7 @@ export function DeviceTimerSheet({ open, onClose, target, name }: {
 }) {
   const { automations, reload } = useAutomations(open);
   const { people } = usePeople(open);
-  // Resolves (and, first time, adopts the browser's zone) before "at" is usable.
+  // Resolves (syncing the zone to this device's) before "at" is usable.
   const settings = useAutomationSettings(open).settings;
   const tz = settings?.timezone;
   const [state, setState] = useState<Power>('off');

@@ -11,7 +11,7 @@ import { ManagedDevice } from '@/lib/api';
 import {
   apiError, Automation, browserTimezone, deleteAutomation, describeAutomation, describeCountdown,
   describeInstant, isTimer, listServerDevices, loadSwitchTargets, runAutomation,
-  saveAutomationSettings, setAutomationEnabled, SwitchTarget, useAutomations, useAutomationSettings, usePeople,
+  setAutomationEnabled, SwitchTarget, useAutomations, useAutomationSettings, usePeople,
 } from '../lib/automations';
 import AutomationBuilder, { BuilderPreset } from './AutomationBuilder';
 import { Button, C, Note, Switch, useWide } from './AutomationUI';
@@ -31,7 +31,7 @@ export default function AutomationsView() {
   const { people, reload: reloadPeople } = usePeople();
   const [targets, setTargets] = useState<SwitchTarget[]>([]);
   const [devices, setDevices] = useState<ManagedDevice[]>([]);
-  const { settings, setSettings, reload: reloadSettings } = useAutomationSettings();
+  const { settings, reload: reloadSettings } = useAutomationSettings();
   const [tab, setTab] = useState<Tab>('rules');
   const [builder, setBuilder] = useState<{ open: boolean; editing: Automation | null; preset?: BuilderPreset }>({ open: false, editing: null });
   const [error, setError] = useState<string | null>(null);
@@ -43,8 +43,6 @@ export default function AutomationsView() {
   }, []);
 
   const tz = settings?.timezone;
-  const deviceTz = browserTimezone();
-  const adoptDeviceTz = () => saveAutomationSettings({ timezone: deviceTz }).then(setSettings).then(() => reload()).catch(e => setError(apiError(e)));
 
   const byKey = useMemo(() => Object.fromEntries(targets.map(t => [t.key, t])), [targets]);
   const timers = automations.filter(isTimer);
@@ -153,15 +151,9 @@ export default function AutomationsView() {
       </div>
 
       {error && <div style={{ marginBottom: 14 }}><Note tone="error">{error}</Note></div>}
-      {tz && tz !== deviceTz && (
-        <div style={{ marginBottom: 14 }}>
-          <Note tone="warn">
-            Times here are in {tz.replace(/_/g, ' ')} (your home&apos;s timezone), but this device is set to{' '}
-            {deviceTz.replace(/_/g, ' ')}.{' '}
-            <button onClick={adoptDeviceTz} style={{ background: 'none', border: 'none', padding: 0, color: C.accent, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', fontSize: 13 }}>
-              Use {deviceTz.replace(/_/g, ' ')} instead
-            </button>
-          </Note>
+      {tz && (
+        <div style={{ color: C.faint, fontSize: 12.5, marginBottom: 14 }}>
+          Times follow this device&apos;s time zone ({tz.replace(/_/g, ' ')}).
         </div>
       )}
 

@@ -1,4 +1,4 @@
-import useSWR from 'swr';
+import useSWR, { mutate } from 'swr';
 import {
   api, IntegrationDevice, listAllIntegrationDevices, ManagedDevice, Template, TemplateComponent,
   TemplateWithComponents,
@@ -129,22 +129,27 @@ export function useAutomations(enabled = true) {
 export const SETTINGS_KEY = '/automations/settings';
 
 /**
- * Settings, adopting this browser's timezone the first time any screen asks
- * for them — so a quick "turn off at 22:00" from the Home screen means 22:00
- * where the user is, not on the server, even before the Automations page has
- * ever been opened.
+ * Settings, kept in step with this device's local timezone: whenever a screen
+ * loads them (or the app regains focus) and the saved zone differs, the
+ * device's zone is saved — so "turn off at 22:00" always means 22:00 where the
+ * user is, including after travelling or a clock change. The server
+ * reschedules every timer when the zone changes, so the list is refetched.
  */
-export async function getSettingsAdoptingTimezone(): Promise<AutomationSettings> {
+export async function getSettingsSyncingTimezone(): Promise<AutomationSettings> {
   const s = await getAutomationSettings();
-  if (s.timezone_set) return s;
-  return saveAutomationSettings({ timezone: browserTimezone() });
+  const local = deviceTimezone();
+  if (!local || (s.timezone_set && s.timezone === local)) return s;
+  const saved = await saveAutomationSettings({ timezone: local });
+  void mutate(AUTOMATIONS_KEY);
+  return saved;
 }
 
 export function useAutomationSettings(enabled = true) {
-  const { data, mutate } = useSWR<AutomationSettings>(
-    enabled ? SETTINGS_KEY : null, getSettingsAdoptingTimezone, { shouldRetryOnError: false },
+  const { data, mutate: mutateSettings } = useSWR<AutomationSettings>(
+    enabled ? SETTINGS_KEY : null, getSettingsSyncingTimezone,
+    { shouldRetryOnError: false, revalidateOnFocus: true },
   );
-  return { settings: data ?? null, setSettings: (s: AutomationSettings) => mutate(s, { revalidate: false }), reload: () => mutate() };
+  return { settings: data ?? null, setSettings: (s: AutomationSettings) => mutateSettings(s, { revalidate: false }), reload: () => mutateSettings() };
 }
 
 /** The user's ESP32 devices as the server knows them (for picking a scanner). */
@@ -455,13 +460,18 @@ export function nextLocalTime(hhmm: string, now: Date = new Date(), tz?: string)
   return new Date(now.getTime() + 86400000);
 }
 
-/** The browser's IANA zone, for the user's automation settings. */
-export function browserTimezone(): string {
+/** This device's IANA zone, or null if the platform can't tell. */
+export function deviceTimezone(): string | null {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
   } catch {
-    return 'UTC';
+    return null;
   }
+}
+
+/** This device's IANA zone, falling back to UTC. */
+export function browserTimezone(): string {
+  return deviceTimezone() ?? 'UTC';
 }
 
 /** Normalise a typed MAC to aa:bb:cc:dd:ee:ff, or null (mirrors presence.rs). */
