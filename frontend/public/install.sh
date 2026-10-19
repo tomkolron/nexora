@@ -61,7 +61,7 @@ case "$url" in
   *) url="https://$url" ;;
 esac
 
-say "Installing Nexora ${version:+v$version }…"
+say "Installing Nexora${version:+ v$version}…"
 mkdir -p "$APP_DIR" "$(dirname "$BIN_LINK")" "$(dirname "$DESKTOP_FILE")" "$(dirname "$ICON_FILE")"
 
 # Download next to the target and rename, so a running copy keeps working
@@ -97,6 +97,6 @@ refresh_menus
 
 say "Nexora ${version:+v$version }installed. Open it from your app launcher (search \"Nexora\") or run: nexora"
 case ":$PATH:" in
-  *":$HOME/.local/bin:"*) ;;
+  *":$HOME/.local/bin:"* | *":$HOME/.local/bin/:"*) ;;
   *) say "(~/.local/bin is not on your PATH, so the 'nexora' command needs the full path: $BIN_LINK)" ;;
 esac
