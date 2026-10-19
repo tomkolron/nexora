@@ -10,9 +10,10 @@
 // back. Now:
 //   - the session is renewed proactively once it is NEXORA_AUX_SESSION_REFRESH_MS
 //     old (ensureSession(), which every command also calls);
-//   - a command rejected for auth (HTTP 401 or a session-expired status code)
-//     triggers a re-login + device rediscovery and is retried once — unless the
-//     session is brand new, in which case it counts as a failed login;
+//   - a command rejected in a way that may mean a dead session triggers a
+//     re-login + device rediscovery and is retried once, rate-limited by an
+//     escalating backoff so a rejection a login can't fix doesn't become a
+//     login storm (rules and state table: NexoraAuxPolicy.h);
 //   - failed logins back off exponentially (much longer for bad credentials,
 //     so a wrong password doesn't hammer — or lock — the account);
 //   - every outcome is recorded in result()/lastError() so the sketch can
@@ -21,6 +22,7 @@
 #include <Arduino.h>
 #include <vector>
 #include <utility>
+#include "NexoraAuxPolicy.h"   // result codes, backoff + recovery rules
 
 #define NEXORA_AC_MODE_COOL  0
 #define NEXORA_AC_MODE_HEAT  1
@@ -34,35 +36,6 @@
 #define NEXORA_AC_FAN_HIGH    3
 #define NEXORA_AC_FAN_TURBO   4
 #define NEXORA_AC_FAN_SILENT  5
-
-// Renew the login this long after it was obtained, before the cloud expires it.
-// The real lifetime isn't documented; reactive re-login covers us if it's shorter.
-#ifndef NEXORA_AUX_SESSION_REFRESH_MS
-#define NEXORA_AUX_SESSION_REFRESH_MS (6UL * 60UL * 60UL * 1000UL)
-#endif
-
-// Login retry backoff: doubles from MIN up to MAX after consecutive failures.
-#ifndef NEXORA_AUX_BACKOFF_MIN_MS
-#define NEXORA_AUX_BACKOFF_MIN_MS 5000UL
-#endif
-#ifndef NEXORA_AUX_BACKOFF_MAX_MS
-#define NEXORA_AUX_BACKOFF_MAX_MS (5UL * 60UL * 1000UL)
-#endif
-// Rejected credentials won't fix themselves — retry rarely.
-#ifndef NEXORA_AUX_BAD_CREDS_BACKOFF_MS
-#define NEXORA_AUX_BAD_CREDS_BACKOFF_MS (30UL * 60UL * 1000UL)
-#endif
-
-enum class NexoraAuxResult : uint8_t {
-    Ok,
-    NotReady,        // no session yet (still starting, waiting for NTP)
-    SessionExpired,  // cloud rejected the login session
-    BadCredentials,  // wrong email/password
-    RateLimited,
-    DeviceError,     // AC offline / command rejected by the unit
-    NetworkError,    // no route, TLS/HTTP transport failure
-    ServerError,     // anything else the cloud returned
-};
 
 // Short stable name ("ok", "session_expired", ...) for logs and status topics.
 const char* nexoraAuxResultName(NexoraAuxResult r);
@@ -123,6 +96,7 @@ private:
     NexoraAuxResult _discoverDevice();
     NexoraAuxResult _connect();                 // login + discover, updates backoff
     void _backOff(NexoraAuxResult r);           // schedule the next login attempt
+    void _rejected(NexoraAuxResult r);          // session rejected: drop it, back off
     NexoraAuxResult _sendOnce(const std::vector<std::pair<const char*, int>>& cmds);
     bool _send(std::vector<std::pair<const char*, int>> cmds);
     void _addStdHeaders(class HTTPClient& http);
@@ -146,8 +120,10 @@ private:
 
     uint32_t             _sessionAtMs   = 0;  // millis() of the last successful login
     uint32_t             _nextAttemptMs = 0;  // millis() before which login is not retried
-    uint8_t              _failures      = 0;  // consecutive failed connects
+    uint8_t              _failures      = 0;  // consecutive failed logins
+    uint8_t              _rejections    = 0;  // session rejections since a command last got through
     NexoraAuxResult      _result        = NexoraAuxResult::NotReady;
     NexoraAuxResult      _connectResult = NexoraAuxResult::NotReady; // last _connect() outcome
+    bool                 _suspectSession = false; // last command's failure may be a dead session
     String               _lastError     = "not started";
 };
