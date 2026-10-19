@@ -176,7 +176,7 @@ module/
 | `ota` | Firmware build pipeline: sketch generation from component config, PlatformIO compilation, artifact storage, OTA push over MQTT, progress tracking |
 | `integrations` | Third-party integration CRUD, credential encryption, delegates to Python sidecar for device discovery and command execution |
 | `tokens` | HMAC-SHA256 session, firmware-download and Google-link tokens (sessions: 7-day TTL, revocable via `users.session_version`) |
-| `login_throttle` | In-memory per-account lockout after repeated failed password checks |
+| `login_throttle` | In-memory lockout after repeated failed password checks (per email+IP, per email, per user) |
 | `crypto` | AES-256-GCM encrypt/decrypt for integration credentials |
 | `auth_codes` | In-memory one-time code store for mobile OAuth (60-second TTL) |
 
@@ -362,8 +362,10 @@ users
 
 All `/auth/*` routes share the per-IP rate limit. Password errors are generic
 (`401 invalid_credentials` for wrong password, unknown email, or a Google-only
-account) and five failures in 15 minutes lock that email for 15 minutes
-(`429 locked_out`, also for unknown emails).
+account). Five failures in 15 minutes lock that *email + client IP* pair for
+15 minutes, and 50 failures across all IPs lock the email except from IPs that
+signed in to it successfully before (`429 locked_out`, also for unknown emails).
+Attempts are reserved before the Argon2 check, so parallel guesses count.
 
 ### Users
 
@@ -569,7 +571,7 @@ Every 30 seconds (background Tokio task):
 ### Authentication
 
 - **Web**: HttpOnly, Secure, SameSite=None cookie with HMAC-SHA256 signed token
-- **Mobile**: Bearer token in Authorization header
+- **Mobile / desktop app**: Bearer token in Authorization header. When a Bearer header is present the cookie is ignored; native requests are sent without credentials
 - **Token payload**: `{user_id, exp, iat, sv}` with 7-day expiration. `sv` must equal the
   user's `session_version`; a password change or "sign out of all devices" bumps it,
   revoking every older token. Tokens without `sv`/`iat` (issued before these existed)
@@ -615,7 +617,7 @@ Every 30 seconds (background Tokio task):
 ### Rate Limiting
 
 - Auth endpoints: 10 requests/minute per IP, burst of 5 (actix-governor)
-- Password checks: per-account lockout after 5 failures in 15 minutes (`login_throttle`)
+- Password checks: lockout per email + IP (5 failures / 15 min) and per email (50, trusted IPs exempt) (`login_throttle`)
 - `/exchange` exempt (protected by unguessable UUID)
 
 ### Network Security

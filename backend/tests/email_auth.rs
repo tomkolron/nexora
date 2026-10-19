@@ -456,3 +456,83 @@ async fn auth_endpoints_reject_non_json_bodies() {
     let status = atest::call_service(&app, req).await.status().as_u16();
     assert!(status == 400 || status == 415, "{status}");
 }
+
+async fn login_from<S: Svc<B>, B: actix_web::body::MessageBody>(
+    app: &S,
+    ip: &str,
+    email: &str,
+    password: &str,
+) -> u16 {
+    let req = atest::TestRequest::post()
+        .uri("/auth/login")
+        .peer_addr(format!("{ip}:40000").parse().unwrap())
+        .set_json(json!({"email": email, "password": password}))
+        .to_request();
+    atest::call_service(app, req).await.status().as_u16()
+}
+
+#[actix_web::test]
+async fn a_lockout_from_one_address_does_not_lock_out_the_owner() {
+    // Anyone who knows the email can trip the lockout; it must only stop them.
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    assert_eq!(signup(&app, "alice@example.com", PW).await.0, 201);
+    let attacker = "203.0.113.7";
+    for _ in 0..MAX_FAILURES {
+        assert_eq!(
+            login_from(&app, attacker, "alice@example.com", "wrong password!!").await,
+            401
+        );
+    }
+    assert_eq!(
+        login_from(&app, attacker, "alice@example.com", PW).await,
+        429
+    );
+    assert_eq!(
+        login_from(&app, "198.51.100.9", "alice@example.com", PW).await,
+        200
+    );
+}
+
+#[actix_web::test]
+async fn a_bearer_token_wins_over_the_session_cookie() {
+    // A native webview can hold an httpOnly cookie it can't clear; the token
+    // the app actually holds must decide who it is.
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let a = ctx.user("alice");
+    let b = ctx.user("bob");
+    let both = |bearer: &str| {
+        atest::TestRequest::get()
+            .uri("/users/me")
+            .cookie(actix_web::cookie::Cookie::new(
+                "session_token",
+                a.token.clone(),
+            ))
+            .insert_header(("Authorization", format!("Bearer {bearer}")))
+            .to_request()
+    };
+    let resp = atest::call_service(&app, both(&b.token)).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = atest::read_body_json(resp).await;
+    assert_eq!(body["id"], json!(b.id));
+
+    // A signed-out (revoked) token doesn't fall back to the cookie.
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/users/me/sessions/revoke",
+        As::Bearer(&b),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        atest::call_service(&app, both(&b.token)).await.status(),
+        401
+    );
+    assert_eq!(
+        atest::call_service(&app, both("garbage")).await.status(),
+        401
+    );
+}

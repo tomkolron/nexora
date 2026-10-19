@@ -71,28 +71,21 @@ pub fn authenticate(
     req: &HttpRequest,
     conn: &mut SqliteConnection,
 ) -> Result<(User, SessionToken), HttpResponse> {
-    // Cookie auth (web), then Bearer token auth (mobile / desktop app).
-    let cookie = req.cookie("session_token").map(|c| c.value().to_string());
+    // An explicit Bearer token (native apps) wins over the cookie (web), and
+    // when one is sent the cookie is ignored entirely: a native client can't
+    // clear an httpOnly cookie its webview may have picked up, so that cookie
+    // must never stand in for (or outlive) the token the app signed out of.
     let bearer = req
         .headers()
         .get("Authorization")
         .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "))
-        .map(str::to_string);
-    for token in [cookie, bearer].into_iter().flatten() {
-        let Ok(session) = verify_token(&token) else {
-            continue;
-        };
-        let Some(user_id) = session.user_id.as_deref() else {
-            continue;
-        };
-        if let Ok(Some(user)) = get_user_by_id(conn, user_id) {
-            // A password change or "sign out everywhere" bumps the version,
-            // revoking every token issued before it.
-            if session.session_version() == user.session_version {
-                return Ok((user, session));
-            }
-        }
+        .and_then(|h| h.strip_prefix("Bearer "));
+    let token = match bearer {
+        Some(b) => Some(b.to_string()),
+        None => req.cookie("session_token").map(|c| c.value().to_string()),
+    };
+    if let Some(found) = token.and_then(|t| session_user(conn, &t)) {
+        return Ok(found);
     }
     let frontend_url =
         std::env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".to_string());
@@ -100,6 +93,14 @@ pub fn authenticate(
         "error": "unauthorized",
         "redirect_url": format!("{}/login", frontend_url)
     })))
+}
+
+fn session_user(conn: &mut SqliteConnection, token: &str) -> Option<(User, SessionToken)> {
+    let session = verify_token(token).ok()?;
+    let user = get_user_by_id(conn, session.user_id.as_deref()?).ok()??;
+    // A password change or "sign out everywhere" bumps the version, revoking
+    // every token issued before it.
+    (session.session_version() == user.session_version).then_some((user, session))
 }
 
 /// The web session cookie. Native clients ignore it and send the token from
@@ -331,6 +332,14 @@ pub async fn google_auth_callback(
                     "An account with this email already uses password sign-in. Sign in with your email and password, then connect Google from your profile.",
                 );
             }
+            Err(GoogleSignInError::EmailUnverified) => {
+                return oauth_error(
+                    state,
+                    false,
+                    "google_email_unverified",
+                    "Your Google account's email address isn't verified. Verify it with Google, or sign up with email and password instead.",
+                );
+            }
             Err(GoogleSignInError::Internal(msg)) => {
                 return HttpResponse::InternalServerError().body(msg);
             }
@@ -414,6 +423,9 @@ pub async fn google_auth_callback(
 
 enum GoogleSignInError {
     PasswordAccountExists,
+    /// Google hasn't verified the address, so it proves nothing about who
+    /// owns it: never create or enter an account on its strength.
+    EmailUnverified,
     Internal(&'static str),
 }
 
@@ -422,6 +434,9 @@ fn google_sign_in_user(
     conn: &mut SqliteConnection,
     user_info: GoogleUserInfo,
 ) -> Result<User, GoogleSignInError> {
+    if !user_info.verified_email {
+        return Err(GoogleSignInError::EmailUnverified);
+    }
     let internal = |e: diesel::result::Error| {
         error!("DB error during Google auth: {}", e);
         GoogleSignInError::Internal("Database error")
@@ -637,5 +652,26 @@ mod tests {
         assert_eq!(u.profile_picture.as_deref(), Some("https://img/1"));
         // Now Google sign-in finds it.
         assert!(google_sign_in_user(conn, google("alice@example.com")).is_ok());
+    }
+
+    #[test]
+    fn unverified_google_emails_neither_create_nor_enter_accounts() {
+        let db = db();
+        let conn = &mut db.1.get().unwrap();
+        let unverified = |email: &str| GoogleUserInfo {
+            verified_email: false,
+            ..google(email)
+        };
+        assert!(matches!(
+            google_sign_in_user(conn, unverified("victim@company.com")),
+            Err(GoogleSignInError::EmailUnverified)
+        ));
+        assert!(get_user_by_email_ci(conn, "victim@company.com").unwrap().is_none());
+
+        assert!(google_sign_in_user(conn, google("gina@example.com")).is_ok());
+        assert!(matches!(
+            google_sign_in_user(conn, unverified("gina@example.com")),
+            Err(GoogleSignInError::EmailUnverified)
+        ));
     }
 }

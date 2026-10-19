@@ -29,7 +29,8 @@ use super::password::{
 };
 use super::web::{authenticate, clear_session_cookie, require_auth, session_cookie};
 use crate::db::{DbPool, db_conn};
-use crate::login_throttle::LoginThrottle;
+use crate::login_throttle::{Limit, LoginThrottle, MAX_FAILURES, MAX_GLOBAL_FAILURES};
+use crate::rate_limit::request_client_ip;
 use crate::tokens::{create_google_link_token, create_session_token};
 
 /// How recently a passwordless (Google) user must have signed in to add a
@@ -84,12 +85,28 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     }
 }
 
-fn email_key(email: &str) -> String {
-    format!("email:{email}")
+/// `email|ip`: the unit of the hard lockout and of trust (see login_throttle).
+fn email_ip_key(email: &str, req: &HttpRequest) -> String {
+    let ip = request_client_ip(req).map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
+    format!("{email}|{ip}")
 }
 
-fn user_key(user_id: &str) -> String {
-    format!("user:{user_id}")
+/// The limits a sign-in attempt counts against: the (email, IP) pair always,
+/// and the per-email ceiling unless this pair signed in successfully before.
+fn login_limits(throttle: &LoginThrottle, email: &str, pair: &str) -> Vec<Limit> {
+    let mut limits = vec![Limit::new(format!("pair:{pair}"), MAX_FAILURES, true)];
+    if !throttle.is_trusted(pair) {
+        limits.push(Limit::new(
+            format!("email:{email}"),
+            MAX_GLOBAL_FAILURES,
+            false,
+        ));
+    }
+    limits
+}
+
+fn user_limits(user_id: &str) -> Vec<Limit> {
+    vec![Limit::new(format!("user:{user_id}"), MAX_FAILURES, true)]
 }
 
 // ── Sign up ──────────────────────────────────────────────────────────────────
@@ -168,6 +185,7 @@ pub struct LoginBody {
 pub async fn login(
     pool: web::Data<DbPool>,
     throttle: web::Data<LoginThrottle>,
+    req: HttpRequest,
     body: web::Json<LoginBody>,
 ) -> HttpResponse {
     let body = body.into_inner();
@@ -181,10 +199,12 @@ pub async fn login(
         return HttpResponse::Unauthorized()
             .json(json!({ "error": "invalid_credentials", "message": INVALID_CREDENTIALS }));
     }
-    let key = email_key(&email);
-    if let Err(retry_after) = throttle.check(&key) {
-        return locked_out(retry_after);
-    }
+    let pair = email_ip_key(&email, &req);
+    // Reserved before the slow verify, so parallel guesses count too.
+    let attempt = match throttle.begin(login_limits(&throttle, &email, &pair)) {
+        Ok(a) => a,
+        Err(retry_after) => return locked_out(retry_after),
+    };
 
     let user = {
         let conn = &mut db_conn!(pool);
@@ -207,12 +227,13 @@ pub async fn login(
 
     match user {
         Some(user) if ok => {
-            throttle.record_success(&key);
+            attempt.succeed();
+            throttle.trust(&pair);
             info!("Email user logged in: {}", user.email);
             signed_in(HttpResponse::Ok(), &user, user.session_version)
         }
         _ => {
-            throttle.record_failure(&key);
+            attempt.fail();
             HttpResponse::Unauthorized()
                 .json(json!({ "error": "invalid_credentials", "message": INVALID_CREDENTIALS }))
         }
@@ -277,23 +298,23 @@ pub async fn change_password(
     }
 
     if let Some(stored) = user.password_hash.clone() {
-        let key = user_key(&user.id);
-        if let Err(retry_after) = throttle.check(&key) {
-            return locked_out(retry_after);
-        }
+        let attempt = match throttle.begin(user_limits(&user.id)) {
+            Ok(a) => a,
+            Err(retry_after) => return locked_out(retry_after),
+        };
         let current = body.current_password.unwrap_or_default();
         if current.is_empty() || current.chars().count() > PASSWORD_MAX_CHARS {
-            throttle.record_failure(&key);
+            attempt.fail();
             return wrong_current_password();
         }
         let Some(ok) = blocking(move || verify_password(&current, Some(&stored))).await else {
             return internal_error();
         };
         if !ok {
-            throttle.record_failure(&key);
+            attempt.fail();
             return wrong_current_password();
         }
-        throttle.record_success(&key);
+        attempt.succeed();
     } else if !session.is_fresh(FRESH_SIGN_IN_SECS) {
         return HttpResponse::Forbidden().json(json!({
             "error": "reauth_required",

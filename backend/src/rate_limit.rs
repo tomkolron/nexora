@@ -31,6 +31,17 @@ impl KeyExtractor for ClientIpKeyExtractor {
     }
 }
 
+/// The client IP for a request inside a handler, by the same rules as the
+/// rate limiter. `None` when the peer address is unknown (only in tests).
+pub fn request_client_ip(req: &actix_web::HttpRequest) -> Option<IpAddr> {
+    let peer = req.peer_addr()?.ip();
+    let forwarded = req
+        .headers()
+        .get("X-Real-IP")
+        .and_then(|v| v.to_str().ok());
+    Some(client_ip(peer, forwarded))
+}
+
 fn client_ip(peer: IpAddr, forwarded: Option<&str>) -> IpAddr {
     let ip = if is_trusted_proxy(peer) {
         forwarded
