@@ -157,6 +157,7 @@ void NexoraAuxCloud::_backOff(NexoraAuxResult r) {
 void NexoraAuxCloud::_rejected(NexoraAuxResult r) {
     _ready = false;
     if (_rejections < 30) _rejections++;
+    _rejectedAtMs = millis();
     uint32_t wait = nexoraAuxBackoffMs(r, _failures + _rejections);
     _nextAttemptMs = millis() + wait;
     Serial.printf("[AuxAC] session rejected %u time(s) in a row, next login in %lus\n",
@@ -473,7 +474,9 @@ bool NexoraAuxCloud::_send(std::vector<std::pair<const char*, int>> cmds) {
     // Possibly a dead session (401/403, a session or unrecognised status code):
     // re-login and retry once, as far as NexoraAuxPolicy.h's table allows.
     if (_suspectSession) {
-        switch (nexoraAuxOnRejection(true, _rejections, millis() - _sessionAtMs, retryInMs() > 0)) {
+        uint32_t now = millis();
+        switch (nexoraAuxOnRejection(true, _rejections, now - _sessionAtMs, retryInMs() > 0,
+                                     now - _rejectedAtMs)) {
             case NexoraAuxAction::BackOff:   // a login won't cure it (yet)
                 _rejected(r);
                 return false;

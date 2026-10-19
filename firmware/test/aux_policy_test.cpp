@@ -57,25 +57,33 @@ static void backoff() {
 }
 
 static void recoveryTable() {
-    CHECK(nexoraAuxOnRejection(false, 0, 3600000, false) == A::None);
-    CHECK(nexoraAuxOnRejection(true,  1, 3600000, false) == A::BackOff);
-    CHECK(nexoraAuxOnRejection(true,  0, 10000,   false) == A::BackOff);
-    CHECK(nexoraAuxOnRejection(true,  0, 10000,   true)  == A::BackOff);
-    CHECK(nexoraAuxOnRejection(true,  0, 3600000, true)  == A::Wait);
-    CHECK(nexoraAuxOnRejection(true,  0, 3600000, false) == A::Relogin);
+    const uint32_t H = 3600000;
+    CHECK(nexoraAuxOnRejection(false, 0, H,     false, 0) == A::None);
+    CHECK(nexoraAuxOnRejection(true,  1, 30000, false, 60000) == A::BackOff);   // recent rejection
+    CHECK(nexoraAuxOnRejection(true,  1, H,     false, 60000) == A::BackOff);   // session predates it
+    CHECK(nexoraAuxOnRejection(true,  1, H,     false, 2 * H) == A::Relogin);   // stale: session outlived it
+    CHECK(nexoraAuxOnRejection(true,  1, H,     true,  2 * H) == A::Wait);
+    CHECK(nexoraAuxOnRejection(true,  1, NEXORA_AUX_BACKOFF_MAX_MS - 1, false, 2 * H) == A::BackOff);
+    CHECK(nexoraAuxOnRejection(true,  0, 10000, false, 0) == A::BackOff);
+    CHECK(nexoraAuxOnRejection(true,  0, 10000, true,  0) == A::BackOff);
+    CHECK(nexoraAuxOnRejection(true,  0, H,     true,  0) == A::Wait);
+    CHECK(nexoraAuxOnRejection(true,  0, H,     false, 0) == A::Relogin);
 }
 
 // ── Model of NexoraAuxCloud + the generated worker ──────────────────────────
 struct Model {
     uint32_t now = 0;
     bool     ready = false;
-    uint32_t sessionAt = 0, nextAttempt = 0;
+    uint32_t sessionAt = 0, nextAttempt = 0, rejectedAt = 0;
     uint8_t  rejections = 0;          // logins always succeed in this model
     int      logins = 0;
     bool   (*cloudAccepts)(const Model&) = nullptr;   // does sdkcontrol accept the session?
 
     bool backingOff() const { return (int32_t)(nextAttempt - now) > 0; }
-    void rejected(R r) { ready = false; if (rejections < 30) rejections++; nextAttempt = now + nexoraAuxBackoffMs(r, rejections); }
+    void rejected(R r) {
+        ready = false; if (rejections < 30) rejections++; rejectedAt = now;
+        nextAttempt = now + nexoraAuxBackoffMs(r, rejections);
+    }
     void connect()    { logins++; ready = true; sessionAt = now; nextAttempt = now; }
     bool ensureSession() {
         bool stale = ready && now - sessionAt >= NEXORA_AUX_SESSION_REFRESH_MS;
@@ -90,7 +98,7 @@ struct Model {
         bool ok = sendOnce();
         if (!ok) {
             switch (nexoraAuxOnRejection(nexoraAuxSuspectsSession(403, 0), rejections,
-                                         now - sessionAt, backingOff())) {
+                                         now - sessionAt, backingOff(), now - rejectedAt)) {
                 case A::BackOff: rejected(R::ServerError); return false;
                 case A::Wait:    ready = false; return false;
                 case A::Relogin:
@@ -135,6 +143,31 @@ static void expiredSessionRecovers() {
     CHECK(m.rejections == 0);
 }
 
+// Rejects everything during [outageFrom, outageTo); otherwise sessions last an hour.
+static uint32_t outageFrom = 0, outageTo = 0;
+static bool outageThenHourly(const Model& m) {
+    if (m.now >= outageFrom && m.now < outageTo) return false;
+    return m.now - m.sessionAt < 3600000;
+}
+
+// An outage that ended long ago mustn't slow down a later, ordinary expiry.
+static void pastOutageDoesNotDelayExpiry() {
+    Model m; m.cloudAccepts = outageThenHourly;
+    m.now = 1000;
+    CHECK(m.tap());
+    outageFrom = m.now + 60000; outageTo = outageFrom + 30 * 60000UL;
+    m.idle(60000);
+    while (m.now < outageTo) { m.tap(); m.idle(60000); }   // tapping through a 30-min outage
+    CHECK(m.rejections > 0);                               // and none of it got through
+    m.idle(90 * 60000UL);                                  // cloud fine again; no taps for 1.5 h
+    uint32_t t = m.now;
+    int before = m.logins;
+    CHECK(m.tap());                                        // session expired meanwhile
+    CHECK(m.now == t);                                     // recovered on the first attempt
+    CHECK(m.logins - before == 1);
+    CHECK(m.rejections == 0);
+}
+
 static void rejectionDoesNotStorm() {
     Model m; m.cloudAccepts = alwaysReject;
     m.now = 1000;
@@ -149,6 +182,15 @@ static void rejectionDoesNotStorm() {
     int perHour = m.logins - before;
     std::printf("  always-403: %d logins over the next hour of taps\n", perHour);
     CHECK(perHour <= 3600000 / (int)NEXORA_AUX_BACKOFF_MAX_MS + 2);
+
+    // Taps spaced out so each finds a session that outlived the last rejection
+    // (the stale-rejections path): still about one login per backoff step.
+    before = m.logins;
+    hourEnd = m.now + 3600000UL;
+    while (m.now < hourEnd) { m.tap(); m.idle(8 * 60000UL); }
+    perHour = m.logins - before;
+    std::printf("  always-403: %d logins over an hour of taps 10 min apart\n", perHour);
+    CHECK(perHour <= 2 * (3600000 / (int)NEXORA_AUX_BACKOFF_MAX_MS) + 2);
 }
 
 int main() {
@@ -157,6 +199,7 @@ int main() {
     backoff();
     recoveryTable();
     expiredSessionRecovers();
+    pastOutageDoesNotDelayExpiry();
     rejectionDoesNotStorm();
     if (g_failed) { std::printf("%d check(s) failed\n", g_failed); return 1; }
     std::printf("aux policy: all checks passed\n");

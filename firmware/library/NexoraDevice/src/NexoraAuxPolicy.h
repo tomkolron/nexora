@@ -20,7 +20,13 @@
 //   yes               0              ≥ MIN_AGE        no         Relogin, retry the command once (a retry
 //                                                                rejected again counts a rejection)
 //
-//   * rejections since the last command that got through.
+//   * rejections since the last command that got through — except that they
+//     are treated as 0 once they're stale: the current session was obtained
+//     after the last rejection and has been in use for at least BACKOFF_MAX
+//     without being rejected. Otherwise one past outage would make a much
+//     later, ordinary expiry back off (and drop the command) instead of
+//     re-logging in. The count itself is kept for sizing the backoff, so if
+//     that re-login is rejected too, the wait picks up where it left off.
 //
 // So a session that simply expired (an old one, the last command fine)
 // always recovers on the next command, while a rejection that logging in
@@ -142,10 +148,18 @@ inline uint32_t nexoraAuxBackoffMs(NexoraAuxResult r, uint8_t failures) {
 }
 
 // What to do about a rejected command (the table at the top of this file).
+// `sinceLastRejectionMs` is the time since the last counted rejection (ignored
+// while `rejections` is 0).
+inline bool nexoraAuxRejectionsStale(uint32_t sessionAgeMs, uint32_t sinceLastRejectionMs) {
+    return sessionAgeMs < sinceLastRejectionMs && sessionAgeMs >= NEXORA_AUX_BACKOFF_MAX_MS;
+}
+
 inline NexoraAuxAction nexoraAuxOnRejection(bool suspectsSession, uint8_t rejections,
-                                            uint32_t sessionAgeMs, bool backingOff) {
+                                            uint32_t sessionAgeMs, bool backingOff,
+                                            uint32_t sinceLastRejectionMs) {
     if (!suspectsSession)                              return NexoraAuxAction::None;
-    if (rejections > 0)                                return NexoraAuxAction::BackOff;
+    if (rejections > 0 && !nexoraAuxRejectionsStale(sessionAgeMs, sinceLastRejectionMs))
+                                                       return NexoraAuxAction::BackOff;
     if (sessionAgeMs < NEXORA_AUX_SESSION_MIN_AGE_MS)  return NexoraAuxAction::BackOff;
     if (backingOff)                                    return NexoraAuxAction::Wait;
     return NexoraAuxAction::Relogin;

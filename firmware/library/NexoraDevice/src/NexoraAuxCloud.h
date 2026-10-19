@@ -122,6 +122,7 @@ private:
     uint32_t             _nextAttemptMs = 0;  // millis() before which login is not retried
     uint8_t              _failures      = 0;  // consecutive failed logins
     uint8_t              _rejections    = 0;  // session rejections since a command last got through
+    uint32_t             _rejectedAtMs  = 0;  // millis() of the last counted rejection
     NexoraAuxResult      _result        = NexoraAuxResult::NotReady;
     NexoraAuxResult      _connectResult = NexoraAuxResult::NotReady; // last _connect() outcome
     bool                 _suspectSession = false; // last command's failure may be a dead session
