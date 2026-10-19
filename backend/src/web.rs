@@ -30,7 +30,11 @@ use crate::templates::{
     update_device_api, update_template_api,
 };
 use crate::sync::web::{changes_api, push_api, snapshot_api};
-use crate::users::{exchange_code, get_user_api, google_auth_callback, google_auth_start, signout};
+use crate::login_throttle::LoginThrottle;
+use crate::users::{
+    change_password, exchange_code, get_user_api, google_auth_callback, google_auth_start,
+    google_link_intent, login, revoke_sessions, signout, signup, update_profile,
+};
 
 async fn health(pool: web::Data<DbPool>) -> HttpResponse {
     // Verify DB connectivity: try to get a connection from the pool.
@@ -58,6 +62,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     }
 
     let pending_codes = web::Data::new(PendingCodes::new());
+    let login_throttle = web::Data::new(LoginThrottle::new());
 
     // Rate limit: max ~10 requests/minute per client IP on auth endpoints.
     let auth_governor = GovernorConfigBuilder::default()
@@ -171,22 +176,32 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .app_data(web::Data::new(pool.clone()))
             .app_data(mqtt_data.clone())
             .app_data(pending_codes.clone())
+            .app_data(login_throttle.clone())
             .app_data(web::PayloadConfig::new(16 * 1024 * 1024)) // firmware uploads (~1MB)
-            // Auth — rate-limited (OAuth initiation and callback only)
+            // Auth — rate-limited per client IP (OAuth and password sign-in).
             .service(
                 web::scope("/auth")
                     .wrap(Governor::new(&auth_governor))
-                    .route("/google", web::get().to(google_auth_start))
-                    .route("/google/login", web::get().to(google_auth_start))
-                    .route("/google/signup", web::get().to(google_auth_start))
-                    .route("/google/callback", web::get().to(google_auth_callback))
-                    .route("/signout", web::get().to(signout)),
+                    .configure(configure_auth),
             )
             .configure(configure_api)
     })
     .bind((host, port))?
     .run()
     .await
+}
+
+/// Routes of the `/auth` scope. `start_server` wraps them in the per-IP rate
+/// limiter; password guessing is additionally throttled per account
+/// (`LoginThrottle`).
+pub fn configure_auth(cfg: &mut web::ServiceConfig) {
+    cfg.route("/google", web::get().to(google_auth_start))
+        .route("/google/login", web::get().to(google_auth_start))
+        .route("/google/signup", web::get().to(google_auth_start))
+        .route("/google/callback", web::get().to(google_auth_callback))
+        .route("/signup", web::post().to(signup))
+        .route("/login", web::post().to(login))
+        .route("/signout", web::get().to(signout));
 }
 
 /// Every API route except the rate-limited `/auth` scope, which needs the
@@ -201,6 +216,10 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/exchange", web::get().to(exchange_code))
         // Users
         .route("/users/me", web::get().to(get_user_api))
+        .route("/users/me", web::put().to(update_profile))
+        .route("/users/me/password", web::post().to(change_password))
+        .route("/users/me/sessions/revoke", web::post().to(revoke_sessions))
+        .route("/users/me/google/link", web::post().to(google_link_intent))
         .route("/devices/led", web::post().to(control_led_api))
         // Templates
         .route("/templates", web::get().to(list_templates_api))

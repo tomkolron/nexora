@@ -132,6 +132,11 @@ macro_rules! app {
                 .app_data(actix_web::web::Data::new(
                     nexora::auth_codes::PendingCodes::new(),
                 ))
+                .app_data(actix_web::web::Data::new(
+                    nexora::login_throttle::LoginThrottle::new(),
+                ))
+                // No per-IP governor here: tests share one peer address.
+                .service(actix_web::web::scope("/auth").configure(nexora::web::configure_auth))
                 .configure(nexora::web::configure_api),
         )
         .await

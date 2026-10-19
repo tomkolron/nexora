@@ -1,0 +1,373 @@
+//! Email + password sign-up / sign-in and the profile endpoints.
+//!
+//! Account-linking policy (see docs/ARCHITECTURE.md, "Account linking"):
+//! - Every email belongs to at most one account (users.email is unique, and
+//!   these handlers compare case-insensitively).
+//! - Email sign-up never attaches to an existing account, Google or not.
+//! - Google sign-in never attaches to an existing password account: its email
+//!   was never verified, so it may be squatted. Instead the owner signs in
+//!   with the password and connects Google from the profile page, which needs
+//!   both the session and a Google account with the same verified email.
+//! - A Google user can add a password from the profile page within a few
+//!   minutes of signing in, so a stolen old session can't plant one.
+//!
+//! There is no email-sending infrastructure, so addresses are not verified and
+//! there is no password reset by email yet.
+
+use actix_web::{HttpRequest, HttpResponse, web};
+use log::{error, info};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::db::{
+    bump_session_version, create_password_user, get_user_by_email_ci, set_password, update_name,
+};
+use super::models::{NewUser, User};
+use super::password::{
+    PASSWORD_MAX_CHARS, hash_password, normalize_email, normalize_name, validate_password,
+    verify_password,
+};
+use super::web::{authenticate, clear_session_cookie, require_auth, session_cookie};
+use crate::db::{DbPool, db_conn};
+use crate::login_throttle::LoginThrottle;
+use crate::tokens::{create_google_link_token, create_session_token};
+
+/// How recently a passwordless (Google) user must have signed in to add a
+/// password. Longer than a sign-in round trip, shorter than a stolen session.
+const FRESH_SIGN_IN_SECS: i64 = 15 * 60;
+
+const INVALID_CREDENTIALS: &str = "Incorrect email or password.";
+const LOCKED_OUT: &str = "Too many failed attempts. Try again in a few minutes.";
+/// Signing up with an email that has an account. Without email verification
+/// sign-up can't hide that an address is registered; the per-IP rate limit on
+/// /auth bounds how fast anyone can probe.
+const SIGNUP_EMAIL_TAKEN: &str =
+    "Couldn't create an account with that email. If you already have one, sign in instead.";
+
+fn bad_request(message: &str) -> HttpResponse {
+    HttpResponse::BadRequest().json(json!({ "error": "invalid_input", "message": message }))
+}
+
+fn internal_error() -> HttpResponse {
+    HttpResponse::InternalServerError()
+        .json(json!({ "error": "internal", "message": "Something went wrong. Try again." }))
+}
+
+fn locked_out(retry_after: std::time::Duration) -> HttpResponse {
+    HttpResponse::TooManyRequests()
+        .insert_header(("Retry-After", retry_after.as_secs().max(1).to_string()))
+        .json(json!({ "error": "locked_out", "message": LOCKED_OUT }))
+}
+
+/// A signed-in response: the session cookie for the web app and the token in
+/// the body for native clients.
+fn signed_in(
+    mut resp: actix_web::HttpResponseBuilder,
+    user: &User,
+    session_version: i32,
+) -> HttpResponse {
+    let token = create_session_token(&user.id, session_version);
+    resp.cookie(session_cookie(token.clone())).json(json!({
+        "token": token,
+        "user": { "id": user.id, "name": user.name, "email": user.email },
+    }))
+}
+
+/// Argon2 is deliberately slow; keep it off the async workers.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    match web::block(f).await {
+        Ok(v) => Some(v),
+        Err(e) => {
+            error!("[auth] blocking task failed: {e}");
+            None
+        }
+    }
+}
+
+fn email_key(email: &str) -> String {
+    format!("email:{email}")
+}
+
+fn user_key(user_id: &str) -> String {
+    format!("user:{user_id}")
+}
+
+// ── Sign up ──────────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct SignupBody {
+    pub email: String,
+    pub password: String,
+    pub name: Option<String>,
+}
+
+pub async fn signup(pool: web::Data<DbPool>, body: web::Json<SignupBody>) -> HttpResponse {
+    let body = body.into_inner();
+    let email = match normalize_email(&body.email) {
+        Ok(e) => e,
+        Err(msg) => return bad_request(msg),
+    };
+    let name = match body
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        Some(n) => match normalize_name(n) {
+            Ok(n) => n,
+            Err(msg) => return bad_request(msg),
+        },
+        // Default to the address's local part; editable from the profile.
+        None => email.split('@').next().unwrap_or_default().to_string(),
+    };
+    if let Err(msg) = validate_password(&body.password, &email) {
+        return bad_request(msg);
+    }
+
+    // Cheap pre-check so a taken address doesn't cost an Argon2 hash. The
+    // insert re-checks inside a transaction.
+    {
+        let conn = &mut db_conn!(pool);
+        match get_user_by_email_ci(conn, &email) {
+            Ok(Some(_)) => return bad_request(SIGNUP_EMAIL_TAKEN),
+            Ok(None) => {}
+            Err(e) => {
+                error!("[auth] signup lookup failed: {e}");
+                return internal_error();
+            }
+        }
+    }
+
+    let password = body.password;
+    let Some(Ok(hash)) = blocking(move || hash_password(&password)).await else {
+        return internal_error();
+    };
+
+    let conn = &mut db_conn!(pool);
+    match create_password_user(conn, NewUser::with_password(name, email, hash)) {
+        Ok(Some(user)) => {
+            info!("New email user created: {}", user.email);
+            signed_in(HttpResponse::Created(), &user, user.session_version)
+        }
+        Ok(None) => bad_request(SIGNUP_EMAIL_TAKEN),
+        Err(e) => {
+            error!("[auth] signup insert failed: {e}");
+            internal_error()
+        }
+    }
+}
+
+// ── Sign in ──────────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct LoginBody {
+    pub email: String,
+    pub password: String,
+}
+
+pub async fn login(
+    pool: web::Data<DbPool>,
+    throttle: web::Data<LoginThrottle>,
+    body: web::Json<LoginBody>,
+) -> HttpResponse {
+    let body = body.into_inner();
+    // A malformed address can't match an account; answer like any other miss.
+    let Ok(email) = normalize_email(&body.email) else {
+        return HttpResponse::Unauthorized()
+            .json(json!({ "error": "invalid_credentials", "message": INVALID_CREDENTIALS }));
+    };
+    // Over-long input would only make Argon2 work harder; it can't be valid.
+    if body.password.is_empty() || body.password.chars().count() > PASSWORD_MAX_CHARS {
+        return HttpResponse::Unauthorized()
+            .json(json!({ "error": "invalid_credentials", "message": INVALID_CREDENTIALS }));
+    }
+    let key = email_key(&email);
+    if let Err(retry_after) = throttle.check(&key) {
+        return locked_out(retry_after);
+    }
+
+    let user = {
+        let conn = &mut db_conn!(pool);
+        match get_user_by_email_ci(conn, &email) {
+            Ok(u) => u,
+            Err(e) => {
+                error!("[auth] login lookup failed: {e}");
+                return internal_error();
+            }
+        }
+    };
+
+    // Unknown emails and Google-only accounts still run a full Argon2 verify
+    // (against a dummy hash), so all failures take the same time.
+    let stored = user.as_ref().and_then(|u| u.password_hash.clone());
+    let password = body.password;
+    let Some(ok) = blocking(move || verify_password(&password, stored.as_deref())).await else {
+        return internal_error();
+    };
+
+    match user {
+        Some(user) if ok => {
+            throttle.record_success(&key);
+            info!("Email user logged in: {}", user.email);
+            signed_in(HttpResponse::Ok(), &user, user.session_version)
+        }
+        _ => {
+            throttle.record_failure(&key);
+            HttpResponse::Unauthorized()
+                .json(json!({ "error": "invalid_credentials", "message": INVALID_CREDENTIALS }))
+        }
+    }
+}
+
+// ── Profile ──────────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct UpdateProfileBody {
+    pub name: String,
+}
+
+pub async fn update_profile(
+    pool: web::Data<DbPool>,
+    req: HttpRequest,
+    body: web::Json<UpdateProfileBody>,
+) -> HttpResponse {
+    let conn = &mut db_conn!(pool);
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let name = match normalize_name(&body.name) {
+        Ok(n) => n,
+        Err(msg) => return bad_request(msg),
+    };
+    match update_name(conn, &user.id, &name) {
+        Ok(_) => HttpResponse::Ok().json(json!({ "name": name })),
+        Err(e) => {
+            error!("[auth] update name failed: {e}");
+            internal_error()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ChangePasswordBody {
+    /// Required when the account already has a password.
+    pub current_password: Option<String>,
+    pub new_password: String,
+}
+
+/// Sets a first password (Google accounts) or changes the existing one. Every
+/// other session is signed out; the caller gets a fresh token.
+pub async fn change_password(
+    pool: web::Data<DbPool>,
+    throttle: web::Data<LoginThrottle>,
+    req: HttpRequest,
+    body: web::Json<ChangePasswordBody>,
+) -> HttpResponse {
+    let body = body.into_inner();
+    let (user, session) = {
+        let conn = &mut db_conn!(pool);
+        match authenticate(&req, conn) {
+            Ok(v) => v,
+            Err(r) => return r,
+        }
+    };
+    if let Err(msg) = validate_password(&body.new_password, &user.email.to_lowercase()) {
+        return bad_request(msg);
+    }
+
+    if let Some(stored) = user.password_hash.clone() {
+        let key = user_key(&user.id);
+        if let Err(retry_after) = throttle.check(&key) {
+            return locked_out(retry_after);
+        }
+        let current = body.current_password.unwrap_or_default();
+        if current.is_empty() || current.chars().count() > PASSWORD_MAX_CHARS {
+            throttle.record_failure(&key);
+            return wrong_current_password();
+        }
+        let Some(ok) = blocking(move || verify_password(&current, Some(&stored))).await else {
+            return internal_error();
+        };
+        if !ok {
+            throttle.record_failure(&key);
+            return wrong_current_password();
+        }
+        throttle.record_success(&key);
+    } else if !session.is_fresh(FRESH_SIGN_IN_SECS) {
+        return HttpResponse::Forbidden().json(json!({
+            "error": "reauth_required",
+            "message": "For your security, sign in again before adding a password.",
+        }));
+    }
+
+    let new_password = body.new_password;
+    let Some(Ok(hash)) = blocking(move || hash_password(&new_password)).await else {
+        return internal_error();
+    };
+    let conn = &mut db_conn!(pool);
+    match set_password(conn, &user.id, &hash) {
+        Ok(version) => {
+            info!(
+                "Password {} for {}",
+                if user.has_password() {
+                    "changed"
+                } else {
+                    "set"
+                },
+                user.email
+            );
+            signed_in(HttpResponse::Ok(), &user, version)
+        }
+        Err(e) => {
+            error!("[auth] set password failed: {e}");
+            internal_error()
+        }
+    }
+}
+
+/// 403, not 401: the session is fine, and clients treat 401 as "signed out".
+fn wrong_current_password() -> HttpResponse {
+    HttpResponse::Forbidden().json(json!({
+        "error": "invalid_current_password",
+        "message": "Your current password is incorrect.",
+    }))
+}
+
+/// Signs out every session, including this one.
+pub async fn revoke_sessions(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
+    let conn = &mut db_conn!(pool);
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match bump_session_version(conn, &user.id) {
+        Ok(_) => {
+            info!("All sessions revoked for {}", user.email);
+            HttpResponse::Ok()
+                .cookie(clear_session_cookie())
+                .json(json!({ "ok": true }))
+        }
+        Err(e) => {
+            error!("[auth] revoke sessions failed: {e}");
+            internal_error()
+        }
+    }
+}
+
+/// Starts connecting Google to the signed-in account. The client opens
+/// `/auth/google/login?link=<token>` (plus its usual platform parameters).
+pub async fn google_link_intent(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
+    let conn = &mut db_conn!(pool);
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    if user.has_google() {
+        return HttpResponse::Conflict().json(json!({
+            "error": "already_linked",
+            "message": "Google is already connected.",
+        }));
+    }
+    HttpResponse::Ok().json(json!({ "link": create_google_link_token(&user.id) }))
+}
