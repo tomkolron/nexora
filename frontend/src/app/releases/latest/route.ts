@@ -1,31 +1,5 @@
 import { NextResponse } from 'next/server';
-
-type LatestManifest = {
-  version: string;
-  publishedAt: string;
-  downloads?: Record<string, string | null | undefined> & {
-    'android-arm64'?: string | null;
-  };
-};
-
-const normalizeManifestUrl = (value: string | null | undefined): string | null => {
-  if (!value) return null;
-  try {
-    return new URL(value).toString();
-  } catch {
-    return null;
-  }
-};
-
-const resolveManifestUrl = (override: string | null): string | null => {
-  const direct = normalizeManifestUrl(override);
-  if (direct) return direct;
-
-  const runtime = normalizeManifestUrl(process.env.RELEASES_MANIFEST_URL ?? process.env.NEXT_PUBLIC_RELEASES_MANIFEST_URL ?? undefined);
-  if (runtime) return runtime;
-
-  return null;
-};
+import { resolveManifestUrl, type LatestManifest } from '@/lib/releaseManifest';
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);

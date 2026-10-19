@@ -36,9 +36,12 @@ reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-feature
 url = "2"
 log = "0.4"
 if-addrs = "0.13"
+semver = "1"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 btleplug = "0.11"
+# In-app updates (desktop only: Android installs are sideloaded APKs, see updater.rs).
+tauri-plugin-updater = "2"
 
 [profile.release]
 lto = true          # Link-time optimisation — smaller and faster binary

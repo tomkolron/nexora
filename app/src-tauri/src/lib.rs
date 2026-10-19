@@ -2,6 +2,7 @@ mod db;
 mod oauth;
 mod plugins;
 mod sync;
+mod updater;
 
 use std::sync::Arc;
 use tauri::Manager;
@@ -19,7 +20,7 @@ pub fn run() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(
             tauri_plugin_log::Builder::new()
                 .level(log::LevelFilter::Info)
@@ -28,7 +29,15 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_deep_link::init());
+
+    // The endpoint is set per check (see updater.rs), the public key comes
+    // from plugins.updater in tauri.conf.json. Desktop only: that's where an
+    // installed bundle can replace itself.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+
+    builder
         .setup(|app| {
             let app_data = app
                 .path()
@@ -52,6 +61,8 @@ pub fn run() {
             app.manage(plugins::ble::BleState::default());
             app.manage(sync::SyncState::default());
             app.manage(db::DbPool(pool));
+            #[cfg(desktop)]
+            app.manage(updater::PendingUpdate::default());
 
             // Tiling compositors (Omarchy/Hyprland, sway, …) draw no title bars,
             // so GTK falls back to its own minimize/close header — out of place
@@ -106,6 +117,9 @@ pub fn run() {
             db::local_delete_component,
             db::local_delete_device,
             db::local_delete_command,
+            // Self-update
+            updater::app_update_check,
+            updater::app_update_install,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {
