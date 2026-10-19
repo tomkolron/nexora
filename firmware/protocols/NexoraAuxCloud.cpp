@@ -37,6 +37,10 @@ static const int NETWORK_CODES[]         = { -3004, -3006, -3114, -4000, -4013, 
 static const int DEVICE_CODES[]          = { -49025, -3, -7, -3103, -3118, -4012, -4028,
                                              -4044, -4045, -4046 };
 
+// A session rejected younger than this isn't "expired" — logging in again
+// won't help, so it's treated as a failed connect (with backoff) instead.
+static const uint32_t SESSION_MIN_AGE_MS = 60000;
+
 // How long begin() waits for SNTP — login is signed with the current time.
 static const uint32_t NTP_WAIT_MS = 20000;
 
@@ -62,7 +66,9 @@ const char* nexoraAuxResultName(NexoraAuxResult r) {
 
 NexoraAuxResult NexoraAuxCloud::classifyHttp(int code) {
     if (code >= 200 && code < 300)   return NexoraAuxResult::Ok;
-    if (code == 401 || code == 403)  return NexoraAuxResult::SessionExpired;
+    if (code == 401)                 return NexoraAuxResult::SessionExpired;
+    // A bare 403 is as likely a WAF/geo block or a rejected license header as a
+    // dead session; a session problem shows up as a status code in the body.
     if (code == 429)                 return NexoraAuxResult::RateLimited;
     if (code < 0 || code == 408 || code == 425) return NexoraAuxResult::NetworkError; // HTTPC_ERROR_*
     return NexoraAuxResult::ServerError;
@@ -138,6 +144,9 @@ uint32_t NexoraAuxCloud::retryInMs() const {
 }
 
 void NexoraAuxCloud::resetBackoff() {
+    // Rejected credentials don't get better on a reconnect; retrying them on
+    // every Wi-Fi blip is exactly what gets an account locked.
+    if (_connectResult == NexoraAuxResult::BadCredentials) return;
     _nextAttemptMs = millis();
     _failures = 0;
 }
@@ -155,6 +164,8 @@ NexoraAuxResult NexoraAuxCloud::_connect() {
     NexoraAuxResult r = _login();
     if (r == NexoraAuxResult::Ok) r = _discoverDevice();
 
+    _connectResult = r;
+
     if (r == NexoraAuxResult::Ok) {
         _ready = true;
         _failures = 0;
@@ -165,6 +176,11 @@ NexoraAuxResult NexoraAuxCloud::_connect() {
 
     // Keep _ready as it was: a failed *renewal* leaves the previous session in
     // place, and it may well still work. Callers that know it's dead clear it.
+    _backOff(r);
+    return r;
+}
+
+void NexoraAuxCloud::_backOff(NexoraAuxResult r) {
     if (_failures < 30) _failures++;
     uint32_t wait;
     if (r == NexoraAuxResult::BadCredentials) {
@@ -178,7 +194,6 @@ NexoraAuxResult NexoraAuxCloud::_connect() {
     _nextAttemptMs = millis() + wait;
     Serial.printf("[AuxAC] connect failed (attempt %u), next try in %lus\n",
                   (unsigned)_failures, (unsigned long)(wait / 1000));
-    return r;
 }
 
 bool NexoraAuxCloud::ensureSession() {
@@ -282,12 +297,22 @@ void NexoraAuxCloud::_addStdHeaders(HTTPClient& http) {
 }
 
 // HTTP status → result, with a detail naming the call ("login HTTP 503",
-// "sdkcontrol: connection refused").
-static NexoraAuxResult _httpResult(int code, const char* what, String& detail) {
+// "sdkcontrol: connection refused"). An error response that carries a cloud
+// status code is classified by that code instead — it's more specific.
+static NexoraAuxResult _httpResult(int code, const String& resp, const char* what, String& detail) {
     NexoraAuxResult r = NexoraAuxCloud::classifyHttp(code);
-    if (r != NexoraAuxResult::Ok) {
-        detail = code < 0 ? String(what) + ": " + HTTPClient::errorToString(code)
-                          : String(what) + " HTTP " + code;
+    if (r == NexoraAuxResult::Ok) return r;
+    if (code < 0) {
+        detail = String(what) + ": " + HTTPClient::errorToString(code);
+        return r;
+    }
+    detail = String(what) + " HTTP " + code;
+    JsonDocument doc;
+    if (!deserializeJson(doc, resp)) {
+        if (int status = _errorCode(doc)) {
+            detail += String(" (status ") + status + ")";
+            return NexoraAuxCloud::classifyStatus(status);
+        }
     }
     return r;
 }
@@ -331,7 +356,7 @@ NexoraAuxResult NexoraAuxCloud::_login() {
     http.end();
 
     String detail;
-    NexoraAuxResult r = _httpResult(code, "login", detail);
+    NexoraAuxResult r = _httpResult(code, resp, "login", detail);
     if (r != NexoraAuxResult::Ok) return _record(r, detail);
 
     JsonDocument doc;
@@ -360,7 +385,7 @@ NexoraAuxResult NexoraAuxCloud::_discoverDevice() {
     h1.begin(c1, String(_url) + "/appsync/group/member/getfamilylist");
     _addStdHeaders(h1);
     int code = h1.POST(""); String resp = h1.getString(); h1.end();
-    NexoraAuxResult r = _httpResult(code, "getfamilylist", detail);
+    NexoraAuxResult r = _httpResult(code, resp, "getfamilylist", detail);
     if (r != NexoraAuxResult::Ok) return _record(r, detail);
     JsonDocument fDoc;
     if (deserializeJson(fDoc, resp)) return _record(NexoraAuxResult::ServerError, "getfamilylist: bad response");
@@ -375,7 +400,7 @@ NexoraAuxResult NexoraAuxCloud::_discoverDevice() {
     h2.begin(c2, String(_url) + "/appsync/group/dev/query?action=select");
     _addStdHeaders(h2); h2.addHeader("familyid", familyId);
     code = h2.POST("{\"pids\":[]}"); resp = h2.getString(); h2.end();
-    r = _httpResult(code, "dev/query", detail);
+    r = _httpResult(code, resp, "dev/query", detail);
     if (r != NexoraAuxResult::Ok) return _record(r, detail);
     JsonDocument dDoc;
     if (deserializeJson(dDoc, resp)) return _record(NexoraAuxResult::ServerError, "dev/query: bad response");
@@ -449,7 +474,7 @@ NexoraAuxResult NexoraAuxCloud::_sendOnce(const std::vector<std::pair<const char
     int code = http.POST(body); String resp = http.getString(); http.end();
 
     String detail;
-    NexoraAuxResult r = _httpResult(code, "sdkcontrol", detail);
+    NexoraAuxResult r = _httpResult(code, resp, "sdkcontrol", detail);
     if (r != NexoraAuxResult::Ok) return _record(r, detail);
     JsonDocument rDoc;
     if (deserializeJson(rDoc, resp)) return _record(NexoraAuxResult::ServerError, "sdkcontrol: bad response");
@@ -469,18 +494,26 @@ bool NexoraAuxCloud::_send(std::vector<std::pair<const char*, int>> cmds) {
 
     NexoraAuxResult r = _sendOnce(cmds);
     switch (r) {
-        case NexoraAuxResult::SessionExpired:
+        case NexoraAuxResult::SessionExpired: {
             // The cloud stopped accepting our login: get a new one (and a fresh
-            // devSession with it), then retry this command once.
-            Serial.println("[AuxAC] session rejected, logging in again");
+            // devSession with it), then retry this command once. Only for a
+            // session that has been in use a while — one rejected right after
+            // login won't be cured by another, and re-logging in on every
+            // command would hammer the account (and log the phone app out).
             _ready = false;
-            resetBackoff();
+            bool fresh = millis() - _sessionAtMs < SESSION_MIN_AGE_MS;
+            if (fresh || retryInMs() > 0) {
+                if (fresh) _backOff(r);
+                return false;
+            }
+            Serial.println("[AuxAC] session rejected, logging in again");
             if (_connect() != NexoraAuxResult::Ok) return false;
             r = _sendOnce(cmds);
-            // Rejected again straight after a fresh login: drop the session so
-            // the next command starts over instead of reusing it.
-            if (r == NexoraAuxResult::SessionExpired) _ready = false;
+            // Rejected again straight after a fresh login: count it as a failed
+            // connect, so the next attempt waits out the backoff.
+            if (r == NexoraAuxResult::SessionExpired) { _ready = false; _backOff(r); }
             break;
+        }
         case NexoraAuxResult::DeviceError:
             // A stale devSession/cookie looks like this too: refresh the device
             // record once. A genuinely offline unit just fails again.

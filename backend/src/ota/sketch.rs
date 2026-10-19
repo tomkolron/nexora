@@ -237,9 +237,8 @@ static void _auxAcWorker_{key}(void*) {{
     _auxAcReport_{key}();
     // Wake on a command, or periodically to keep the session fresh / retry.
     uint32_t _wait = _pending ? _retryMs : _idleMs;
+    // The queue is one deep and overwritten, so this is always the newest state.
     if (xQueueReceive(_auxAcQ_{key}, &_next, _wait / portTICK_PERIOD_MS) == pdTRUE) {{
-      // Each command is the whole AC state, so only the newest one matters.
-      while (xQueueReceive(_auxAcQ_{key}, &_next, 0) == pdTRUE) {{}}
       _cmd = _next; _pending = true; _pendingSince = millis();
       _ok = _auxAc_{key}.ensureSession();
     }}
@@ -264,7 +263,8 @@ static void _auxAcWorker_{key}(void*) {{
     );
 
     let setup = format!(
-        "  _auxAcQ_{key} = xQueueCreate(8, sizeof(_AuxAcCmd_{key}));
+        "  // One slot, overwritten: each command is the whole AC state, so the newest wins.
+  _auxAcQ_{key} = xQueueCreate(1, sizeof(_AuxAcCmd_{key}));
   xTaskCreate(_auxAcWorker_{key}, \"auxac_{key}\", 16384, NULL, 1, NULL);"
     );
 
@@ -279,7 +279,7 @@ static void _auxAcWorker_{key}(void*) {{
     int _sw   = (s.swing == \"Vertical\" || s.swing == \"Both\") ? 1 : 0;
     int _sh   = (s.swing == \"Horizontal\" || s.swing == \"Both\") ? 2 : 0;
     _AuxAcCmd_{key} _c = {{ s.power == \"ON\" ? 1 : 0, s.temp * 10, _mode, _fan, _sw, _sh }};
-    xQueueSend(_auxAcQ_{key}, &_c, 0);
+    xQueueOverwrite(_auxAcQ_{key}, &_c);
   }});"
     );
 
@@ -998,6 +998,9 @@ mod tests {
         assert!(out.contains("_auxAc_ac.ensureSession()"));
         assert!(out.contains("_auxAc_ac.resetBackoff()"));
         assert!(!out.contains("portMAX_DELAY"), "worker must not block forever on the queue");
+        // Latest command wins by construction: a one-slot queue that's overwritten.
+        assert!(out.contains("_auxAcQ_ac = xQueueCreate(1, "));
+        assert!(out.contains("xQueueOverwrite(_auxAcQ_ac, &_c);"));
         // Failures are reported, not swallowed.
         assert!(out.contains(r#"dev.postState("ac/cloud", _s)"#));
         assert!(needs_aux_cloud(&c));

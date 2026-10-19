@@ -10,8 +10,9 @@
 // back. Now:
 //   - the session is renewed proactively once it is NEXORA_AUX_SESSION_REFRESH_MS
 //     old (ensureSession(), which every command also calls);
-//   - a command rejected for auth (HTTP 401/403 or a session-expired status
-//     code) triggers a re-login + device rediscovery and is retried once;
+//   - a command rejected for auth (HTTP 401 or a session-expired status code)
+//     triggers a re-login + device rediscovery and is retried once — unless the
+//     session is brand new, in which case it counts as a failed login;
 //   - failed logins back off exponentially (much longer for bad credentials,
 //     so a wrong password doesn't hammer — or lock — the account);
 //   - every outcome is recorded in result()/lastError() so the sketch can
@@ -92,7 +93,8 @@ public:
     bool ensureSession();
 
     // Forget the login backoff so the next attempt happens right away (e.g.
-    // once Wi-Fi is back). The session itself is kept — it's server-side and
+    // once Wi-Fi is back) — except after rejected credentials, whose long
+    // backoff stands. The session itself is kept — it's server-side and
     // survives a reconnect; a dead one is caught and renewed on first use.
     void resetBackoff();
 
@@ -120,6 +122,7 @@ private:
     NexoraAuxResult _login();
     NexoraAuxResult _discoverDevice();
     NexoraAuxResult _connect();                 // login + discover, updates backoff
+    void _backOff(NexoraAuxResult r);           // schedule the next login attempt
     NexoraAuxResult _sendOnce(const std::vector<std::pair<const char*, int>>& cmds);
     bool _send(std::vector<std::pair<const char*, int>> cmds);
     void _addStdHeaders(class HTTPClient& http);
@@ -145,5 +148,6 @@ private:
     uint32_t             _nextAttemptMs = 0;  // millis() before which login is not retried
     uint8_t              _failures      = 0;  // consecutive failed connects
     NexoraAuxResult      _result        = NexoraAuxResult::NotReady;
+    NexoraAuxResult      _connectResult = NexoraAuxResult::NotReady; // last _connect() outcome
     String               _lastError     = "not started";
 };

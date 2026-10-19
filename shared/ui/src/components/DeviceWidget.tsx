@@ -199,7 +199,11 @@ export default function DeviceWidget({ component, state, getState, connected, on
   const acFan  = ac.fan;
   const acSwing = ac.swing;
   // Cloud ACs (AUX) report their cloud link; null when fine or not a cloud AC.
-  const acIssue = acCloudIssue(getState?.(`${base}/cloud`));
+  // Gated on the protocol: the topic is retained, so an AC switched to IR (or a
+  // new AC reusing the key) would otherwise show a stale cloud error forever.
+  const acIssue = cfg.acProtocol === 'aux_cloud'
+    ? acCloudIssue(getState?.(`${base}/cloud`))
+    : null;
 
   // TV sub-state
   const tvOn  = (getState?.(`${base}/power`) ?? 'OFF') === 'ON';
