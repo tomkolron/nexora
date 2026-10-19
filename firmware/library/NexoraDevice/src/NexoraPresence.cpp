@@ -10,17 +10,64 @@
 
 namespace nexora {
 
-// lwIP's ARP table is small (CONFIG_LWIP_ARP_TABLE_SIZE, 10 on the Arduino
-// core) and a pending request occupies a slot, so probe a few addresses at a
-// time and read the answers back before moving on.
-static constexpr uint32_t BATCH = 6;
-// How long to wait for replies. A phone in Wi-Fi power save only hears the
-// broadcast at its next DTIM wake-up, typically 100–300 ms, sometimes more.
-static constexpr uint32_t REPLY_WAIT_MS = 700;
+// Requests sent per loop() pass, and the pause between passes. etharp_request
+// only transmits (it creates no ARP-table entry), so this just paces the burst.
+static constexpr uint32_t BATCH = 16;
+static constexpr uint32_t BATCH_GAP_MS = 200;
+// How long to keep listening after the last request. A phone in Wi-Fi power
+// save only hears the broadcast at its next DTIM wake-up, typically 100–300 ms
+// but up to a second or more.
+static constexpr uint32_t REPLY_WAIT_MS = 1500;
 // Hosts per MQTT message: ~37 bytes each keeps a chunk well inside the default
 // 1 KB PubSubClient buffer, topic included.
 static constexpr size_t HOSTS_PER_MESSAGE = 16;
 static constexpr uint32_t MIN_INTERVAL_S = 15;
+
+// ── Reply capture ─────────────────────────────────────────────────────────────
+// Presence must come from packets seen *during this sweep*. lwIP's ARP cache
+// can't tell us that: a STABLE entry lives up to ARP_MAXAGE (5 min) after the
+// host's last reply, so reading the cache back would keep a departed phone
+// "present" for minutes. Instead we wrap the station netif's input function
+// and note the sender of every ARP packet (reply, or the phone's own request)
+// while a sweep is running, then hand the frame on untouched.
+
+struct Capture {
+  volatile bool active = false;
+  uint32_t net = 0, mask = 0, self = 0;   // host byte order
+  NexoraPresence::Host hosts[NEXORA_PRESENCE_MAX_HOSTS];
+  size_t count = 0;
+};
+static Capture s_cap;
+static portMUX_TYPE s_capMux = portMUX_INITIALIZER_UNLOCKED;
+static netif_input_fn s_origInput = nullptr;
+
+static void captureSender(const uint8_t* mac, uint32_t ip) {
+  if (ip == 0 || ip == s_cap.self || (ip & s_cap.mask) != s_cap.net) return;
+  portENTER_CRITICAL(&s_capMux);
+  size_t i = 0;
+  while (i < s_cap.count && memcmp(s_cap.hosts[i].mac, mac, 6) != 0) i++;
+  if (i < s_cap.count) {
+    s_cap.hosts[i].ip = ip;
+  } else if (s_cap.count < NEXORA_PRESENCE_MAX_HOSTS) {
+    memcpy(s_cap.hosts[i].mac, mac, 6);
+    s_cap.hosts[i].ip = ip;
+    s_cap.count++;
+  }
+  portEXIT_CRITICAL(&s_capMux);
+}
+
+// Runs in the Wi-Fi driver's receive path for every inbound frame.
+static err_t captureInput(struct pbuf* p, struct netif* inp) {
+  if (s_cap.active && p && p->len >= 42) {
+    const uint8_t* f = static_cast<const uint8_t*>(p->payload);
+    // Ethertype 0x0806 (ARP), opcode 1 (request) or 2 (reply).
+    if (f[12] == 0x08 && f[13] == 0x06 && f[20] == 0x00 && (f[21] == 1 || f[21] == 2)) {
+      uint32_t spa = ((uint32_t)f[28] << 24) | ((uint32_t)f[29] << 16) | ((uint32_t)f[30] << 8) | f[31];
+      captureSender(f + 22, spa);
+    }
+  }
+  return s_origInput ? s_origInput(p, inp) : ERR_IF;
+}
 
 // ── lwIP calls (must run on the tcpip thread) ─────────────────────────────────
 
@@ -28,11 +75,6 @@ struct ArpCall {
   struct tcpip_api_call_data call; // must be first
   uint32_t self;                   // our IPv4, network byte order
   uint32_t from, to;               // host byte order, inclusive
-  bool     query;                  // false = send requests, true = read replies
-  // Results (query only).
-  uint8_t  found;
-  uint8_t  macs[BATCH][6];
-  uint32_t ips[BATCH];
 };
 
 static struct netif* staNetif(uint32_t self) {
@@ -43,25 +85,20 @@ static struct netif* staNetif(uint32_t self) {
   return nullptr;
 }
 
+// Ensure the capture hook is on the station netif (re-done each sweep in case
+// a reconnect replaced the netif), then send ARP requests for [from, to].
 static err_t arpOnTcpip(struct tcpip_api_call_data* data) {
   ArpCall* c = reinterpret_cast<ArpCall*>(data);
   struct netif* n = staNetif(c->self);
   if (!n) return ERR_IF;
-  c->found = 0;
+  if (n->input != captureInput) {
+    s_origInput = n->input;
+    n->input = captureInput;
+  }
   for (uint32_t h = c->from; h <= c->to; h++) {
     ip4_addr_t ip;
     ip4_addr_set_u32(&ip, lwip_htonl(h));
-    if (!c->query) {
-      etharp_request(n, &ip);
-      continue;
-    }
-    struct eth_addr* eth = nullptr;
-    const ip4_addr_t* got = nullptr;
-    if (etharp_find_addr(n, &ip, &eth, &got) >= 0 && eth && c->found < BATCH) {
-      memcpy(c->macs[c->found], eth->addr, 6);
-      c->ips[c->found] = h;
-      c->found++;
-    }
+    etharp_request(n, &ip);
   }
   return ERR_OK;
 }
@@ -74,6 +111,8 @@ void NexoraPresence::configure(const String& payload) {
   if (next == _intervalMs) return;
   _intervalMs = next;
   _sweeping = false;
+  _listening = false;
+  s_cap.active = false;
   // Sweep soon after being switched on rather than a whole interval later.
   _lastSweepMs = millis() - _intervalMs + 3000;
   if (next) Serial.printf("[presence] scanning every %u s\n", (unsigned)(next / 1000));
@@ -91,12 +130,18 @@ void NexoraPresence::startSweep() {
   uint32_t net = self & m;
   uint32_t bcast = net | ~m;
   if (bcast - net < 2) return; // /31, /32: nothing to scan
-  _self = self;
   _next = net + 1;
   _last = bcast - 1;
   _hostCount = 0;
-  _batchSent = false;
   _sweeping = true;
+  _listening = false;
+  portENTER_CRITICAL(&s_capMux);
+  s_cap.net = net;
+  s_cap.mask = m;
+  s_cap.self = self;
+  s_cap.count = 0;
+  portEXIT_CRITICAL(&s_capMux);
+  s_cap.active = true;
 }
 
 void NexoraPresence::loop() {
@@ -108,43 +153,36 @@ void NexoraPresence::loop() {
     _lastSweepMs = now;
     startSweep();
     if (!_sweeping) return;
+    _batchSentMs = now - BATCH_GAP_MS;
   }
 
-  ArpCall call{};
-  call.self = (uint32_t)WiFi.localIP(); // network byte order, as lwIP stores it
-
-  if (!_batchSent) {
-    _batchFrom = _next;
-    _batchTo = std::min(_next + BATCH - 1, _last);
-    call.from = _batchFrom;
-    call.to = _batchTo;
-    call.query = false;
-    if (tcpip_api_call(arpOnTcpip, &call.call) != ERR_OK) { _sweeping = false; return; }
-    _batchSent = true;
+  if (!_listening) {
+    if (now - _batchSentMs < BATCH_GAP_MS) return;
+    ArpCall call{};
+    call.self = (uint32_t)WiFi.localIP(); // network byte order, as lwIP stores it
+    call.from = _next;
+    call.to = std::min(_next + BATCH - 1, _last);
+    if (tcpip_api_call(arpOnTcpip, &call.call) != ERR_OK) {
+      s_cap.active = false;
+      _sweeping = false;
+      return;
+    }
     _batchSentMs = now;
+    if (call.to >= _last) _listening = true; // all sent; wait for stragglers
+    else _next = call.to + 1;
     return;
   }
 
   if (now - _batchSentMs < REPLY_WAIT_MS) return;
 
-  call.from = _batchFrom;
-  call.to = _batchTo;
-  call.query = true;
-  if (tcpip_api_call(arpOnTcpip, &call.call) != ERR_OK) { _sweeping = false; return; }
-  for (uint8_t i = 0; i < call.found && _hostCount < NEXORA_PRESENCE_MAX_HOSTS; i++) {
-    if (call.ips[i] == _self) continue;
-    memcpy(_hosts[_hostCount].mac, call.macs[i], 6);
-    _hosts[_hostCount].ip = call.ips[i];
-    _hostCount++;
-  }
-
-  _batchSent = false;
-  if (_batchTo >= _last) {
-    _sweeping = false;
-    publish();
-  } else {
-    _next = _batchTo + 1;
-  }
+  s_cap.active = false;
+  portENTER_CRITICAL(&s_capMux);
+  _hostCount = s_cap.count;
+  memcpy(_hosts, s_cap.hosts, sizeof(Host) * _hostCount);
+  portEXIT_CRITICAL(&s_capMux);
+  _sweeping = false;
+  _listening = false;
+  publish();
 }
 
 void NexoraPresence::publish() {

@@ -12,7 +12,9 @@
 //
 // ARP rather than ping: phones drop ICMP freely, but a host that wants to stay
 // on an IPv4 LAN has to answer ARP, and the access point buffers the request
-// for a dozing phone until its next beacon wake-up. Large sweeps are split
+// for a dozing phone until its next beacon wake-up. Only ARP packets actually
+// received during the sweep count (captured off the netif input), never the
+// ARP cache, which keeps entries for minutes after a host has gone. Large sweeps are split
 // over several messages so each fits the MQTT buffer; every message counts as
 // a completed sweep on the backend. An empty `presence/cfg` stops scanning.
 //
@@ -41,9 +43,9 @@ public:
 
   bool enabled() const { return _intervalMs != 0; }
 
-private:
-  struct Host { uint8_t mac[6]; uint32_t ip; };
+  struct Host { uint8_t mac[6]; uint32_t ip; }; // ip in host byte order
 
+private:
   void startSweep();
   void publish();
 
@@ -51,14 +53,11 @@ private:
   uint32_t _intervalMs = 0;
   uint32_t _lastSweepMs = 0;
   bool     _sweeping = false;
-  bool     _batchSent = false;
+  bool     _listening = false;  // all requests sent, collecting late replies
   uint32_t _batchSentMs = 0;
   // Sweep range, host byte order. [_next, _last] still to probe.
   uint32_t _next = 0;
   uint32_t _last = 0;
-  uint32_t _self = 0;
-  uint32_t _batchFrom = 0;
-  uint32_t _batchTo = 0;
   Host     _hosts[NEXORA_PRESENCE_MAX_HOSTS];
   size_t   _hostCount = 0;
 };

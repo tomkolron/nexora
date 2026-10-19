@@ -24,8 +24,10 @@ One table, `automations`, holds both kinds. Each row is a sentence:
 
 `who` is `anyone`, `everyone` (first person to arrive at an empty home / last to
 leave), or a specific `person`. Days are 0 = Monday … 6 = Sunday. Times are
-`HH:MM` in the user's IANA timezone (`automation_settings.timezone`; the app
-adopts the browser's on first visit and warns when they differ). Windows are
+`HH:MM` in the user's IANA timezone (`automation_settings.timezone`, NULL until
+set; the first screen that loads the settings — the Automations page or a
+light's timer sheet — adopts the browser's, and the page warns when they
+later differ). Windows are
 half-open `[from, to)`, wrap midnight when `to < from`, and a window that wraps
 belongs to the day it started on — the same rules as
 [startup states](startup-states.md).
@@ -46,7 +48,12 @@ backend processes overlap during a rolling deploy or a tick runs long.
 - `next_fire_at` lives in the database, so timers survive restarts. A timer
   found more than **10 minutes** late (the backend was down) is skipped, not run
   late — nobody wants the porch light at 23:40 for an 18:00 rule. Recurring
-  timers move to their next slot; one-shots are removed.
+  timers move to their next slot; one-shots are removed. The exception is a
+  one-shot's **"turn off"** actions, which still run up to 12 h late (switching
+  off late is the safe direction; a lost "off in 30 min" would otherwise leave
+  the light on all night). Its "turn on" actions are dropped.
+- A one-shot saved just after its moment passed (up to a minute; the app
+  computes the time when you press Save) runs on the next tick.
 - One-shot timers delete themselves once they've run (or been skipped).
 - Changing the timezone reschedules every weekly timer.
 
@@ -73,9 +80,11 @@ reports who answered on `presence/scan`:
 
 ARP instead of ping: phones drop ICMP freely, but any host that wants IPv4 on
 the LAN must answer ARP, and the access point buffers the broadcast for a
-dozing phone until its next beacon wake-up. A sweep probes 6 addresses at a
-time with a 700 ms reply window (lwIP's ARP table is 10 entries), so a /24 takes
-about 30 s. Large results are split over several messages to fit the 1 KB MQTT
+dozing phone until its next beacon wake-up. Only ARP packets *received during
+the sweep* count — the device hooks the Wi-Fi netif's input and records each
+ARP sender — never lwIP's ARP cache, which keeps an entry for up to 5 minutes
+after a host has gone and would delay departures. Requests go out 16 at a time
+every 200 ms with 1.5 s for late replies, so a /24 takes about 5 s. Large results are split over several messages to fit the 1 KB MQTT
 buffer. An empty `presence/cfg` stops the scan. Any other LAN machine with the
 user's MQTT credentials can publish the same message format (a router script,
 say) — the backend doesn't care what the reporter is.
