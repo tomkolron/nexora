@@ -9,6 +9,7 @@ class YeelightPlugin(IntegrationPlugin):
     id = "yeelight"
     name = "Yeelight"
     description = "Yeelight / Mi Home LED bulbs and strips via local network"
+    requires = ("yeelight",)
     credentials_fields = [
         CredentialField("host", "Device IP Address", placeholder="192.168.1.150 — enable LAN Control in Yeelight app first"),
     ]

@@ -10,6 +10,7 @@ class KasaPlugin(IntegrationPlugin):
     id = "kasa"
     name = "TP-Link Kasa"
     description = "TP-Link Kasa plugs, switches, and bulbs via local LAN (same network as Nexora backend)"
+    requires = ("kasa",)
     credentials_fields = [
         CredentialField("username", "TP-Link Cloud Email", placeholder="Account used in the Kasa app"),
         CredentialField("password", "TP-Link Cloud Password", secret=True),

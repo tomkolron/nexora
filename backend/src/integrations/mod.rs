@@ -107,7 +107,9 @@ pub fn start_polling(pool: DbPool) {
                 async move {
                     let cfg: serde_json::Value =
                         serde_json::from_str(&integration.config).unwrap_or_default();
-                    poll_integration(&pool, &integration.id, &integration.kind, &cfg).await
+                    sync_integration(&pool, &integration.id, &integration.kind, &cfg)
+                        .await
+                        .is_ok()
                 }
             })
             .await;
@@ -115,21 +117,26 @@ pub fn start_polling(pool: DbPool) {
     });
 }
 
-async fn poll_integration(
+/// Discovers an integration's devices through the sidecar, upserts them, caches
+/// their state and records the outcome in the integration's status/error. Used
+/// by the poller, the manual "Sync" button and right after connecting, so a new
+/// integration shows its devices immediately instead of after the next poll.
+///
+/// No DB connection is held across a sidecar await.
+pub async fn sync_integration(
     pool: &DbPool,
     integration_id: &str,
     kind: &str,
     config: &serde_json::Value,
-) -> bool {
-    // Sidecar call — no DB connection held during the await.
+) -> Result<usize, String> {
     let devices = match sidecar::list_devices(kind, config).await {
         Ok(d) => d,
         Err(e) => {
-            log::warn!("[integration:{kind}] poll failed for {integration_id}: {e}");
+            log::warn!("[integration:{kind}] sync failed for {integration_id}: {e}");
             if let Ok(mut conn) = pool.get() {
                 db::set_integration_status(&mut conn, integration_id, "error", Some(&e)).ok();
             }
-            return false;
+            return Err(e);
         }
     };
 
@@ -150,7 +157,8 @@ async fn poll_integration(
         }
     }
 
-    // Second sidecar call — connection released before this await.
+    // Second sidecar call — connection released before this await. A failed
+    // state fetch keeps the devices; their state just refreshes on the next poll.
     match sidecar::get_states(kind, config, &device_ids).await {
         Ok(states) => {
             if let Ok(mut conn) = pool.get() {
@@ -163,7 +171,7 @@ async fn poll_integration(
             log::warn!("[integration:{kind}] state fetch failed for {integration_id}: {e}");
         }
     }
-    true
+    Ok(devices.len())
 }
 
 #[cfg(test)]
