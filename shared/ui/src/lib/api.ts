@@ -349,11 +349,12 @@ export type FirmwareBuild = {
 };
 
 /** Generate the firmware from the device's component config and compile it.
+ *  With `deploy`, the backend pushes it over the air as soon as it compiles.
  *  wifi_ssid/wifi_pass may be omitted when bleProv is true — the device will
  *  enter BLE provisioning mode on first boot to receive credentials wirelessly. */
 export const buildFirmware = async (
   deviceId: string,
-  input: { wifi_ssid?: string; wifi_pass?: string; version?: string },
+  input: { wifi_ssid?: string; wifi_pass?: string; version?: string; deploy?: boolean },
 ): Promise<FirmwareBuild> => {
   const res = await api.post(`/devices/${deviceId}/ota/build`, input);
   return res.data;

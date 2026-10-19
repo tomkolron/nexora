@@ -455,7 +455,10 @@ function RoomPageContent() {
     await Promise.all(devs.map(async dev => {
       setRun(dev.id, { status: 'building' });
       try {
-        const { build_id } = await buildFirmware(dev.id, {});
+        // The backend pushes the update itself once the build succeeds, so it
+        // still happens if this page is closed mid-build. Offline devices get
+        // it automatically when they next come online.
+        const { build_id } = await buildFirmware(dev.id, { deploy: statusOf(dev.id) === 'online' });
         setRun(dev.id, { status: 'building', buildId: build_id });
         // Build result arrives via MQTT: home/{userId}/builds/{buildId}
       } catch (e) {
@@ -473,8 +476,10 @@ function RoomPageContent() {
       const msg = messages[`home/${user.id}/builds/${run.buildId}`];
       if (!msg) continue;
       try {
-        const result = JSON.parse(msg) as { status: string; build_id?: string; error?: string; log?: string };
-        if (result.status === 'success' && result.build_id) {
+        const result = JSON.parse(msg) as { status: string; build_id?: string; error?: string; log?: string; deployed?: boolean };
+        if (result.status === 'success' && result.deployed) {
+          setRun(devId, { status: 'deploying', deployedAt: Date.now() });
+        } else if (result.status === 'success' && result.build_id) {
           // Offline devices can't receive the OTA push — showing "updating"
           // for a device that will never come back is misleading, so stop at
           // the build result instead of spinning on a deploy that can't happen.
@@ -1331,15 +1336,29 @@ function RoomPageContent() {
   const unassignedDevices = allDevices.filter(d => !d.template_id);
   const devicesTab = (
     <div style={{ maxWidth: 820 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 16 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
         <div>
           <div style={{ fontSize: isWide ? 18 : 16, fontWeight: 800, color: '#fff' }}>Assigned devices</div>
           <div style={{ fontSize: 13, color: '#7b8290', marginTop: 3 }}>ESP32 devices in this room. Open one to see its status, firmware code and updates.</div>
         </div>
-        <button
-          onClick={onDeviceOpen}
-          style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 11, padding: '10px 16px', fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}
-        >+ Add device</button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          {roomDevices.length > 0 && (
+            <button
+              onClick={() => runOta()}
+              disabled={otaBusy || isApplying}
+              title="Rebuild every device's firmware in this room and update the ones that are online"
+              style={{
+                background: 'transparent', border: '2px solid #3a4150', borderRadius: 11, padding: '8px 14px',
+                color: otaBusy || isApplying ? '#6f7787' : '#c4b5fd', fontSize: 13, fontWeight: 800,
+                cursor: otaBusy || isApplying ? 'not-allowed' : 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap',
+              }}
+            >{otaBusy ? 'Updating…' : roomDevices.length > 1 ? `Update all (${roomDevices.length})` : 'Build & Update'}</button>
+          )}
+          <button
+            onClick={onDeviceOpen}
+            style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 11, padding: '10px 16px', fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}
+          >+ Add device</button>
+        </div>
       </div>
 
       {roomDevices.length === 0 ? (

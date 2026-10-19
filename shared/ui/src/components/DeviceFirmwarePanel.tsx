@@ -62,7 +62,9 @@ export default function DeviceFirmwarePanel({
     }
     setOwnRun({ status: 'building' });
     try {
-      const { build_id } = await buildFirmware(device.id, {});
+      // The backend deploys on success, so leaving this tab or page mid-build
+      // doesn't drop the update. An offline device gets it when it reconnects.
+      const { build_id } = await buildFirmware(device.id, { deploy: online });
       // Build result arrives via MQTT: home/{userId}/builds/{buildId}
       setOwnRun({ status: 'building', buildId: build_id });
     } catch (e) {
@@ -74,8 +76,10 @@ export default function DeviceFirmwarePanel({
   useEffect(() => {
     if (!buildMsg || ownRun?.status !== 'building' || !ownRun.buildId) return;
     try {
-      const result = JSON.parse(buildMsg) as { status: string; build_id?: string; error?: string; log?: string };
-      if (result.status === 'success' && result.build_id) {
+      const result = JSON.parse(buildMsg) as { status: string; build_id?: string; error?: string; log?: string; deployed?: boolean };
+      if (result.status === 'success' && result.deployed) {
+        setOwnRun({ status: 'deploying', deployedAt: Date.now() });
+      } else if (result.status === 'success' && result.build_id) {
         if (!online) {
           setOwnRun({ status: 'built' });
         } else {
