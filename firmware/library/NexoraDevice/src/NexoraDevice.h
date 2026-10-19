@@ -64,6 +64,11 @@ public:
   // The server logs these at debug level and does not persist them.
   void publishLog(const String& msg);
 
+  // Publish a one-line health snapshot (firmware, chip, uptime, heap, WiFi,
+  // IP, last reset reason) as a log message. Sent on every MQTT connect and
+  // whenever the app's debug panel asks for it (a "debug" message).
+  void publishSystemInfo();
+
   PubSubClient& mqtt() { return _client; }
   const DeviceOptions& options() const { return _opts; }
 

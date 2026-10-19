@@ -208,13 +208,14 @@ fn write_one(
         log::debug!("[device] {}: {}", m.device_id, m.payload);
         return Ok(());
     }
-    // ota/cmd and ota/state are the backend's own messages (we subscribe to
-    // home/#), not device state — storing ota/cmd would sync a download token
-    // to clients.
+    // ota/cmd and ota/state are the backend's own messages and debug is the
+    // app asking the device for its system info (we subscribe to home/#), not
+    // device state — storing ota/cmd would sync a download token to clients.
     if m.suffix == "status"
         || m.suffix == "pong"
         || m.suffix == "ota/cmd"
         || m.suffix == "ota/state"
+        || m.suffix == "debug"
         || m.suffix.starts_with("bridge/")
         || m.payload.is_empty()
     {
@@ -380,6 +381,7 @@ mod tests {
                 msg("log", "hi"),
                 msg("ota/cmd", r#"{"url":"https://x/firmware/b/binary?token=t"}"#),
                 msg("ota/state", r#"{"phase":"building"}"#),
+                msg("debug", "1"),
             ],
             &mut charted,
         )

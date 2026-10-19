@@ -354,6 +354,9 @@ function buildComponentUpdate(draft: EditDraftState, original: TemplateComponent
   };
 }
 
+/** How often an open debug panel asks the device for its system info. */
+const DEBUG_POLL_MS = 30_000;
+
 function RoomPageContent() {
   const searchParams = useSearchParams();
   const id = searchParams.get('id') ?? '';
@@ -770,14 +773,27 @@ function RoomPageContent() {
   const sketchSaveRef = useRef<null | (() => Promise<void>)>(null);
   useEffect(() => { listBoards().then(r => setBoards(r.boards)).catch(() => {}); }, []);
 
-  // Append incoming log messages to the debug panel (keep last 100).
+  // Append incoming log messages to the debug panel (keep last 100). Keyed on
+  // the arrival time, not the text, so a repeated message still shows up.
   const logTopic = user && codeDevice ? `home/${user.id}/devices/${codeDevice.id}/log` : '';
+  const logTs = logTopic ? timestamps[logTopic] : undefined;
   useEffect(() => {
-    if (!logTopic) return;
+    if (!logTopic || !logTs) return;
     const msg = messages[logTopic];
     if (!msg) return;
-    setDebugLogs(prev => [...prev.slice(-99), msg]);
-  }, [messages[logTopic]]); // eslint-disable-line react-hooks/exhaustive-deps
+    const at = new Date(logTs).toLocaleTimeString();
+    setDebugLogs(prev => [...prev.slice(-99), `${at}  ${msg}`]);
+  }, [logTs]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // While the panel is open, ask the device for its system info (firmware,
+  // uptime, heap, WiFi, last reset) now and every 30 s; it answers on /log.
+  useEffect(() => {
+    if (!showDebug || !user || !codeDevice || !connected) return;
+    const ask = () => publish(`home/${user.id}/devices/${codeDevice.id}/debug`, '1');
+    ask();
+    const timer = setInterval(ask, DEBUG_POLL_MS);
+    return () => clearInterval(timer);
+  }, [showDebug, user?.id, codeDevice?.id, connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const roomDeviceIds = roomDevices.map(d => d.id).join(',');
   useEffect(() => {
@@ -1386,6 +1402,16 @@ function RoomPageContent() {
   );
 
   const codeRun = codeDevice ? runs[codeDevice.id] : undefined;
+  // What the client knows about the device without asking it — the top of the
+  // debug panel, shown even when the device itself is silent.
+  const codeStatus = codeDevice ? deviceStatusOf(codeDevice.id) : 'offline';
+  const codePong = user && codeDevice ? timestamps[`home/${user.id}/devices/${codeDevice.id}/pong`] : undefined;
+  const debugSummary: Array<[string, string]> = codeDevice ? [
+    ['device', `${codeDevice.name} (${codeDevice.id})`],
+    ['status', `${codeStatus}${codePong ? ` · last seen ${Math.round((Date.now() - codePong) / 1000)} s ago` : ' · never seen this session'}`],
+    ['firmware', `${fwVersion ?? 'unknown'}${otaPhase ? ` · last OTA: ${otaPhase}${otaTargetVersion ? ` → ${otaTargetVersion}` : ''}` : ''}`],
+    ['broker', connected ? 'connected' : 'disconnected'],
+  ] : [];
   const codeTab = !codeDevice ? (
     <div style={{ padding: 40, border: '2px dashed #2c313c', borderRadius: 12, textAlign: 'center' }}>
       <div style={{ color: '#c6cad4', fontSize: 15, fontWeight: 800, marginBottom: 6 }}>No device to build for</div>
@@ -1483,8 +1509,17 @@ function RoomPageContent() {
                 <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 6 }}>
                   <button onClick={() => setDebugLogs([])} style={pill(false)}>Clear</button>
                 </div>
+                <div style={{ color: '#9aa1ad', marginBottom: 8 }}>
+                  {debugSummary.map(([k, v]) => (
+                    <div key={k}><span style={{ color: '#6f7787' }}>{k}</span>  {v}</div>
+                  ))}
+                </div>
                 {debugLogs.length === 0
-                  ? <span style={{ color: '#3a4150' }}>No log messages received yet. Call dev.publishLog(&quot;hello&quot;) on the device.</span>
+                  ? <span style={{ color: '#6f7787' }}>
+                      {codeStatus === 'offline'
+                        ? 'The device is offline, so it cannot report.'
+                        : 'Waiting for the device… Firmware built before system reporting was added stays silent here until it is updated once.'}
+                    </span>
                   : debugLogs.map((m, i) => <div key={i} style={{ color: '#5ed0c5' }}>{m}</div>)
                 }
               </div>
