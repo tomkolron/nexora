@@ -10,6 +10,7 @@
 #include "NexoraBLEProv.h"
 #include "NexoraBridge.h"
 #include "NexoraLan.h"
+#include "NexoraPresence.h"
 #include "NexoraSchedule.h"
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
@@ -149,6 +150,7 @@ private:
   NexoraBridge*    _bridge = nullptr;
   NexoraLan*       _lan = nullptr;
   NexoraSchedule*  _schedule = nullptr;
+  NexoraPresence*  _presence = nullptr; // idle until the backend sends presence/cfg
   PhysicalButton   _buttons[NEXORA_MAX_COMPONENTS];
   size_t           _buttonCount = 0;
   // Parallel to _components. _lastState is the value last driven onto the
