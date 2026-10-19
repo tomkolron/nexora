@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::db::{self, AutomationFields};
 use super::engine::{publish_scanner_config, reschedule_user};
 use super::execute::{run_actions, target_ok};
-use super::models::{Automation, AutomationInput, AutomationRow};
+use super::models::{Automation, AutomationInput, AutomationRow, PersonOut};
 use super::presence::{clamp_away_minutes, is_private_mac, normalize_mac};
 use super::schedule::{next_fire, parse_tz};
 use crate::db::{DbPool, db_conn};
@@ -315,7 +315,7 @@ pub async fn list_people_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpR
     let conn = &mut db_conn!(pool);
     let user = auth!(req, conn);
     match db::list_people(conn, &user.id) {
-        Ok(people) => HttpResponse::Ok().json(people),
+        Ok(people) => HttpResponse::Ok().json(people.iter().map(PersonOut::from).collect::<Vec<_>>()),
         Err(e) => internal(e),
     }
 }
@@ -328,7 +328,7 @@ pub async fn create_person_api(pool: web::Data<DbPool>, req: HttpRequest, body: 
         Err(r) => return r,
     };
     match db::create_person(conn, &user.id, &name, &mac) {
-        Ok(p) => HttpResponse::Created().json(p),
+        Ok(p) => HttpResponse::Created().json(PersonOut::from(&p)),
         Err(e) if is_unique_violation(&e) => bad("that phone is already registered"),
         Err(e) => internal(e),
     }

@@ -49,11 +49,10 @@ pub struct SettingsRow {
     pub updated_at: NaiveDateTime,
 }
 
-#[derive(Queryable, Selectable, Serialize, Debug, Clone)]
+#[derive(Queryable, Selectable, Debug, Clone)]
 #[diesel(table_name = crate::schema::presence_people)]
 pub struct Person {
     pub id: String,
-    #[serde(skip)]
     pub user_id: String,
     pub name: String,
     pub mac: String,
@@ -61,8 +60,34 @@ pub struct Person {
     pub last_seen_at: Option<NaiveDateTime>,
     pub changed_at: Option<NaiveDateTime>,
     pub created_at: NaiveDateTime,
-    #[serde(skip)]
     pub updated_at: NaiveDateTime,
+}
+
+/// API shape of a [`Person`]: timestamps as explicit UTC, so clients don't
+/// read a bare "2026-10-19T17:33:00" as their own local time.
+#[derive(Serialize, Debug)]
+pub struct PersonOut {
+    pub id: String,
+    pub name: String,
+    pub mac: String,
+    pub is_home: bool,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub changed_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<&Person> for PersonOut {
+    fn from(p: &Person) -> Self {
+        PersonOut {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            mac: p.mac.clone(),
+            is_home: p.is_home,
+            last_seen_at: p.last_seen_at.map(|t| t.and_utc()),
+            changed_at: p.changed_at.map(|t| t.and_utc()),
+            created_at: p.created_at.and_utc(),
+        }
+    }
 }
 
 #[derive(Queryable, Selectable, Debug, Clone)]
