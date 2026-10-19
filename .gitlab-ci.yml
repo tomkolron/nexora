@@ -377,6 +377,8 @@ deploy:production:
 # Required CI/CD variables (Settings → CI/CD → Variables):
 #   TAURI_SIGNING_PRIVATE_KEY          — from: cd app && npm run tauri -- signer generate
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD — password chosen during signer generate
+#   TAURI_UPDATER_PUBKEY               — the matching .pub file (not secret); without
+#                                        these three, releases are download-only
 #   ANDROID_KEYSTORE_BASE64            — base64 of nexora-release.jks
 #   ANDROID_KEY_ALIAS                  — alias used in keytool (e.g. nexora)
 #   ANDROID_KEY_PASSWORD               — key password
@@ -389,6 +391,7 @@ deploy:production:
 #   NTFY_TOPIC                         — ntfy topic subscribed to on your phone
 # Optional:
 #   NTFY_BASE_URL                      — ntfy server URL, defaults to https://ntfy.sh
+#   RELEASE_NOTES                      — notes shown in the app (else the annotated tag's message)
 #   APPLE_CERTIFICATE                  — base64 Developer ID .p12 (macOS signing)
 #   APPLE_CERTIFICATE_PASSWORD         — .p12 export password
 #   APPLE_SIGNING_IDENTITY             — "Developer ID Application: Name (TEAMID)"
@@ -444,11 +447,13 @@ release:build:linux:
     - VER="${VER#v}"
     - cd app && npm ci
     # Stamp the release version into the bundles (tauri.conf.json says 0.1.0),
-    # so the .deb upgrades cleanly and the app reports what it is.
+    # so the .deb upgrades cleanly and the app reports what it is. With
+    # TAURI_SIGNING_PRIVATE_KEY set the bundler also signs the AppImage for
+    # the in-app updater, and TAURI_UPDATER_PUBKEY is baked in to verify it.
     - |
       if [ -n "$VER" ]; then
         npm run tauri build -- --target x86_64-unknown-linux-gnu --bundles deb,appimage \
-          --config "{\"version\":\"$VER\"}"
+          --config "$(../scripts/tauri_release_config "$VER")"
       else
         npm run tauri build -- --target x86_64-unknown-linux-gnu --bundles deb,appimage
       fi
@@ -457,13 +462,22 @@ release:build:linux:
     - cd ..
     - BUNDLE=target/x86_64-unknown-linux-gnu/release/bundle
     - NAME="nexora-${VER:-dev}"
-    - cp "$(ls $BUNDLE/appimage/*.AppImage | head -1)" "${NAME}-linux-x86_64.AppImage"
+    - APPIMAGE="$(ls $BUNDLE/appimage/*.AppImage | head -1)"
+    - cp "$APPIMAGE" "${NAME}-linux-x86_64.AppImage"
+    # The signature covers the file's bytes, not its name.
+    - |
+      if [ -f "$APPIMAGE.sig" ]; then
+        cp "$APPIMAGE.sig" "${NAME}-linux-x86_64.AppImage.sig"
+      else
+        echo "No updater signature (TAURI_SIGNING_PRIVATE_KEY unset): this release is download-only."
+      fi
     - cp "$(ls $BUNDLE/deb/*.deb | head -1)" "${NAME}-linux-amd64.deb"
     - ls -lh nexora-*-linux-*
   artifacts:
     name: linux-x86_64
     paths:
       - nexora-*-linux-x86_64.AppImage
+      - nexora-*-linux-x86_64.AppImage.sig
       - nexora-*-linux-amd64.deb
     expire_in: 1 day
 
@@ -637,11 +651,20 @@ release:build:android:
       done
       cp src-tauri/icons/android/values/ic_launcher_background.xml \
          src-tauri/gen/android/app/src/main/res/values/
-    - npm run tauri -- android build --target aarch64
+    # Stamp the release version: the in-app update check compares it, and
+    # Android derives the versionCode from it, which must grow for the new APK
+    # to install over the old one. (No updater signing: APKs aren't updated in-app.)
+    - VER="${VERSION:-$CI_COMMIT_TAG}"
+    - VER="${VER#v}"
+    - |
+      if [ -n "$VER" ]; then
+        npm run tauri -- android build --target aarch64 \
+          --config "$(TAURI_SIGNING_PRIVATE_KEY= ../scripts/tauri_release_config "$VER")"
+      else
+        npm run tauri -- android build --target aarch64
+      fi
     # Zipalign then sign APK
     - |
-      VER="${VERSION:-$CI_COMMIT_TAG}"
-      VER="${VER#v}"
       UNSIGNED="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
       ALIGNED="/tmp/nexora-aligned.apk"
       SIGNED="../nexora-${VER}-android-arm64.apk"
@@ -677,12 +700,15 @@ release:publish:
     - job: release:build:android
       artifacts: true
   before_script:
-    - apt-get update -qq && apt-get install -y --no-install-recommends awscli curl
+    - apt-get update -qq && apt-get install -y --no-install-recommends awscli curl jq
   script:
     - *notify-ntfy
     - VER="${VERSION:-$CI_COMMIT_TAG}"
     - VER="${VER#v}"
-    - BASE="${CF_R2_PUBLIC_URL}/releases/v${VER}"
+    # The installer and the updater fetch over https; the variable may be a bare host.
+    - PUBLIC_URL="${CF_R2_PUBLIC_URL%/}"
+    - case "$PUBLIC_URL" in http://*|https://*) ;; *) PUBLIC_URL="https://$PUBLIC_URL" ;; esac
+    - BASE="${PUBLIC_URL}/releases/v${VER}"
     - ENDPOINT="https://${CF_R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
     # Configure AWS CLI for R2
     - aws configure set aws_access_key_id "$CF_R2_ACCESS_KEY_ID"
@@ -696,6 +722,7 @@ release:publish:
     - find app/src-tauri/target -type f -name "*.app.tar.gz" -exec cp {} dist/ \; 2>/dev/null || true
     - find app/src-tauri/target -type f -name "*.msi"        -exec cp {} dist/ \; 2>/dev/null || true
     - find app/src-tauri/target -type f -name "*-setup.exe"  -exec cp {} dist/ \; 2>/dev/null || true
+    - find app/src-tauri/target -type f -name "*.sig"        -exec cp {} dist/ \; 2>/dev/null || true
     - find . -maxdepth 1 -name "nexora-*.apk"                -exec cp {} dist/ \; 2>/dev/null || true
     - find . -maxdepth 1 -name "nexora-*-linux-*"            -exec cp {} dist/ \; 2>/dev/null || true
     - echo "=== Files to publish ===" && ls -lh dist/
@@ -733,6 +760,28 @@ release:publish:
       }
       EOF
 
+      # Signed desktop bundles for the in-app updater, in the Tauri updater's
+      # format (served to apps by the site's /releases/updater). Only bundles
+      # with a .sig are listed; without TAURI_SIGNING_PRIVATE_KEY there are
+      # none and apps offer the release as a download instead.
+      PLATFORMS='{}'
+      add_platform() {  # <updater target> <file in dist/>
+        [ -n "$2" ] && [ -f "dist/$2" ] && [ -f "dist/$2.sig" ] || return 0
+        PLATFORMS=$(printf '%s' "$PLATFORMS" | jq -c --arg k "$1" --arg url "${BASE}/$2" \
+          --rawfile sig "dist/$2.sig" '.[$k] = {url: $url, signature: ($sig | gsub("\\s"; ""))}')
+      }
+      APP_TGZ=$(ls dist/*.app.tar.gz 2>/dev/null | head -1 | xargs -I{} basename {} 2>/dev/null || echo "")
+      add_platform linux-x86_64   "$APPIMAGE"
+      add_platform darwin-aarch64 "$APP_TGZ"
+      add_platform darwin-x86_64  "$APP_TGZ"
+      add_platform windows-x86_64 "$NSIS"
+      # Release notes: RELEASE_NOTES on a manual run, else the annotated tag's message.
+      NOTES="${RELEASE_NOTES:-${CI_COMMIT_TAG_MESSAGE:-}}"
+      jq --argjson platforms "$PLATFORMS" --arg notes "$NOTES" \
+        '. + {notes: $notes, pub_date: .publishedAt, platforms: $platforms}' latest.json > latest.tmp
+      mv latest.tmp latest.json
+      echo "Updater platforms: $(jq -c '.platforms | keys' latest.json)"
+
       aws s3 cp latest.json "s3://${CF_R2_BUCKET_NAME}/releases/v${VER}/latest.json" \
         --endpoint-url "$ENDPOINT" --content-type application/json \
         --cache-control "public, max-age=60"
@@ -741,7 +790,7 @@ release:publish:
         --cache-control "public, max-age=60"
 
       echo ""
-      echo "==> Published: ${CF_R2_PUBLIC_URL}/releases/latest.json"
+      echo "==> Published: ${PUBLIC_URL}/releases/latest.json"
     - |
       if [ -n "$CI_COMMIT_TAG" ] && ls dist/*.apk >/dev/null 2>&1; then
         APK="$(ls dist/*.apk | head -1 | xargs -I{} basename {})"

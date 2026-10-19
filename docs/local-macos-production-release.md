@@ -27,6 +27,22 @@ If GitLab CI has already written the versioned manifest, the script preserves th
 
 By default, the script fails if `releases/v0.1.0/latest.json` does not already exist. This prevents the local Mac upload from publishing a Mac-only `releases/latest.json` before GitLab has published the rest of the release. To intentionally create a Mac-only manifest, run with `MAC_RELEASE_CREATE_MANIFEST=1`.
 
+## In-app updates
+
+The script stamps the release version into the build. To make the macOS app
+update itself, also export the updater key before running it (same values as
+the GitLab variables in `.gitlab/RELEASE_SETUP.md`):
+
+```sh
+export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/nexora.key)"
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=...
+export TAURI_UPDATER_PUBKEY="$(cat ~/.tauri/nexora.key.pub)"
+```
+
+The signed `.app.tar.gz` is then added to the manifest's `platforms` as
+`darwin-aarch64` and `darwin-x86_64`. Without the key the release is still
+offered to macOS users, as a `.dmg` download.
+
 ## Signing and notarization
 
 If macOS signing or notarization is enabled later, configure the required Apple/Tauri environment variables in the local shell before running the script. Keeping this step local avoids storing Apple signing credentials in GitLab while the project is not using paid or self-hosted macOS runners.
