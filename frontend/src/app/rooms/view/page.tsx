@@ -1056,7 +1056,7 @@ function RoomPageContent() {
 
   const deviceCardStyle: React.CSSProperties = {
     background: '#15171d', border: '2px solid #2c313c', borderRadius: 14,
-    padding: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14,
+    padding: 16, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 14,
   };
 
   // ── Desktop grid card ───────────────────────────────────────────────────────
@@ -1374,7 +1374,7 @@ function RoomPageContent() {
             const status = deviceStatusOf(d.id);
             return (
               <div key={d.id} style={deviceCardStyle}>
-                <div style={{ minWidth: 0 }}>
+                <div style={{ minWidth: 0, flex: '1 1 220px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                     <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: DEVICE_STATUS_COLOR[status] }} />
                     <span style={{ color: '#fff', fontSize: 15, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.name}</span>
