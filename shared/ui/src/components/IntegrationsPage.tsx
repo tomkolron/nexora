@@ -58,11 +58,13 @@ const errorBox: CSSProperties = {
   padding: '10px 14px', fontSize: 13, color: '#ef7a6e', lineHeight: 1.45,
 };
 
+type ConnectResult = Awaited<ReturnType<typeof createIntegration>>;
+
 // ── Add form ──────────────────────────────────────────────────────────────────
 
 function AddForm({ plugin, onDone, onCancel }: {
   plugin: IntegrationPlugin;
-  onDone: (id: string) => void;
+  onDone: (result: ConnectResult) => void;
   onCancel: () => void;
 }) {
   const accent = accentOf(plugin.id);
@@ -92,7 +94,7 @@ function AddForm({ plugin, onDone, onCancel }: {
         if (values[f.key]?.trim()) config[f.key] = values[f.key].trim();
       }
       const res = await createIntegration({ kind: plugin.id, name: name.trim() || plugin.name, config });
-      onDone(res.id);
+      onDone(res);
     } catch (e) {
       setError(apiErrorMessage(e, 'Could not connect — check the details and try again.'));
     } finally { setLoading(false); }
@@ -238,7 +240,7 @@ export default function IntegrationsPage() {
   const [adding, setAdding] = useState<IntegrationPlugin | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<{ text: string; tone: 'ok' | 'warn' } | null>(null);
   const formRef = useRef<HTMLDivElement>(null);
 
   const load = async () => {
@@ -279,13 +281,21 @@ export default function IntegrationsPage() {
     }
   };
 
-  const onConnected = async (id: string) => {
-    const plugin = adding;
+  // Credentials were accepted, but the first discovery may still have failed
+  // (the card then shows the error) or found nothing yet.
+  const onConnected = async (res: ConnectResult) => {
+    const name = adding?.name ?? 'Integration';
     setAdding(null);
     await load();
-    setExpanded(id);
-    setNotice(`${plugin?.name ?? 'Integration'} connected.`);
-    setTimeout(() => setNotice(''), 5000);
+    setExpanded(res.id);
+    if (res.status === 'error') {
+      setNotice({ text: `${name} was added, but its devices couldn't be loaded: ${res.error ?? 'unknown error'}. Try Sync now once it's reachable.`, tone: 'warn' });
+    } else if (res.device_count === 0) {
+      setNotice({ text: `${name} connected, but no devices were found yet.`, tone: 'warn' });
+    } else {
+      setNotice({ text: `${name} connected — found ${res.device_count} device${res.device_count === 1 ? '' : 's'}.`, tone: 'ok' });
+      setTimeout(() => setNotice(n => (n?.tone === 'ok' ? null : n)), 5000);
+    }
   };
 
   const connectedKinds = new Set(integrations.map(i => i.kind));
@@ -319,9 +329,15 @@ export default function IntegrationsPage() {
 
           {notice && (
             <div role="status" style={{
-              background: 'rgba(52,210,123,0.08)', border: '2px solid #1f4630', borderRadius: 10,
-              padding: '10px 14px', fontSize: 13, color: '#6bd089', marginBottom: 16,
-            }}>✓ {notice}</div>
+              display: 'flex', alignItems: 'flex-start', gap: 10,
+              background: notice.tone === 'ok' ? 'rgba(52,210,123,0.08)' : 'rgba(227,179,65,0.08)',
+              border: `2px solid ${notice.tone === 'ok' ? '#1f4630' : '#4a3d1c'}`, borderRadius: 10,
+              padding: '10px 14px', fontSize: 13, lineHeight: 1.45,
+              color: notice.tone === 'ok' ? '#6bd089' : '#e3b341', marginBottom: 16,
+            }}>
+              <span style={{ flex: 1 }}>{notice.tone === 'ok' ? '✓ ' : ''}{notice.text}</span>
+              <button onClick={() => setNotice(null)} aria-label="Dismiss" style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0, fontSize: 13 }}>✕</button>
+            </div>
           )}
 
           {listError && (
