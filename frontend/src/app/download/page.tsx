@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import useSWR from 'swr';
-import { AlertCircle, Download, Info, Loader2, RefreshCw } from 'lucide-react';
+import { AlertCircle, Check, Copy, Download, Info, Loader2, RefreshCw } from 'lucide-react';
 import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
 import { useIsWide } from '@/hooks/useIsWide';
@@ -117,10 +117,25 @@ export default function DownloadPage() {
   // The visitor's own platform goes first. Decided after mount: the server
   // render has no user agent.
   const [linuxFirst, setLinuxFirst] = useState(false);
+  // The install command points at whichever host serves this page.
+  const [origin, setOrigin] = useState('https://mqtt.trackbudget.app');
   useEffect(() => {
     const ua = navigator.userAgent;
     setLinuxFirst(/Linux/i.test(ua) && !/Android/i.test(ua));
+    setOrigin(window.location.origin);
   }, []);
+
+  const installCommand = `curl -fsSL ${origin}/install.sh | sh`;
+  const [copied, setCopied] = useState(false);
+  const copyInstallCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(installCommand);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard blocked (e.g. insecure context): the command stays selectable.
+    }
+  };
 
   const publishedAt = useMemo(() => {
     if (!manifest?.publishedAt) return null;
@@ -162,22 +177,41 @@ export default function DownloadPage() {
     <div className={styles.platform}>
       <span className={styles.platformLabel}>Linux · x86_64</span>
       {downloads.appImage ? (
-        <a className={styles.downloadCta} href={downloads.appImage} rel="noopener noreferrer" target="_blank">
-          <Download aria-hidden />
-          <span>Download AppImage</span>
-          {version}
-        </a>
+        <div className={styles.installBox}>
+          <div className={styles.installRow}>
+            <code className={styles.installCommand}>{installCommand}</code>
+            <button
+              type="button"
+              className={styles.copyButton}
+              onClick={copyInstallCommand}
+              aria-label={copied ? 'Copied' : 'Copy install command'}
+            >
+              {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+              <span>{copied ? 'Copied' : 'Copy'}</span>
+            </button>
+          </div>
+          <span className={styles.hint}>
+            Paste it in a terminal. It adds Nexora {manifest?.version ? `v${manifest.version} ` : ''}to your app
+            launcher with its icon, and updates it when you run it again. Or download a file directly
+            (the .deb is for Debian and Ubuntu):
+          </span>
+        </div>
       ) : null}
-      {downloads.deb ? (
-        <a className={styles.secondaryCta} href={downloads.deb} rel="noopener noreferrer" target="_blank">
-          <Download aria-hidden />
-          <span>.deb for Debian / Ubuntu</span>
-        </a>
-      ) : null}
-      {downloads.appImage ? (
-        <span className={styles.hint}>
-          Runs on any distro: <code>chmod +x</code> the file, then open it.
-        </span>
+      {downloads.appImage || downloads.deb ? (
+        <div className={styles.altDownloads}>
+          {downloads.appImage ? (
+            <a className={styles.secondaryCta} href={downloads.appImage} rel="noopener noreferrer" target="_blank">
+              <Download aria-hidden />
+              <span>AppImage</span>
+            </a>
+          ) : null}
+          {downloads.deb ? (
+            <a className={styles.secondaryCta} href={downloads.deb} rel="noopener noreferrer" target="_blank">
+              <Download aria-hidden />
+              <span>.deb</span>
+            </a>
+          ) : null}
+        </div>
       ) : null}
       {!downloads.appImage && !downloads.deb ? (
         <div className={styles.state}>
