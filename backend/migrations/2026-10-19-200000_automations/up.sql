@@ -24,8 +24,9 @@ CREATE INDEX automations_due ON automations(next_fire_at) WHERE next_fire_at IS 
 -- Per-user automation settings. Kept out of `users` so the scheduler owns it.
 CREATE TABLE automation_settings (
     user_id            TEXT PRIMARY KEY NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    -- IANA zone the recurring times and time windows are evaluated in.
-    timezone           TEXT NOT NULL DEFAULT 'UTC',
+    -- IANA zone the recurring times and time windows are evaluated in. NULL
+    -- until the app sets one (it then sends the browser's); treated as UTC.
+    timezone           TEXT,
     -- A phone missing from the LAN this long counts as gone (phones sleep Wi-Fi).
     away_after_minutes INTEGER NOT NULL DEFAULT 10,
     -- JSON array of managed device ids that run the LAN presence scan.
