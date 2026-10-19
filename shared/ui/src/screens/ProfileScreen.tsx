@@ -10,8 +10,9 @@ import { useGetUser, type User } from '@/lib/api';
 import { googleAuthOpensBrowser, startGoogleAuth } from '@/lib/googleAuth';
 import {
   OAUTH_ERROR_MESSAGES, authErrorCode, authErrorMessage, changePassword, createGoogleLink,
-  signOut, signOutEverywhere, updateProfileName,
+  setReturnPath, signOut, signOutEverywhere, updateProfileName,
 } from '../lib/auth';
+import { mutate } from 'swr';
 import { PASSWORD_MAX_LENGTH, passwordProblem } from '../lib/passwordPolicy';
 
 const font = 'var(--font-manrope, system-ui, sans-serif)';
@@ -190,7 +191,7 @@ function PasswordForm({ user }: { user: User }) {
           {saving ? 'Saving…' : hasPassword ? 'Change password' : 'Add password'}
         </button>
         {needsReauth && (
-          <button type="button" style={button()} onClick={() => signOut(router)}>
+          <button type="button" style={button()} onClick={() => signOut(router, { returnTo: '/profile' })}>
             Sign in again
           </button>
         )}
@@ -229,14 +230,44 @@ function SignInMethods({ user }: { user: User }) {
     else if (params.get('linked') === 'google') setMsg({ kind: 'success', text: 'Google connected.' });
   }, []);
 
+  // Native apps finish linking in the system browser; the result comes back
+  // through TauriInit (new session, then back here). Watch for it.
+  const [awaitingBrowser, setAwaitingBrowser] = useState(false);
+  useEffect(() => {
+    if (!awaitingBrowser) return;
+    if (google) {
+      setAwaitingBrowser(false);
+      setMsg({ kind: 'success', text: 'Google connected.' });
+      return;
+    }
+    // Coming back from the browser: re-check, and if nothing changed, say so.
+    const onReturn = () => {
+      if (document.visibilityState !== 'visible') return;
+      mutate('/users/me');
+      setMsg({
+        kind: 'info',
+        text: `Waiting for Google… If your browser said sign-in didn't finish, check that you chose the Google account for ${user.email}, then press Connect again.`,
+      });
+    };
+    window.addEventListener('focus', onReturn);
+    document.addEventListener('visibilitychange', onReturn);
+    return () => {
+      window.removeEventListener('focus', onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
+    };
+  }, [awaitingBrowser, google, user.email]);
+
   const connectGoogle = async () => {
     if (linking) return;
     setLinking(true);
     setMsg(null);
     try {
-      await startGoogleAuth({ link: await createGoogleLink() });
+      const link = await createGoogleLink();
+      if (googleAuthOpensBrowser) setReturnPath('/profile');
+      await startGoogleAuth({ link });
       if (googleAuthOpensBrowser) {
         setMsg({ kind: 'info', text: `Finish in your browser with the Google account for ${user.email}.` });
+        setAwaitingBrowser(true);
         setLinking(false);
       }
     } catch (err) {

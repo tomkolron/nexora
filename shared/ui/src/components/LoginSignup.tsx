@@ -9,6 +9,7 @@ import { googleAuthOpensBrowser, startGoogleAuth } from '@/lib/googleAuth';
 import { isNative } from '@/lib/mobileSession';
 import {
   OAUTH_ERROR_MESSAGES, SIGNED_IN_EVENT, authErrorMessage, loginWithPassword, signupWithPassword,
+  takeReturnPath,
 } from '../lib/auth';
 import { PASSWORD_MAX_LENGTH, passwordProblem } from '../lib/passwordPolicy';
 import styles from './LoginSignup.module.css';
@@ -78,13 +79,14 @@ export default function LoginSignup({ mode = 'login' }: { mode?: AuthMode }) {
     try {
       if (isSignup) await signupWithPassword(name, email, password);
       else await loginWithPassword(email, password);
+      const next = takeReturnPath() ?? '/dashboard';
       if (isNative()) {
         window.dispatchEvent(new CustomEvent(SIGNED_IN_EVENT));
-        router.replace('/dashboard');
+        router.replace(next);
       } else {
         // Full navigation, like the Google redirect, so every provider starts
         // from the new session.
-        window.location.href = '/dashboard';
+        window.location.href = next;
       }
     } catch (err) {
       setError(authErrorMessage(err));

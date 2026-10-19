@@ -8,7 +8,8 @@ import { getCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link';
 import { storeSessionToken, getSessionToken } from '@/lib/mobileSession';
 import { setupTauriMutations } from '@/lib/localMutations';
 import { useGetUser } from '@/lib/api';
-import { SIGNED_IN_EVENT } from '@nexora/ui/lib/auth';
+import { mutate } from 'swr';
+import { SIGNED_IN_EVENT, takeReturnPath } from '@nexora/ui/lib/auth';
 import { useMqtt } from '@/hooks/useMqtt';
 
 // Wire up local-first mutation adapter once at module load.
@@ -98,7 +99,9 @@ export default function TauriInit() {
               console.info('[auth] exchange succeeded via', base);
               // Initial sync in the background — don't block navigation.
               runSync('initial', base);
-              router.replace('/dashboard');
+              // New session (possibly a newly linked Google): refetch the user.
+              mutate('/users/me');
+              router.replace(takeReturnPath() ?? '/dashboard');
               return;
             }
             console.error('[auth] exchange response without token', base);

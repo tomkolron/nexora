@@ -46,6 +46,8 @@ export const OAUTH_ERROR_MESSAGES: Record<string, string> = {
   google_email_mismatch:
     'Your Google account must use the same email as your Nexora account. Choose that Google account and try again.',
   link_expired: 'That request to connect Google expired. Try again.',
+  google_email_unverified:
+    "Your Google account's email address isn't verified. Verify it with Google, or sign up with email and password instead.",
 };
 
 async function adoptSession(token: string) {
@@ -98,10 +100,50 @@ export async function createGoogleLink(): Promise<string> {
   return res.data.link;
 }
 
+// ── Where to go after the next sign-in ────────────────────────────────────────
+// Sign-in normally lands on /dashboard. Flows that start elsewhere (Profile →
+// "Sign in again", Profile → Connect Google in the Tauri app, whose result
+// arrives through TauriInit) leave a return path here. Per tab, short-lived,
+// and same-origin paths only.
+
+const RETURN_KEY = 'nexora:return-after-sign-in';
+const RETURN_TTL_MS = 15 * 60 * 1000;
+
+function isLocalPath(path: string): boolean {
+  return path.startsWith('/') && !path.startsWith('//') && !path.startsWith('/\\');
+}
+
+export function setReturnPath(path: string): void {
+  if (!isLocalPath(path)) return;
+  try {
+    sessionStorage.setItem(RETURN_KEY, JSON.stringify({ path, at: Date.now() }));
+  } catch {
+    /* storage unavailable: fall back to the dashboard */
+  }
+}
+
+/** The pending return path (cleared on read), or null. */
+export function takeReturnPath(): string | null {
+  try {
+    const raw = sessionStorage.getItem(RETURN_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(RETURN_KEY);
+    const { path, at } = JSON.parse(raw) as { path?: unknown; at?: unknown };
+    if (typeof path !== 'string' || typeof at !== 'number' || Date.now() - at > RETURN_TTL_MS) return null;
+    return isLocalPath(path) ? path : null;
+  } catch {
+    return null;
+  }
+}
+
 type Router = { replace: (href: string) => void };
 
-/** Sign out of this device. */
-export async function signOut(router: Router): Promise<void> {
+/**
+ * Sign out of this device. With `returnTo`, the next sign-in in this tab
+ * comes back there instead of the dashboard.
+ */
+export async function signOut(router: Router, opts: { returnTo?: string } = {}): Promise<void> {
+  if (opts.returnTo) setReturnPath(opts.returnTo);
   if (isNative()) {
     await clearSessionToken();
     await clearApiCache();

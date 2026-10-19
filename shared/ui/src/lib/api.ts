@@ -13,8 +13,12 @@ export const api = axios.create({
   withCredentials: true,
 });
 
-// On native, inject the stored Bearer token instead of relying on cookies
+// On native, inject the stored Bearer token instead of relying on cookies.
+// Native requests also go without credentials: otherwise the webview would
+// store the session cookie sign-in responses set, which native sign-out
+// can't clear (it's httpOnly).
 api.interceptors.request.use(async (config: import('axios').InternalAxiosRequestConfig) => {
+  config.withCredentials = !isNative();
   if (isNative()) {
     const token = await getSessionToken();
     if (token) config.headers.Authorization = `Bearer ${token}`;
