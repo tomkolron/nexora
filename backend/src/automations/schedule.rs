@@ -12,6 +12,11 @@ use super::models::{Condition, PresenceCondition, TimeWindow, Trigger};
 /// 23:40. One-shot timers are dropped, recurring ones move to their next slot.
 pub const MISFIRE_GRACE: Duration = Duration::minutes(10);
 
+/// …except a one-shot's "turn off" actions, which still run up to this late:
+/// a "turn off in 30 min" lost to an outage would otherwise leave the light on
+/// all night, and switching something off late is the safe direction.
+pub const MISSED_OFF_CATCHUP: Duration = Duration::hours(12);
+
 /// The furthest ahead a one-shot timer may be set.
 pub const MAX_ONCE_AHEAD: Duration = Duration::days(366);
 

@@ -211,7 +211,7 @@ diesel::table! {
 diesel::table! {
     automation_settings (user_id) {
         user_id -> Text,
-        timezone -> Text,
+        timezone -> Nullable<Text>,
         away_after_minutes -> Integer,
         scanner_device_ids -> Text,
         last_scan_at -> Nullable<Timestamp>,

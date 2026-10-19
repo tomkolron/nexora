@@ -121,6 +121,77 @@ async fn a_timer_missed_during_an_outage_is_skipped_not_run_late() {
 }
 
 #[actix_web::test]
+async fn a_one_shot_saved_just_after_its_time_runs_on_the_next_tick() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let h = home(&ctx, &app).await;
+    let at = Utc::now() - Duration::seconds(30);
+    let a = create(&app, &h, json!({
+        "trigger": { "type": "once", "at": at.to_rfc3339() },
+        "actions": porch_on(&h),
+    }))
+    .await;
+    assert!(a["next_fire_at"].is_string(), "a just-past one-shot must still be scheduled: {a}");
+    assert_eq!(claim_due(&mut ctx.conn(), Utc::now()).unwrap().len(), 1);
+    let (_, list) = send(&app, "GET", "/automations", As::Bearer(&h.user), None).await;
+    assert_eq!(list, json!([]));
+
+    // More than a minute in the past is refused outright.
+    let (status, _) = send(&app, "POST", "/automations", As::Bearer(&h.user), Some(&json!({
+        "trigger": { "type": "once", "at": (Utc::now() - Duration::minutes(5)).to_rfc3339() },
+        "actions": porch_on(&h),
+    })))
+    .await;
+    assert_eq!(status, 400);
+}
+
+#[actix_web::test]
+async fn a_missed_one_shot_still_turns_things_off_but_not_on() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let h = home(&ctx, &app).await;
+    let at = Utc::now() + Duration::minutes(30);
+    let a = create(&app, &h, json!({
+        "trigger": { "type": "once", "at": at.to_rfc3339() },
+        "actions": [
+            { "target": { "kind": "component", "id": h.component }, "state": "off" },
+            { "target": { "kind": "component", "id": h.component }, "state": "on" },
+        ],
+    }))
+    .await;
+    let now = Utc::now();
+    due_at(&ctx, a["id"].as_str().unwrap(), now - Duration::hours(2));
+    let runs = claim_due(&mut ctx.conn(), now).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].actions.len(), 1);
+    assert_eq!(runs[0].actions[0].state, nexora::automations::models::Power::Off);
+
+    // Past the catch-up limit even "off" is dropped.
+    let b = create(&app, &h, json!({
+        "trigger": { "type": "once", "at": at.to_rfc3339() },
+        "actions": [{ "target": { "kind": "component", "id": h.component }, "state": "off" }],
+    }))
+    .await;
+    due_at(&ctx, b["id"].as_str().unwrap(), now - Duration::hours(13));
+    assert!(claim_due(&mut ctx.conn(), now).unwrap().is_empty());
+}
+
+#[actix_web::test]
+async fn the_timezone_is_unset_until_a_client_sets_it() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let h = home(&ctx, &app).await;
+    let who = As::Bearer(&h.user);
+    let (_, s) = send(&app, "GET", "/automations/settings", who, None).await;
+    assert_eq!((s["timezone"].clone(), s["timezone_set"].clone()), (json!("UTC"), json!(false)));
+    // Changing something else (or a scan creating the row) doesn't count as choosing UTC.
+    let (_, s) = send(&app, "PUT", "/automations/settings", who, Some(&json!({"away_after_minutes": 15}))).await;
+    assert_eq!(s["timezone_set"], json!(false));
+    let (_, s) = send(&app, "PUT", "/automations/settings", who, Some(&json!({"timezone": "Europe/Rome"}))).await;
+    assert_eq!((s["timezone"].clone(), s["timezone_set"].clone()), (json!("Europe/Rome"), json!(true)));
+}
+
+#[actix_web::test]
 async fn disabled_timers_do_not_run_and_reenabling_reschedules() {
     let ctx = Ctx::new();
     let app = app!(ctx);

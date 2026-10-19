@@ -160,13 +160,13 @@ pub fn get_settings(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<O
 
 /// The user's timezone name, "UTC" until they set one.
 pub fn user_timezone(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<String> {
-    Ok(get_settings(conn, user_id)?.map(|s| s.timezone).unwrap_or_else(|| "UTC".to_string()))
+    Ok(get_settings(conn, user_id)?.and_then(|s| s.timezone).unwrap_or_else(|| "UTC".to_string()))
 }
 
 pub fn upsert_settings(
     conn: &mut SqliteConnection,
     user_id: &str,
-    timezone: &str,
+    timezone: Option<&str>,
     away_after_minutes: i32,
     scanner_device_ids: &str,
 ) -> QueryResult<usize> {

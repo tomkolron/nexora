@@ -41,7 +41,8 @@ pub struct NewAutomationRow {
 #[diesel(table_name = crate::schema::automation_settings)]
 pub struct SettingsRow {
     pub user_id: String,
-    pub timezone: String,
+    /// None until the user (app) sets one; evaluated as UTC meanwhile.
+    pub timezone: Option<String>,
     pub away_after_minutes: i32,
     /// JSON array of managed device ids.
     pub scanner_device_ids: String,

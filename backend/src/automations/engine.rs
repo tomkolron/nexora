@@ -22,9 +22,9 @@ use tokio::sync::mpsc;
 
 use super::db;
 use super::execute::run_actions;
-use super::models::{Action, Automation, Trigger};
+use super::models::{Action, Automation, Power, Trigger};
 use super::presence::{self, SCAN_INTERVAL_SECS, Transition};
-use super::schedule::{self, MISFIRE_GRACE};
+use super::schedule::{self, MISFIRE_GRACE, MISSED_OFF_CATCHUP};
 use crate::db::DbPool;
 use crate::devices::ingest::Incoming;
 
@@ -172,7 +172,8 @@ fn someone_home(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<bool>
 
 /// Claim every timer due at `now` and return the ones to run. A timer found
 /// more than [`MISFIRE_GRACE`] late (the backend was down) is claimed and
-/// skipped; one whose "only if" doesn't hold is claimed and skipped too. In
+/// skipped — apart from a one-shot's "off" actions, which run up to
+/// [`MISSED_OFF_CATCHUP`] late; one whose "only if" doesn't hold is claimed and skipped too. In
 /// every case a recurring timer moves on to its next slot and a one-shot is
 /// removed.
 pub fn claim_due(conn: &mut SqliteConnection, now: DateTime<Utc>) -> QueryResult<Vec<Run>> {
@@ -192,7 +193,19 @@ pub fn claim_due(conn: &mut SqliteConnection, now: DateTime<Utc>) -> QueryResult
             continue; // another process got it
         }
         let late = now - seen.and_utc();
-        if late > MISFIRE_GRACE {
+        let actions = if late <= MISFIRE_GRACE {
+            a.actions
+        } else if once && late <= MISSED_OFF_CATCHUP {
+            let offs: Vec<Action> = a.actions.into_iter().filter(|x| x.state == Power::Off).collect();
+            log::warn!(
+                "[automations] {} missed by {}m; running its {} \"off\" action(s) late",
+                row.id, late.num_minutes(), offs.len()
+            );
+            offs
+        } else {
+            Vec::new()
+        };
+        if actions.is_empty() {
             log::warn!("[automations] {} missed by {}m; skipped", row.id, late.num_minutes());
             continue;
         }
@@ -203,7 +216,7 @@ pub fn claim_due(conn: &mut SqliteConnection, now: DateTime<Utc>) -> QueryResult
         if !once {
             db::mark_fired(conn, &row.id, now.naive_utc())?;
         }
-        runs.push(Run { automation_id: row.id, user_id: row.user_id, actions: a.actions });
+        runs.push(Run { automation_id: row.id, user_id: row.user_id, actions });
     }
     Ok(runs)
 }

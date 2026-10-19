@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::db::{self, AutomationFields};
 use super::engine::{publish_scanner_config, reschedule_user};
 use super::execute::{run_actions, target_ok};
-use super::models::{Automation, AutomationInput, AutomationRow, PersonOut};
+use super::models::{Automation, AutomationInput, AutomationRow, PersonOut, Trigger};
 use super::presence::{clamp_away_minutes, is_private_mac, normalize_mac};
 use super::schedule::{next_fire, parse_tz};
 use crate::db::{DbPool, db_conn};
@@ -53,7 +53,14 @@ fn prepare<'a>(conn: &mut SqliteConnection, user_id: &str, body: &'a AutomationI
         }
     }
     let tz = parse_tz(&db::user_timezone(conn, user_id).map_err(internal)?);
-    let next = if body.enabled { next_fire(&body.trigger, now, &tz) } else { None };
+    let next = match &body.trigger {
+        // `validate` allows a one-shot up to a minute in the past (the time the
+        // user picked went by while they were saving): run it on the next tick
+        // instead of storing a timer that can never fire.
+        Trigger::Once { at } if body.enabled => Some((*at).max(now)),
+        t if body.enabled => next_fire(t, now, &tz),
+        _ => None,
+    };
     Ok(AutomationFields {
         name: body.name.trim(),
         enabled: body.enabled,
@@ -208,7 +215,10 @@ pub async fn get_settings_api(pool: web::Data<DbPool>, req: HttpRequest) -> Http
     let user = auth!(req, conn);
     match db::get_settings(conn, &user.id) {
         Ok(s) => HttpResponse::Ok().json(json!({
-            "timezone": s.as_ref().map_or("UTC", |s| s.timezone.as_str()),
+            "timezone": s.as_ref().and_then(|s| s.timezone.as_deref()).unwrap_or("UTC"),
+            // False until a client has chosen one, so the app knows to send
+            // the browser's before the user sets a clock-time timer.
+            "timezone_set": s.as_ref().is_some_and(|s| s.timezone.is_some()),
             "away_after_minutes": s.as_ref().map_or(10, |s| s.away_after_minutes),
             "scanner_device_ids": s.as_ref().map(|s| parse_ids(&s.scanner_device_ids)).unwrap_or_default(),
             "last_scan_at": s.as_ref().and_then(|s| s.last_scan_at).map(|t| t.and_utc()),
@@ -237,10 +247,10 @@ pub async fn put_settings_api(
             Ok(s) => s,
             Err(e) => return internal(e),
         };
-        let tz = match &body.timezone {
+        let tz: Option<String> = match &body.timezone {
             Some(t) if t.parse::<chrono_tz::Tz>().is_err() => return bad("unknown timezone"),
-            Some(t) => t.clone(),
-            None => current.as_ref().map_or_else(|| "UTC".to_string(), |s| s.timezone.clone()),
+            Some(t) => Some(t.clone()),
+            None => current.as_ref().and_then(|s| s.timezone.clone()),
         };
         let away = clamp_away_minutes(
             body.away_after_minutes
@@ -263,8 +273,8 @@ pub async fn put_settings_api(
                 out
             }
         };
-        let tz_changed = current.as_ref().is_none_or(|s| s.timezone != tz);
-        if let Err(e) = db::upsert_settings(conn, &user.id, &tz, away, &serde_json::to_string(&new_ids).unwrap_or_default()) {
+        let tz_changed = current.as_ref().and_then(|s| s.timezone.clone()) != tz;
+        if let Err(e) = db::upsert_settings(conn, &user.id, tz.as_deref(), away, &serde_json::to_string(&new_ids).unwrap_or_default()) {
             return internal(e);
         }
         if tz_changed {
