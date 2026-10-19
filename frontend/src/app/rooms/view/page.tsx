@@ -452,7 +452,13 @@ function RoomPageContent() {
     const server = user ? activeOta(messages[otaStateTopic(user.id, d.id)]) : null;
     if (server) runs[d.id] = { status: server.phase };
   }
-  Object.assign(runs, otaRuns);
+  // This client's own run wins (it carries the build id and deploy time), except
+  // a finished one (an undismissed error or "done"): that must not hide a build
+  // or update someone else has started since.
+  for (const [devId, run] of Object.entries(otaRuns)) {
+    const finished = run.status === 'done' || run.status === 'error';
+    if (!(finished && runs[devId])) runs[devId] = run;
+  }
   const otaBusy = Object.values(runs).some(r => r.status === 'building' || r.status === 'deploying');
   const deviceNameOf = (devId: string) => roomDevices.find(d => d.id === devId)?.name ?? devId;
 
