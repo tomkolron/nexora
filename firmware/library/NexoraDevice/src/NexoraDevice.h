@@ -10,6 +10,7 @@
 #include "NexoraBLEProv.h"
 #include "NexoraBridge.h"
 #include "NexoraLan.h"
+#include "NexoraPresence.h"
 #include "NexoraSchedule.h"
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
@@ -178,6 +179,7 @@ private:
   NexoraBridge*    _bridge = nullptr;
   NexoraLan*       _lan = nullptr;
   NexoraSchedule*  _schedule = nullptr;
+  NexoraPresence*  _presence = nullptr; // idle until the backend sends presence/cfg
   struct Outgoing { String key; String value; bool retain; bool log; };
   std::vector<Outgoing> _outbox;            // guarded by _outboxLock
   SemaphoreHandle_t _outboxLock = nullptr;

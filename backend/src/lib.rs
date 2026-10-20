@@ -1,4 +1,5 @@
 pub mod auth_codes;
+pub mod automations;
 pub mod backup;
 pub mod commands;
 pub mod crypto;

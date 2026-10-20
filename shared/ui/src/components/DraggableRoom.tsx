@@ -3,11 +3,15 @@ import { useState } from 'react';
 import { Reorder, useDragControls } from 'framer-motion';
 import DeviceWidget from '@/components/DeviceWidget';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
+import { TimerAnchor } from './DeviceTimers';
 import { DeviceDashboard, IntegrationDevice, ManagedDevice, Template, TemplateComponent, resolveComponentDevice, sendIntegrationDeviceCommand } from '@/lib/api';
 import { ActionState } from '@/lib/commands';
 import { DEVICE_STATUS_COLOR } from '@/lib/otaState';
 
 const CONTROLLABLE = ['toggle', 'ac', 'tv', 'dimmer'];
+/** Tiles that get a timer badge — what the server can switch on/off (see execute.rs). */
+const TIMEABLE = ['toggle', 'dimmer', 'tv'];
+const TIMEABLE_INTEGRATION = ['light', 'switch'];
 
 type Props = {
   room: Template;
@@ -227,7 +231,7 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
             const devId = (roomDevices?.length
               ? resolveComponentDevice(c, roomDevices)?.id
               : undefined) ?? board.device.id;
-            return (
+            const widget = (
               <DeviceWidget
                 key={c.id}
                 component={c}
@@ -239,6 +243,11 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
                 deviceId={devId}
               />
             );
+            return TIMEABLE.includes(c.component_type) ? (
+              <TimerAnchor key={c.id} target={{ kind: 'component', id: c.id }} name={c.label} layout={layout}>
+                {widget}
+              </TimerAnchor>
+            ) : widget;
           })}
         </div>
       )}
@@ -260,7 +269,7 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
             {intDevices.map(dev => {
               const stateKey = `${dev.integration_id}:${dev.external_id}`;
               const effectiveState = stateKey in intOptimistic ? intOptimistic[stateKey] : dev.state;
-              return (
+              const tile = (
                 <IntegrationDeviceTile
                   key={stateKey}
                   dev={dev}
@@ -268,6 +277,11 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
                   onCommand={handleIntCommand(dev)}
                 />
               );
+              return TIMEABLE_INTEGRATION.includes(dev.device_type) ? (
+                <TimerAnchor key={stateKey} target={{ kind: 'integration_device', id: dev.id }} name={dev.name} layout="narrow">
+                  {tile}
+                </TimerAnchor>
+              ) : tile;
             })}
           </div>
         </div>

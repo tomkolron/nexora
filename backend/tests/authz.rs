@@ -26,6 +26,8 @@ struct World {
     ext: String,
     integration_device: String,
     build: String,
+    automation: String,
+    person: String,
 }
 
 impl World {
@@ -38,6 +40,8 @@ impl World {
             .replace("{ext}", &self.ext)
             .replace("{integration_device}", &self.integration_device)
             .replace("{build}", &self.build)
+            .replace("{automation}", &self.automation)
+            .replace("{person}", &self.person)
     }
 
     /// Strings that must never appear in a response to B.
@@ -51,11 +55,16 @@ impl World {
             &self.integration,
             &self.integration_device,
             &self.build,
+            &self.automation,
+            &self.person,
             "A-room",
             "A-lamp",
             "A-device",
             "A-scene",
             "A-hue",
+            "A-timer",
+            "A-phone",
+            "aa:bb:cc:00:00:0a",
         ]
     }
 }
@@ -167,6 +176,30 @@ async fn seed<S: Svc<B>, B: MessageBody>(ctx: &Ctx, app: &S) -> World {
     assert_eq!(status, 200, "seed upload: {upload}");
     let build = upload["build_id"].as_str().unwrap().to_string();
 
+    let automation = ok(
+        app,
+        "POST",
+        "/automations",
+        As::Bearer(&a),
+        json!({"name": "A-timer", "trigger": {"type": "weekly", "time": "07:00", "days": [0, 1]},
+               "actions": [{"target": {"kind": "component", "id": component}, "state": "on"}]}),
+    )
+    .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let person = ok(
+        app,
+        "POST",
+        "/presence/people",
+        As::Bearer(&a),
+        json!({"name": "A-phone", "mac": "AA:BB:CC:00:00:0A"}),
+    )
+    .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
     World {
         a,
         b,
@@ -178,6 +211,8 @@ async fn seed<S: Svc<B>, B: MessageBody>(ctx: &Ctx, app: &S) -> World {
         ext,
         integration_device,
         build,
+        automation,
+        person,
     }
 }
 
@@ -193,6 +228,9 @@ async fn fingerprint<S: Svc<B>, B: MessageBody>(app: &S, w: &World) -> String {
         format!("/devices/{}/readings?topic=temp", w.device),
         format!("/devices/{}/ota", w.device),
         format!("/devices/{}/sketch", w.device),
+        "/automations".to_string(),
+        "/automations/settings".to_string(),
+        "/presence/people".to_string(),
     ] {
         let (status, mut json) = send(app, "GET", &uri, who, None).await;
         if let Some(obj) = json.as_object_mut() {
@@ -272,6 +310,14 @@ fn hostile_push() -> Value {
         "deletes": [{"kind": "templates", "id": "{room}"}, {"kind": "components", "id": "{component}"},
                     {"kind": "devices", "id": "{device}"}, {"kind": "commands", "id": "{command}"}]
     })
+}
+
+fn automation_body() -> Value {
+    json!({"name": "renamed", "trigger": {"type": "weekly", "time": "08:00", "days": [2]},
+           "actions": [{"target": {"kind": "component", "id": "{component}"}, "state": "off"}]})
+}
+fn person_body() -> Value {
+    json!({"name": "renamed", "mac": "aa:bb:cc:00:00:0b"})
 }
 
 const SIDECAR: &str = "calls the integration runner";
@@ -468,6 +514,43 @@ static ROUTES: &[Route] = &[
         command_body
     ),
     r!("DELETE", "/commands/{id}", "/commands/{command}", Authed),
+    r!("GET", "/automations", "/automations", Authed),
+    r!("POST", "/automations", "/automations", Authed, automation_body),
+    r!("GET", "/automations/settings", "/automations/settings", Authed),
+    r!(
+        "PUT",
+        "/automations/settings",
+        "/automations/settings",
+        Authed,
+        || json!({"timezone": "Europe/London", "away_after_minutes": 15, "scanner_device_ids": ["{device}"]})
+    ),
+    r!(
+        "PUT",
+        "/automations/{id}",
+        "/automations/{automation}",
+        Authed,
+        automation_body
+    ),
+    r!("DELETE", "/automations/{id}", "/automations/{automation}", Authed),
+    r!(
+        "PUT",
+        "/automations/{id}/enabled",
+        "/automations/{automation}/enabled",
+        Authed,
+        || json!({"enabled": false})
+    ),
+    r!("POST", "/automations/{id}/run", "/automations/{automation}/run", Authed),
+    r!("GET", "/presence/people", "/presence/people", Authed),
+    r!("POST", "/presence/people", "/presence/people", Authed, person_body),
+    r!(
+        "PUT",
+        "/presence/people/{id}",
+        "/presence/people/{person}",
+        Authed,
+        person_body
+    ),
+    r!("DELETE", "/presence/people/{id}", "/presence/people/{person}", Authed),
+    r!("GET", "/presence/neighbors", "/presence/neighbors", Authed),
     r!(
         "GET",
         "/integrations/plugins",

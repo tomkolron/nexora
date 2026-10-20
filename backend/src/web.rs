@@ -4,6 +4,12 @@ use actix_web::{App, HttpResponse, HttpServer, http, web};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, TlsConfiguration, Transport};
 
 use crate::auth_codes::PendingCodes;
+use crate::automations::{
+    create_automation_api, create_person_api, delete_automation_api, delete_person_api,
+    get_settings_api, list_automations_api, list_neighbors_api, list_people_api, put_settings_api,
+    run_automation_api, set_automation_enabled_api, update_automation_api, update_person_api,
+};
+use crate::automations::engine::ScanReport;
 use crate::commands::{
     create_command_api, delete_command_api, list_commands_api, update_command_api,
 };
@@ -99,6 +105,8 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     let (mqtt_client, mut eventloop) = AsyncClient::new(mqtt_options, 10);
     let subscriber = mqtt_client.clone();
     let ingest = crate::devices::ingest::start(mqtt_client.clone());
+    // Timers + presence rules; scan reports are routed to it, not to ingest.
+    let presence = crate::automations::engine::start(pool.clone(), mqtt_client.clone());
 
     tokio::spawn(async move {
         loop {
@@ -110,7 +118,11 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                     // Parse and queue only — the DB work happens on the ingest
                     // thread so a slow write can never stall the keepalive.
                     if let Some(m) = Incoming::parse(&msg.topic, &msg.payload) {
-                        ingest.push(m);
+                        if let Some(report) = ScanReport::parse(&m) {
+                            presence.push(report);
+                        } else {
+                            ingest.push(m);
+                        }
                     }
                 }
                 Ok(_) => {}
@@ -285,6 +297,22 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/commands", web::post().to(create_command_api))
         .route("/commands/{id}", web::put().to(update_command_api))
         .route("/commands/{id}", web::delete().to(delete_command_api))
+        // Automations (timers + presence rules). /automations/settings is
+        // registered before /automations/{id} so it isn't taken for an id.
+        .route("/automations", web::get().to(list_automations_api))
+        .route("/automations", web::post().to(create_automation_api))
+        .route("/automations/settings", web::get().to(get_settings_api))
+        .route("/automations/settings", web::put().to(put_settings_api))
+        .route("/automations/{id}", web::put().to(update_automation_api))
+        .route("/automations/{id}", web::delete().to(delete_automation_api))
+        .route("/automations/{id}/enabled", web::put().to(set_automation_enabled_api))
+        .route("/automations/{id}/run", web::post().to(run_automation_api))
+        // Presence (people whose phones drive arrive / leave rules)
+        .route("/presence/people", web::get().to(list_people_api))
+        .route("/presence/people", web::post().to(create_person_api))
+        .route("/presence/people/{id}", web::put().to(update_person_api))
+        .route("/presence/people/{id}", web::delete().to(delete_person_api))
+        .route("/presence/neighbors", web::get().to(list_neighbors_api))
         // Integrations
         .route("/integrations/plugins", web::get().to(list_plugins_api))
         .route(

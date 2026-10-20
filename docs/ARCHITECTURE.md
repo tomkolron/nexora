@@ -173,6 +173,7 @@ module/
 | `devices` | MQTT broker auth (Mosquitto go-auth callbacks), device state persistence, sensor reading storage with auto-pruning (5000 rows per topic) |
 | `templates` | Room and component CRUD, managed device assignment, grid layout persistence |
 | `commands` | Scene commands -- named sets of component-to-state mappings |
+| `automations` | Server-side timers (one-shot / weekly) and presence rules (arrive / leave via LAN scans); background runner. See `docs/automations.md` |
 | `ota` | Firmware build pipeline: sketch generation from component config, PlatformIO compilation, artifact storage, OTA push over MQTT, progress tracking |
 | `integrations` | Third-party integration CRUD, credential encryption, delegates to Python sidecar for device discovery and command execution |
 | `tokens` | HMAC-SHA256 session, firmware-download and device tokens (sessions: 7-day TTL, revocable via `users.session_version`) |
