@@ -464,10 +464,25 @@ async fn the_app_finds_its_phone_by_ip_and_follows_a_new_private_address() {
     assert_eq!(r, json!({"mac": private, "changed": false, "found": true}));
 
     // The phone rotated its private MAC; the app reports from the same IP.
+    // While the old address was seen moments ago, that's not a rotation yet.
     let rotated = "6e:00:00:00:00:23";
+    adb::mark_seen(&mut ctx.conn(), &tom, Utc::now().naive_utc()).unwrap();
     apply_scan(&mut ctx.conn(), &scan_at(&h, &[(rotated, "192.168.1.23")]), Utc::now() + Duration::seconds(5)).unwrap();
     let (_, r) = send(&app, "POST", &this_phone, who, Some(&json!({"ip": "192.168.1.23"}))).await;
+    assert_eq!(r["changed"], json!(false), "old address still answering");
+    // Once the old address has been quiet a while, follow the new one.
+    adb::mark_seen(&mut ctx.conn(), &tom, (Utc::now() - Duration::minutes(10)).naive_utc()).unwrap();
+    let (_, r) = send(&app, "POST", &this_phone, who, Some(&json!({"ip": "192.168.1.23"}))).await;
     assert_eq!(r, json!({"mac": rotated, "changed": true, "found": true}));
+
+    // On another Wi-Fi the app may get an IP that, at home, belongs to a TV
+    // with a private MAC that has been on the network all along: not followed.
+    let tv = "7a:00:00:00:00:99";
+    apply_scan(&mut ctx.conn(), &scan_at(&h, &[(tv, "192.168.1.99")]), Utc::now() - Duration::hours(1)).unwrap();
+    apply_scan(&mut ctx.conn(), &scan_at(&h, &[(tv, "192.168.1.99")]), Utc::now()).unwrap();
+    adb::mark_seen(&mut ctx.conn(), &tom, (Utc::now() - Duration::minutes(10)).naive_utc()).unwrap();
+    let (_, r) = send(&app, "POST", &this_phone, who, Some(&json!({"ip": "192.168.1.99"}))).await;
+    assert_eq!(r["changed"], json!(false), "a long-known device isn't this phone");
     let people = adb::list_people(&mut ctx.conn(), &h.user.id).unwrap();
     assert_eq!(people[0].mac, rotated);
 

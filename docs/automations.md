@@ -120,7 +120,11 @@ say) — the backend doesn't care what the reporter is.
   the app remembers which person it is and, whenever it opens or comes back to
   the foreground on a Wi-Fi, calls `POST /presence/people/{id}/this-phone {ip}`.
   If the MAC at that IP changed (rotation, forgotten network, reset), the
-  person follows it, unless that MAC belongs to someone else's phone.
+  person follows it, but only when it looks like this phone's new address: a
+  private MAC no one else registered, the old one quiet for a few minutes, and
+  the new one first seen after the phone was last seen. That keeps a phone on
+  some other Wi-Fi that hands out the same IP range from taking over the TV's
+  address at home.
 - **Manual.** Under "Another phone, or type the address", every address seen in
   the last 30 minutes, flagging randomised ("private") ones as "likely a
   phone", or a typed MAC.

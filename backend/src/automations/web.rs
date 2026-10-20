@@ -416,6 +416,22 @@ fn ip_window() -> Duration {
     Duration::minutes(3)
 }
 
+/// Whether `n` is plausibly `me`'s phone after it switched addresses: a
+/// private (randomised) MAC nobody else registered, the old address gone
+/// quiet, and the new one first seen only after the phone was last seen (or,
+/// if it never was, after it was registered). A TV or laptop that has sat on
+/// the network all along fails the last test.
+fn looks_like_rotation(me: &super::models::Person, n: &super::models::Neighbor, people: &[super::models::Person], now: chrono::NaiveDateTime) -> bool {
+    if !is_private_mac(&n.mac) || people.iter().any(|p| p.mac == n.mac) {
+        return false;
+    }
+    let slack = Duration::minutes(1);
+    match me.last_seen_at {
+        Some(seen) => seen < now - ip_window() && n.first_seen_at > seen - slack,
+        None => n.first_seen_at > me.created_at - slack,
+    }
+}
+
 #[derive(Deserialize)]
 pub struct IpBody {
     pub ip: String,
@@ -491,12 +507,17 @@ pub async fn this_phone_api(
             Ok(n) => n,
             Err(e) => return internal(e),
         };
+        let now = Utc::now().naive_utc();
         let out = match found {
             None => json!({ "mac": me.mac, "changed": false, "found": false }),
             Some(n) if n.mac == me.mac => json!({ "mac": me.mac, "changed": false, "found": true }),
-            // Someone else's phone at this IP: the app is wrong about whose
-            // phone it is, or the lease moved. Leave both alone.
-            Some(n) if people.iter().any(|p| p.mac == n.mac) => json!({ "mac": me.mac, "changed": false, "found": true }),
+            // Only follow what looks like this phone's new address, not
+            // whatever answers at that IP: the app may be on another Wi-Fi
+            // that happens to hand out the same private range, or the lease
+            // may have moved to another device.
+            Some(n) if !looks_like_rotation(me, &n, &people, now) => {
+                json!({ "mac": me.mac, "changed": false, "found": true })
+            }
             Some(n) => match db::update_person(conn, &me.id, &user.id, &me.name, &n.mac) {
                 Ok(_) => {
                     log::info!("[presence] {} now answers as {} (was {})", me.name, n.mac, me.mac);

@@ -50,11 +50,13 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
   const [ownIp, setOwnIp] = useState<string | null>(null);
   const [locate, setLocate] = useState<Locate>({ phase: 'idle' });
   const [remember, setRemember] = useState(true);
-  const stop = useRef(false);
+  // Each lookup's own token: a lookup left running from a sheet that was
+  // closed (and maybe reopened for someone else) must not write into it.
+  const run = useRef(0);
 
   useEffect(() => {
     if (!open) return;
-    stop.current = false;
+    run.current++;
     setName(editing?.name ?? '');
     setMac(editing?.mac ?? '');
     setError(null);
@@ -65,7 +67,7 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
     setOwnIp(null);
     localLanIp().then(ip => setOwnIp(ip ?? ''));
     listNeighbors().then(setNeighbors).catch(() => setNeighbors([]));
-    return () => { stop.current = true; };
+    return () => { run.current++; };
   }, [open, editing]);
 
   const normalized = normalizeMac(mac);
@@ -76,12 +78,15 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
   const useThisPhone = async () => {
     const ip = ownIp || (await localLanIp());
     if (!ip) { setOwnIp(''); return; }
+    const me = ++run.current;
+    const live = () => run.current === me;
     setLocate({ phase: 'looking', ip });
     setError(null);
     const until = Date.now() + LOCATE_FOR_MS;
-    while (!stop.current && Date.now() < until) {
+    while (live() && Date.now() < until) {
       try {
         const r = await locateIp(ip);
+        if (!live()) return;
         if (r.mac) {
           if (taken.has(r.mac)) {
             setError('This phone is already registered for someone else.');
@@ -93,13 +98,14 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
           return;
         }
       } catch (e) {
+        if (!live()) return;
         setError(apiError(e));
         setLocate({ phase: 'idle' });
         return;
       }
       await new Promise(res => setTimeout(res, LOCATE_EVERY_MS));
     }
-    if (!stop.current) setLocate({ phase: 'missing', ip });
+    if (live()) setLocate({ phase: 'missing', ip });
   };
 
   const save = async () => {
