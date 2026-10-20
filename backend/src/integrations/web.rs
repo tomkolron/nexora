@@ -5,7 +5,7 @@ use super::db::{
     assign_device_room, create_integration, delete_integration, get_integration,
     list_all_integration_devices_for_user, list_integration_devices,
     list_integration_devices_for_room, list_integrations, reorder_integration_devices_for_user,
-    set_device_state, upsert_integration_device,
+    set_device_state,
 };
 use super::models::{
     AssignRoomBody, CreateIntegrationBody, IntegrationSummary, ReorderDevicesBody, SendCommandBody,
@@ -25,8 +25,7 @@ pub async fn list_plugins_api(pool: web::Data<DbPool>, req: HttpRequest) -> Http
         Ok(plugins) => HttpResponse::Ok().json(plugins),
         Err(e) => {
             log::warn!("[integrations] sidecar unavailable: {e}");
-            HttpResponse::ServiceUnavailable()
-                .json(serde_json::json!({"error": "integration runner not available", "detail": e}))
+            HttpResponse::ServiceUnavailable().json(serde_json::json!({"error": e}))
         }
     }
 }
@@ -59,11 +58,18 @@ pub async fn create_integration_api(
     req: HttpRequest,
     body: web::Json<CreateIntegrationBody>,
 ) -> HttpResponse {
-    let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
+    let mut conn = db_conn!(pool);
+    let user = match require_auth(&req, &mut conn) {
         Ok(u) => u,
         Err(r) => return r,
     };
+    // Don't hold a pooled connection across the sidecar calls below.
+    drop(conn);
+
+    let name = body.name.trim();
+    if name.is_empty() {
+        return HttpResponse::BadRequest().json(serde_json::json!({"error": "Name is required"}));
+    }
 
     let mut config = body.config.clone();
     // Always strip any caller-supplied bridge_user_id to prevent impersonation,
@@ -81,28 +87,40 @@ pub async fn create_integration_api(
     }
 
     // Validate credentials via sidecar before saving
-    match sidecar::validate(&body.kind, &config).await {
-        Err(e) => {
-            return HttpResponse::BadRequest().json(serde_json::json!({"error": e}));
-        }
-        Ok(_) => {}
+    if let Err(e) = sidecar::validate(&body.kind, &config).await {
+        return HttpResponse::BadRequest().json(serde_json::json!({"error": e}));
     }
 
     let id = Uuid::new_v4().to_string();
-    match create_integration(
-        conn,
-        &id,
-        &user.id,
-        &body.kind,
-        &body.name,
-        &config.to_string(),
-    ) {
-        Ok(_) => HttpResponse::Ok().json(serde_json::json!({ "id": id })),
-        Err(e) => {
+    {
+        let mut conn = db_conn!(pool);
+        if let Err(e) = create_integration(
+            &mut conn,
+            &id,
+            &user.id,
+            &body.kind,
+            name,
+            &config.to_string(),
+        ) {
             log::error!("{e}");
-            HttpResponse::InternalServerError().finish()
+            return HttpResponse::InternalServerError().finish();
         }
     }
+
+    // Discover devices right away so the user sees them (and a real status)
+    // without waiting up to a poll interval. A failure here is recorded on the
+    // integration and shown in the UI; the integration itself is still saved.
+    let (status, error, device_count) =
+        match super::sync_integration(&pool, &id, &body.kind, &config).await {
+            Ok(n) => ("connected", None, n),
+            Err(e) => ("error", Some(e), 0),
+        };
+    HttpResponse::Ok().json(serde_json::json!({
+        "id": id,
+        "status": status,
+        "error": error,
+        "device_count": device_count,
+    }))
 }
 
 // ── Delete integration ────────────────────────────────────────────────────────
@@ -166,49 +184,33 @@ pub async fn sync_integration_api(
     req: HttpRequest,
     path: web::Path<String>,
 ) -> HttpResponse {
-    let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
     let integration_id = path.into_inner();
-
-    let integration = match get_integration(conn, &integration_id, &user.id) {
-        Ok(None) => return HttpResponse::NotFound().finish(),
-        Err(e) => {
-            log::error!("{e}");
-            return HttpResponse::InternalServerError().finish();
+    let integration = {
+        let mut conn = db_conn!(pool);
+        let user = match require_auth(&req, &mut conn) {
+            Ok(u) => u,
+            Err(r) => return r,
+        };
+        match get_integration(&mut conn, &integration_id, &user.id) {
+            Ok(None) => return HttpResponse::NotFound().finish(),
+            Err(e) => {
+                log::error!("{e}");
+                return HttpResponse::InternalServerError().finish();
+            }
+            Ok(Some(i)) => i,
         }
-        Ok(Some(i)) => i,
     };
 
     let cfg: serde_json::Value = serde_json::from_str(&integration.config).unwrap_or_default();
 
-    let devices = match sidecar::list_devices(&integration.kind, &cfg).await {
-        Err(e) => return HttpResponse::BadRequest().json(serde_json::json!({"error": e})),
-        Ok(d) => d,
-    };
-
-    let device_ids: Vec<String> = devices.iter().map(|d| d.external_id.clone()).collect();
-
-    for dev in &devices {
-        upsert_integration_device(
-            conn,
-            &integration_id,
-            &dev.external_id,
-            &dev.name,
-            &dev.device_type,
-        )
-        .ok();
+    if let Err(e) =
+        super::sync_integration(&pool, &integration_id, &integration.kind, &cfg).await
+    {
+        return HttpResponse::BadRequest().json(serde_json::json!({"error": e}));
     }
 
-    if let Ok(states) = sidecar::get_states(&integration.kind, &cfg, &device_ids).await {
-        for (external_id, state) in &states {
-            set_device_state(conn, &integration_id, external_id, state).ok();
-        }
-    }
-
-    match list_integration_devices(conn, &integration_id) {
+    let mut conn = db_conn!(pool);
+    match list_integration_devices(&mut conn, &integration_id) {
         Ok(rows) => HttpResponse::Ok().json(rows),
         Err(e) => {
             log::error!("{e}");

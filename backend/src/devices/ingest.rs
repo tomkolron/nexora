@@ -240,6 +240,8 @@ fn write_one(
         || m.suffix == "restart"
         || m.suffix == "ping"
         || m.suffix.starts_with("bridge/")
+        // presence/cfg is the backend's own retained scanner setting.
+        || m.suffix.starts_with("presence/")
         || m.payload.is_empty()
     {
         return Ok(());

@@ -207,6 +207,13 @@ void NexoraSchedule::apply(bool skipUserCommanded) {
     }
     if (seen) continue;
 
+    // Put back to its pre-restart state by a warm reset (OTA, a crash): the
+    // power never went away, so this is not the boot the schedule is for.
+    if (_dev.restoredAtBoot(key)) {
+      if (!skipUserCommanded) // say it once, at boot, not again after NTP
+        Serial.printf("[nexora] startup states: '%s' held — restored after a restart\n", key.c_str());
+      continue;
+    }
     if (skipUserCommanded && _dev.userCommanded(key)) {
       Serial.printf("[nexora] startup states: '%s' held — commanded since boot\n", key.c_str());
       continue;

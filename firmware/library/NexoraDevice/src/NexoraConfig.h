@@ -18,6 +18,20 @@
 #define NEXORA_MAX_STARTUP_RULES 24
 #endif
 
+// How long component state must be stable before it is written to NVS, so a
+// device returns to it after a restart. Short enough that a power cut rarely
+// lands inside it; long enough that dragging a dimmer is one write, not fifty.
+#ifndef NEXORA_STATE_PERSIST_DELAY_MS
+#define NEXORA_STATE_PERSIST_DELAY_MS 2000
+#endif
+
+// A warm reset this soon after restoring state (and not a deliberate restart)
+// is treated as the restored state crashing the device: the next boot skips the
+// restore so the device stays reachable. See s_restoreGuard in NexoraDevice.cpp.
+#ifndef NEXORA_RESTORE_GUARD_MS
+#define NEXORA_RESTORE_GUARD_MS 15000
+#endif
+
 // Below this the system clock is uninitialised rather than merely wrong.
 // Matches the threshold NTP sync waits on (2023-11-14).
 #ifndef NEXORA_TIME_VALID_EPOCH

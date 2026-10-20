@@ -4,10 +4,10 @@
 //
 // Layout: the editor is the main panel and every control lives in a collapsible
 // rail on the right, so the code gets the full width when you don't need them.
-// The room page fills two slots: `railTop` (firmware status + Build & Update)
+// The device page fills two slots: `railTop` (firmware status + Build & Update)
 // and `belowEditor` (build/device logs, which need the full width).
 //
-// This is deliberately isolated from the room page's high-frequency re-renders
+// This is deliberately isolated from the device page's high-frequency re-renders
 // (MQTT ticks, status polls): those would otherwise reset the controlled
 // CodeMirror document mid-keystroke and make the editor feel un-editable. All
 // sketch state lives here and its props (deviceId/boards/readOnly) only change
@@ -19,7 +19,7 @@ import {
   BoardInfo, getSketch, saveSketch, mergeSketchPreview, setSketchSettings,
 } from '@/lib/api';
 
-const SketchEditor = dynamic(() => import('@/components/SketchEditor'), { ssr: false });
+const SketchEditor = dynamic(() => import('./SketchEditor'), { ssr: false });
 
 const RAIL_WIDTH = 232;
 
@@ -43,10 +43,10 @@ export interface SketchPanelProps {
   /** Lock the editor (e.g. while a build/OTA is running). */
   readOnly?: boolean;
   isWide?: boolean;
-  /** The room page sets this to a fn that saves the current buffer, so Build
+  /** The device page sets this to a fn that saves the current buffer, so Build
    *  can persist edits before compiling. */
   saveRef?: { current: null | (() => Promise<void>) };
-  /** Device-log panel toggle, hosted by the room page but driven from this
+  /** Device-log panel toggle, hosted by the device page but driven from this
    *  rail so all the code-tab controls sit together. */
   showDebug?: boolean;
   onToggleDebug?: () => void;

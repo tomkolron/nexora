@@ -1,0 +1,257 @@
+/* Login / sign-up screen. A CSS module (not Chakra) so it renders correctly on
+   first paint, before the Chakra provider's styles load. */
+.root {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0e0f13;
+  padding: calc(24px + env(safe-area-inset-top, 0px)) 16px calc(24px + env(safe-area-inset-bottom, 0px));
+}
+
+.card {
+  width: 100%;
+  max-width: 400px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+  padding: 40px 36px;
+  border-radius: 20px;
+  border: 2px solid #2c313c;
+  background: #15171d;
+  box-shadow: 0 24px 80px rgba(8, 9, 13, 0.45);
+}
+
+.logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+
+.description {
+  margin: 0;
+  font-size: 15px;
+  color: #9aa1ad;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  text-align: center;
+}
+
+.button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 14px 20px;
+  border-radius: 12px;
+  border: 2px solid #2c313c;
+  background: #15171d;
+  color: #e8eaf0;
+  font-size: 15px;
+  font-weight: 700;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease, opacity 0.18s ease;
+}
+
+.button:hover {
+  border-color: #a78bfa;
+  background: rgba(167, 139, 250, 0.06);
+}
+
+.button:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.googleIcon {
+  flex-shrink: 0;
+}
+
+.error {
+  margin: 0;
+  width: 100%;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #f87171;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  text-align: center;
+}
+
+.heading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+  color: #ffffff;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  text-align: center;
+}
+
+.divider {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #565e6c;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+}
+
+.divider::before,
+.divider::after {
+  content: '';
+  flex: 1;
+  height: 2px;
+  background: #21242c;
+}
+
+.form {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.label {
+  font-size: 13px;
+  font-weight: 700;
+  color: #c6cad4;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+}
+
+.optional {
+  font-weight: 600;
+  color: #565e6c;
+}
+
+.inputWrap {
+  position: relative;
+  display: flex;
+}
+
+.input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 2px solid #2c313c;
+  background: #0e0f13;
+  color: #e8eaf0;
+  font-size: 15px;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  outline: none;
+  transition: border-color 0.18s ease;
+}
+
+.inputWrap .input {
+  padding-right: 64px;
+}
+
+.input:focus {
+  border-color: #a78bfa;
+}
+
+.input[aria-invalid='true'] {
+  border-color: rgba(248, 113, 113, 0.7);
+}
+
+.reveal {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #9aa1ad;
+  font-size: 12px;
+  font-weight: 700;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  cursor: pointer;
+}
+
+.reveal:hover {
+  color: #ffffff;
+}
+
+.primary {
+  width: 100%;
+  margin-top: 4px;
+  padding: 14px 20px;
+  border-radius: 12px;
+  border: 2px solid #a78bfa;
+  background: #7c5cf0;
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 800;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  cursor: pointer;
+  transition: background 0.18s ease, opacity 0.18s ease;
+}
+
+.primary:hover {
+  background: #8b6cf6;
+}
+
+.primary:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.hint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #6f7787;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  text-align: center;
+}
+
+.switch {
+  margin: 0;
+  font-size: 14px;
+  color: #9aa1ad;
+  font-family: var(--font-manrope, system-ui, sans-serif);
+  text-align: center;
+}
+
+.switch a,
+.linkButton {
+  color: #a78bfa;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.linkButton {
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+@media (max-width: 420px) {
+  .card {
+    padding: 32px 22px;
+  }
+}

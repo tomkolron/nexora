@@ -14,6 +14,7 @@ import {
   listDevices, listTemplates, reorderHome, sortRoomDevices,
   IntegrationDevice, ManagedDevice, Template, TemplateComponent, useGetUser,
 } from '@/lib/api';
+import { apiErrorMessage } from '@nexora/ui/lib/apiError';
 import {
   ActionState, applyActions, applyCommand, buildCatalog, Command,
   flattenCatalog, listCommands, roomActions,
@@ -51,6 +52,7 @@ export default function DashboardPage() {
   const [appliedCmdId, setAppliedCmdId] = useState<string | null>(null);
   const appliedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   const loadDashboardData = () => Promise.all([listTemplates(), listDevices(), listAllIntegrationDevices().catch(() => [] as IntegrationDevice[])])
     .then(async ([tmpls, devices, intDevs]) => {
@@ -115,7 +117,10 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (!user) return;
-    loadDashboardData().finally(() => setLoading(false));
+    loadDashboardData()
+      .then(() => setLoadError(''))
+      .catch(e => setLoadError(apiErrorMessage(e, 'Could not load your home')))
+      .finally(() => setLoading(false));
   }, [user]);
 
   useEffect(() => {
@@ -306,15 +311,37 @@ export default function DashboardPage() {
     </Reorder.Group>
   );
 
-  const emptyState = (
+  const emptyState = loadError ? (
+    <div style={{ padding: '18px 20px', border: '2px solid #3a1e1e', borderRadius: 12, background: '#1b1217' }}>
+      <p style={{ color: '#ef7a6e', margin: '0 0 12px', fontSize: 14 }}>{loadError}</p>
+      <button
+        onClick={() => {
+          setLoading(true);
+          loadDashboardData()
+            .then(() => setLoadError(''))
+            .catch(e => setLoadError(apiErrorMessage(e, 'Could not load your home')))
+            .finally(() => setLoading(false));
+        }}
+        style={{ background: '#a78bfa', color: '#0e0f13', border: 'none', borderRadius: 10, padding: '8px 16px', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}
+      >Retry</button>
+    </div>
+  ) : (
     <div style={{
-      padding: '64px 24px', border: '2px dashed #2c313c',
+      padding: '56px 24px', border: '2px dashed #2c313c',
       borderRadius: 12, textAlign: 'center',
     }}>
-      <p style={{ color: '#9aa1ad', margin: '0 0 8px', fontSize: 15 }}>No rooms yet.</p>
-      <p style={{ color: '#6f7787', fontSize: 14, margin: 0 }}>
-        Go to <NextLink href="/rooms" style={{ color: '#a78bfa' }}>Rooms</NextLink> and create your first room.
+      <p style={{ color: '#9aa1ad', margin: '0 0 6px', fontSize: 15, fontWeight: 700 }}>Welcome to Nexora</p>
+      <p style={{ color: '#6f7787', fontSize: 13.5, margin: '0 auto 16px', maxWidth: 380 }}>
+        Create a room to start adding controls, or connect a brand you already use.
       </p>
+      <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+        <NextLink href="/rooms" style={{ background: '#a78bfa', color: '#0e0f13', borderRadius: 10, padding: '9px 18px', fontSize: 14, fontWeight: 700, textDecoration: 'none' }}>
+          Create a room
+        </NextLink>
+        <NextLink href="/integrations" style={{ border: '2px solid #2c313c', color: '#c6cad4', borderRadius: 10, padding: '7px 16px', fontSize: 14, fontWeight: 700, textDecoration: 'none' }}>
+          Connect an integration
+        </NextLink>
+      </div>
     </div>
   );
 
@@ -323,8 +350,8 @@ export default function DashboardPage() {
     <div style={{ background: '#0e0f13', width: '100%' }}>
       {(isLoading || loading) ? (
         <>
-          <NavBar />
-          <div style={{ padding: 24 }}>
+          {isWide && <NavBar />}
+          <div style={{ padding: isWide ? 24 : 'calc(20px + env(safe-area-inset-top, 0px)) 16px' }}>
             <Text color="#6f7787">Loading…</Text>
           </div>
         </>

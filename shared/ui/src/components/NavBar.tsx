@@ -9,6 +9,7 @@ import { useHealthSummary } from '../lib/health';
 const allLinks = [
   { href: '/dashboard', label: 'Home' },
   { href: '/commands', label: 'Commands' },
+  { href: '/automations', label: 'Automations' },
   { href: '/rooms', label: 'Rooms' },
   { href: '/devices', label: 'Devices' },
   { href: '/integrations', label: 'Integrations' },
@@ -49,7 +50,17 @@ export default function NavBar({ hideDownload = false }: { hideDownload?: boolea
           );
         })}
       </div>
-      <div style={{ marginLeft: 'auto' }}>
+      <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
+        <NextLink
+          href="/profile"
+          style={{
+            textDecoration: 'none', fontSize: 14,
+            fontWeight: pathname.startsWith('/profile') ? 800 : 700,
+            color: pathname.startsWith('/profile') ? '#ffffff' : '#9aa1ad',
+          }}
+        >
+          Profile
+        </NextLink>
         <LogoutButton />
       </div>
     </nav>

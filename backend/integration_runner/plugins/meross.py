@@ -11,6 +11,7 @@ class MerossPlugin(IntegrationPlugin):
     id = "meross"
     name = "Meross"
     description = "Meross smart plugs, power strips, and switches via cloud API"
+    requires = ("meross_iot",)
     credentials_fields = [
         CredentialField("email", "Meross Account Email", placeholder="Email used in Meross app"),
         CredentialField("password", "Meross Account Password", secret=True),

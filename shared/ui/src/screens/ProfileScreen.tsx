@@ -1,0 +1,417 @@
+'use client';
+
+import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { useRouter } from 'next/navigation';
+import NavBar from '@/components/NavBar';
+import MobileTabBar from '@/components/MobileTabBar';
+import PasswordPolicy from '@/components/PasswordPolicy';
+import { useIsWide } from '@/hooks/useIsWide';
+import { useGetUser, type User } from '@/lib/api';
+import { googleAuthOpensBrowser, startGoogleAuth } from '@/lib/googleAuth';
+import {
+  OAUTH_ERROR_MESSAGES, authErrorCode, authErrorMessage, changePassword, createGoogleLink,
+  GOOGLE_LINK_RESULT_EVENT, setReturnPath, signOut, signOutEverywhere, updateProfileName,
+  type GoogleLinkResult,
+} from '../lib/auth';
+import { mutate } from 'swr';
+import { PASSWORD_MAX_LENGTH, passwordProblem } from '../lib/passwordPolicy';
+
+const font = 'var(--font-manrope, system-ui, sans-serif)';
+
+const card: CSSProperties = {
+  border: '2px solid #21242c', borderRadius: 16, background: '#15171d',
+  padding: 20, display: 'flex', flexDirection: 'column', gap: 14,
+};
+const sectionTitle: CSSProperties = {
+  margin: 0, fontSize: 11, fontWeight: 800, letterSpacing: '0.12em',
+  color: '#565e6c', textTransform: 'uppercase',
+};
+const label: CSSProperties = { fontSize: 13, fontWeight: 700, color: '#c6cad4' };
+const input: CSSProperties = {
+  width: '100%', boxSizing: 'border-box', padding: '11px 13px', borderRadius: 12,
+  border: '2px solid #2c313c', background: '#0e0f13', color: '#e8eaf0',
+  fontSize: 15, fontFamily: font, outline: 'none',
+};
+const button = (variant: 'primary' | 'ghost' | 'danger' = 'ghost'): CSSProperties => ({
+  padding: '10px 16px', borderRadius: 12, fontSize: 14, fontWeight: 800, fontFamily: font,
+  cursor: 'pointer', whiteSpace: 'nowrap',
+  ...(variant === 'primary'
+    ? { border: '2px solid #a78bfa', background: '#7c5cf0', color: '#fff' }
+    : variant === 'danger'
+      ? { border: '2px solid rgba(239,122,110,0.45)', background: '#1b1217', color: '#ef7a6e' }
+      : { border: '2px solid #2c313c', background: '#15171d', color: '#e8eaf0' }),
+});
+
+function Notice({ kind, children }: { kind: 'error' | 'success' | 'info'; children: ReactNode }) {
+  const color = kind === 'error' ? '#f87171' : kind === 'success' ? '#62d580' : '#9aa1ad';
+  return (
+    <p role={kind === 'error' ? 'alert' : 'status'} style={{ margin: 0, fontSize: 13, lineHeight: 1.45, color }}>
+      {children}
+    </p>
+  );
+}
+
+function Avatar({ user, size = 64 }: { user: User; size?: number }) {
+  const [broken, setBroken] = useState(false);
+  const initial = (user.name || user.email).trim().charAt(0).toUpperCase() || '?';
+  if (user.profile_picture && !broken) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element -- remote avatar; the app is a static export
+      <img
+        src={user.profile_picture} alt="" width={size} height={size}
+        referrerPolicy="no-referrer" onError={() => setBroken(true)}
+        style={{ width: size, height: size, borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }}
+      />
+    );
+  }
+  return (
+    <div aria-hidden style={{
+      width: size, height: size, borderRadius: '50%', flexShrink: 0,
+      background: 'rgba(167,139,250,0.16)', color: '#a78bfa',
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      fontSize: size * 0.42, fontWeight: 800,
+    }}>
+      {initial}
+    </div>
+  );
+}
+
+function memberSince(createdAt: string | undefined): string | null {
+  if (!createdAt) return null;
+  // The backend sends a naive UTC timestamp ("2026-06-08T12:00:00").
+  const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(createdAt) ? createdAt : `${createdAt}Z`);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+}
+
+function NameForm({ user }: { user: User }) {
+  const [name, setName] = useState(user.name);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
+  useEffect(() => setName(user.name), [user.name]);
+  const dirty = name.trim() !== user.name;
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!dirty || saving) return;
+    setSaving(true);
+    setMsg(null);
+    try {
+      await updateProfileName(name);
+      setMsg({ kind: 'success', text: 'Name saved.' });
+    } catch (err) {
+      setMsg({ kind: 'error', text: authErrorMessage(err) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form onSubmit={save} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <label style={label} htmlFor="profile-name">Name</label>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <input
+          id="profile-name" style={input} value={name} maxLength={80} autoComplete="name"
+          onChange={e => { setName(e.target.value); setMsg(null); }}
+        />
+        <button type="submit" style={{ ...button('primary'), opacity: dirty && !saving ? 1 : 0.5 }} disabled={!dirty || saving}>
+          {saving ? 'Saving…' : 'Save'}
+        </button>
+      </div>
+      {msg && <Notice kind={msg.kind}>{msg.text}</Notice>}
+    </form>
+  );
+}
+
+function PasswordForm({ user }: { user: User }) {
+  const router = useRouter();
+  const hasPassword = user.auth_methods?.password ?? false;
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [show, setShow] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
+  const [needsReauth, setNeedsReauth] = useState(false);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (saving) return;
+    setMsg(null);
+    if (hasPassword && !current) return setMsg({ kind: 'error', text: 'Enter your current password.' });
+    const problem = passwordProblem(next, user.email);
+    if (problem) return setMsg({ kind: 'error', text: problem });
+    setSaving(true);
+    try {
+      await changePassword(next, hasPassword ? current : undefined);
+      setCurrent('');
+      setNext('');
+      setMsg({
+        kind: 'success',
+        text: hasPassword
+          ? 'Password changed. Your other devices were signed out.'
+          : 'Password added. You can now sign in with your email and password.',
+      });
+    } catch (err) {
+      if (authErrorCode(err) === 'reauth_required') setNeedsReauth(true);
+      setMsg({ kind: 'error', text: authErrorMessage(err) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 10 }} noValidate>
+      {/* Lets password managers attach the new password to the right account. */}
+      <input type="email" autoComplete="username" value={user.email} readOnly hidden />
+      {hasPassword && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <label style={label} htmlFor="profile-current-password">Current password</label>
+          <input
+            id="profile-current-password" style={input} type={show ? 'text' : 'password'}
+            autoComplete="current-password" maxLength={PASSWORD_MAX_LENGTH}
+            value={current} onChange={e => setCurrent(e.target.value)}
+          />
+        </div>
+      )}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <label style={label} htmlFor="profile-new-password">{hasPassword ? 'New password' : 'Password'}</label>
+        <input
+          id="profile-new-password" style={input} type={show ? 'text' : 'password'}
+          autoComplete="new-password" maxLength={PASSWORD_MAX_LENGTH}
+          value={next} onChange={e => setNext(e.target.value)}
+        />
+        <PasswordPolicy password={next} email={user.email} />
+      </div>
+      <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#9aa1ad', cursor: 'pointer' }}>
+        <input type="checkbox" checked={show} onChange={e => setShow(e.target.checked)} />
+        Show passwords
+      </label>
+      {msg && <Notice kind={msg.kind}>{msg.text}</Notice>}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <button type="submit" style={{ ...button('primary'), opacity: saving ? 0.6 : 1 }} disabled={saving}>
+          {saving ? 'Saving…' : hasPassword ? 'Change password' : 'Add password'}
+        </button>
+        {needsReauth && (
+          <button type="button" style={button()} onClick={() => signOut(router, { returnTo: '/profile' })}>
+            Sign in again
+          </button>
+        )}
+      </div>
+      {hasPassword && <Notice kind="info">Changing your password signs out your other devices.</Notice>}
+    </form>
+  );
+}
+
+function MethodRow({ title, detail, action }: { title: string; detail: string; action?: ReactNode }) {
+  return (
+    <div style={{
+      display: 'flex', alignItems: 'center', gap: 12, justifyContent: 'space-between',
+      padding: '12px 14px', border: '2px solid #21242c', borderRadius: 12, background: '#12141a',
+    }}>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontSize: 14, fontWeight: 800, color: '#e8eaf0' }}>{title}</div>
+        <div style={{ fontSize: 13, color: '#9aa1ad' }}>{detail}</div>
+      </div>
+      {action}
+    </div>
+  );
+}
+
+function SignInMethods({ user }: { user: User }) {
+  const google = user.auth_methods?.google ?? false;
+  const password = user.auth_methods?.password ?? false;
+  const [linking, setLinking] = useState(false);
+  const [msg, setMsg] = useState<{ kind: 'error' | 'success' | 'info'; text: string } | null>(null);
+
+  useEffect(() => {
+    // Set by the web Google callback after a link attempt.
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('auth_error');
+    if (code) setMsg({ kind: 'error', text: OAUTH_ERROR_MESSAGES[code] ?? "Connecting Google didn't finish. Try again." });
+    else if (params.get('linked') === 'google') setMsg({ kind: 'success', text: 'Google connected.' });
+  }, []);
+
+  // Native apps finish linking in the system browser; the result comes back
+  // through TauriInit (new session, then back here). Watch for it.
+  const [awaitingBrowser, setAwaitingBrowser] = useState(false);
+  useEffect(() => {
+    if (!awaitingBrowser) return;
+    if (google) {
+      setAwaitingBrowser(false);
+      setMsg({ kind: 'success', text: 'Google connected.' });
+      return;
+    }
+    // Coming back from the browser: re-check, and if nothing changed, say so.
+    const onReturn = () => {
+      if (document.visibilityState !== 'visible') return;
+      mutate('/users/me');
+      setMsg({
+        kind: 'info',
+        text: `Waiting for Google… If your browser said sign-in didn't finish, check that you chose the Google account for ${user.email}, then press Connect again.`,
+      });
+    };
+    window.addEventListener('focus', onReturn);
+    document.addEventListener('visibilitychange', onReturn);
+    return () => {
+      window.removeEventListener('focus', onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
+    };
+  }, [awaitingBrowser, google, user.email]);
+
+  // The Tauri app reports how the link went once the browser hands back.
+  useEffect(() => {
+    const onResult = (e: Event) => {
+      const { ok, message } = (e as CustomEvent<GoogleLinkResult>).detail;
+      setAwaitingBrowser(false);
+      setMsg({ kind: ok ? 'success' : 'error', text: message });
+    };
+    window.addEventListener(GOOGLE_LINK_RESULT_EVENT, onResult);
+    return () => window.removeEventListener(GOOGLE_LINK_RESULT_EVENT, onResult);
+  }, []);
+
+  const connectGoogle = async () => {
+    if (linking) return;
+    setLinking(true);
+    setMsg(null);
+    try {
+      const link = await createGoogleLink();
+      if (googleAuthOpensBrowser) setReturnPath('/profile');
+      await startGoogleAuth({ link });
+      if (googleAuthOpensBrowser) {
+        setMsg({ kind: 'info', text: `Finish in your browser with the Google account for ${user.email}.` });
+        setAwaitingBrowser(true);
+        setLinking(false);
+      }
+    } catch (err) {
+      setMsg({ kind: 'error', text: authErrorMessage(err, err instanceof Error ? err.message : undefined) });
+      setLinking(false);
+    }
+  };
+
+  return (
+    <>
+      <MethodRow
+        title="Google"
+        detail={google ? 'Connected' : 'Not connected'}
+        action={!google && (
+          <button type="button" style={{ ...button(), opacity: linking ? 0.6 : 1 }} onClick={connectGoogle} disabled={linking}>
+            {linking ? 'Opening…' : 'Connect'}
+          </button>
+        )}
+      />
+      <MethodRow title="Email and password" detail={password ? 'Password set' : 'No password yet'} />
+      {msg && <Notice kind={msg.kind}>{msg.text}</Notice>}
+    </>
+  );
+}
+
+function Sessions() {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const everywhere = async () => {
+    if (busy || !window.confirm('Sign out of Nexora on every device, including this one?')) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await signOutEverywhere(router);
+    } catch (err) {
+      setError(authErrorMessage(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <button type="button" style={button()} onClick={() => signOut(router)} disabled={busy}>
+          Sign out
+        </button>
+        <button type="button" style={{ ...button('danger'), opacity: busy ? 0.6 : 1 }} onClick={everywhere} disabled={busy}>
+          {busy ? 'Signing out…' : 'Sign out of all devices'}
+        </button>
+      </div>
+      {error && <Notice kind="error">{error}</Notice>}
+    </>
+  );
+}
+
+/** Account details, sign-in methods, password, and sign-out. */
+export default function ProfileScreen() {
+  const isWide = useIsWide();
+  const { user, isLoading } = useGetUser();
+  const since = memberSince(user?.created_at);
+
+  return (
+    <div
+      style={{
+        background: '#0e0f13', width: '100%', fontFamily: font,
+        ...(isWide
+          ? { minHeight: '100dvh' }
+          : { height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }),
+      }}
+    >
+      {isWide && <NavBar />}
+
+      <div style={{ flex: 1, overflowY: isWide ? undefined : 'auto' }}>
+        <div style={{
+          maxWidth: 560, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 16,
+          padding: isWide
+            ? '28px 24px 48px'
+            : 'calc(26px + env(safe-area-inset-top, 0px)) 16px calc(28px + env(safe-area-inset-bottom, 0px))',
+        }}>
+          <h1 style={{ fontSize: isWide ? 22 : 19, fontWeight: 800, color: '#fff', margin: 0 }}>Profile</h1>
+
+          {isLoading || !user ? (
+            <p style={{ color: '#6f7787', margin: 0 }}>Loading…</p>
+          ) : (
+            <>
+              <section style={{ ...card, flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+                <Avatar user={user} />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 18, fontWeight: 800, color: '#fff', overflowWrap: 'anywhere' }}>{user.name}</div>
+                  <div style={{ fontSize: 14, color: '#9aa1ad', overflowWrap: 'anywhere' }}>{user.email}</div>
+                  {since && <div style={{ fontSize: 12.5, color: '#6f7787', marginTop: 2 }}>Member since {since}</div>}
+                </div>
+              </section>
+
+              <section style={card} aria-labelledby="profile-details">
+                <h2 id="profile-details" style={sectionTitle}>Details</h2>
+                <NameForm user={user} />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <span style={label}>Email</span>
+                  <span style={{ fontSize: 15, color: '#9aa1ad', overflowWrap: 'anywhere' }}>{user.email}</span>
+                </div>
+              </section>
+
+              <section style={card} aria-labelledby="profile-methods">
+                <h2 id="profile-methods" style={sectionTitle}>Sign-in methods</h2>
+                <SignInMethods user={user} />
+              </section>
+
+              <section style={card} aria-labelledby="profile-password">
+                <h2 id="profile-password" style={sectionTitle}>
+                  {user.auth_methods?.password ? 'Change password' : 'Add a password'}
+                </h2>
+                {!user.auth_methods?.password && (
+                  <Notice kind="info">
+                    Add a password to also sign in with {user.email}. For your security this works only shortly after signing in.
+                  </Notice>
+                )}
+                <PasswordForm user={user} />
+              </section>
+
+              <section style={card} aria-labelledby="profile-sessions">
+                <h2 id="profile-sessions" style={sectionTitle}>Sessions</h2>
+                <Sessions />
+              </section>
+            </>
+          )}
+        </div>
+      </div>
+
+      {!isWide && <MobileTabBar />}
+    </div>
+  );
+}

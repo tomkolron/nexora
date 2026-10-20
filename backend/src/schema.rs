@@ -83,6 +83,8 @@ diesel::table! {
         mqtt_secret -> Text,
         created_at -> Timestamp,
         home_commands_position -> Integer,
+        password_hash -> Nullable<Text>,
+        session_version -> Integer,
     }
 }
 
@@ -235,7 +237,66 @@ diesel::joinable!(integrations -> users (user_id));
 diesel::joinable!(integration_devices -> integrations (integration_id));
 diesel::joinable!(integration_devices -> templates (room_id));
 
+diesel::table! {
+    automations (id) {
+        id -> Text,
+        user_id -> Text,
+        name -> Text,
+        enabled -> Bool,
+        trigger_json -> Text,
+        condition_json -> Text,
+        actions_json -> Text,
+        next_fire_at -> Nullable<Timestamp>,
+        last_fired_at -> Nullable<Timestamp>,
+        created_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    automation_settings (user_id) {
+        user_id -> Text,
+        timezone -> Nullable<Text>,
+        away_after_minutes -> Integer,
+        scanner_device_ids -> Text,
+        last_scan_at -> Nullable<Timestamp>,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    presence_people (id) {
+        id -> Text,
+        user_id -> Text,
+        name -> Text,
+        mac -> Text,
+        is_home -> Bool,
+        last_seen_at -> Nullable<Timestamp>,
+        changed_at -> Nullable<Timestamp>,
+        created_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    lan_neighbors (user_id, mac) {
+        user_id -> Text,
+        mac -> Text,
+        ip -> Text,
+        reporter_id -> Text,
+        first_seen_at -> Timestamp,
+        last_seen_at -> Timestamp,
+    }
+}
+
+diesel::joinable!(automations -> users (user_id));
+diesel::joinable!(automation_settings -> users (user_id));
+diesel::joinable!(presence_people -> users (user_id));
+diesel::joinable!(lan_neighbors -> users (user_id));
+
 diesel::allow_tables_to_appear_in_same_query!(
+    automation_settings,
+    automations,
     commands,
     device_events,
     device_firmware,
@@ -246,8 +307,10 @@ diesel::allow_tables_to_appear_in_same_query!(
     health_issues,
     integration_devices,
     integrations,
+    lan_neighbors,
     managed_devices,
     ota_events,
+    presence_people,
     sensor_readings,
     sync_tombstones,
     template_components,
