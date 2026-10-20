@@ -54,7 +54,11 @@ if [ ! -d node_modules ]; then
   npm ci
 fi
 
-npm run tauri build -- --target universal-apple-darwin
+# Stamp the release version (the update check compares it). With
+# TAURI_SIGNING_PRIVATE_KEY and TAURI_UPDATER_PUBKEY exported, the .app.tar.gz
+# is signed for the in-app updater too (see .gitlab/RELEASE_SETUP.md).
+npm run tauri build -- --target universal-apple-darwin \
+  --config "$("$ROOT/scripts/tauri_release_config" "$VER")"
 
 for candidate in \
   "$ROOT/target/universal-apple-darwin/release/bundle" \
@@ -132,9 +136,17 @@ if [ -z "$DMG" ]; then
   exit 1
 fi
 
-node - "$DIST_DIR/latest.json" "$VER" "$BASE/$DMG" <<'NODE'
+APP_TGZ="$(ls "$DIST_DIR"/*.app.tar.gz 2>/dev/null | head -1 | xargs -I{} basename {} 2>/dev/null || true)"
+APP_SIG=""
+if [ -n "$APP_TGZ" ] && [ -f "$DIST_DIR/$APP_TGZ.sig" ]; then
+  APP_SIG="$DIST_DIR/$APP_TGZ.sig"
+else
+  echo "No signed .app.tar.gz: macOS installs get this release as a download, not in-app."
+fi
+
+node - "$DIST_DIR/latest.json" "$VER" "$BASE/$DMG" "${APP_TGZ:+$BASE/$APP_TGZ}" "$APP_SIG" <<'NODE'
 const fs = require('fs');
-const [manifestPath, version, macUrl] = process.argv.slice(2);
+const [manifestPath, version, macUrl, updaterUrl, sigPath] = process.argv.slice(2);
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 manifest.version = version;
 manifest.publishedAt = manifest.publishedAt || new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -148,6 +160,15 @@ for (const key of [
   'android-arm64',
 ]) {
   if (!(key in manifest.downloads)) manifest.downloads[key] = null;
+}
+// The universal bundle serves both architectures in the in-app updater.
+if (updaterUrl && sigPath) {
+  const signature = fs.readFileSync(sigPath, 'utf8').replace(/\s/g, '');
+  manifest.platforms = manifest.platforms || {};
+  for (const target of ['darwin-aarch64', 'darwin-x86_64']) {
+    manifest.platforms[target] = { url: updaterUrl, signature };
+  }
+  manifest.pub_date = manifest.pub_date || manifest.publishedAt;
 }
 fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 NODE

@@ -34,6 +34,7 @@ pub struct HealthIssue {
     pub first_seen_at: NaiveDateTime,
     pub last_seen_at: NaiveDateTime,
     pub resolved_at: Option<NaiveDateTime>,
+    pub dismissed_at: Option<NaiveDateTime>,
 }
 
 #[derive(Insertable)]

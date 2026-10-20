@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import NextLink from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
+import { isNative } from '@/lib/mobileSession';
 import { signOut } from '../lib/auth';
 
 const NAV_ITEMS = [
@@ -11,6 +12,13 @@ const NAV_ITEMS = [
   { href: '/integrations', label: 'Integrations' },
   { href: '/download', label: 'Download' },
   { href: '/profile', label: 'Profile' },
+];
+
+// The native app has no download page (it is the download); it has Settings
+// instead, with the app version and updates.
+const NATIVE_NAV_ITEMS = [
+  ...NAV_ITEMS.filter(item => item.href !== '/download'),
+  { href: '/settings', label: 'Settings' },
 ];
 
 export function HamburgerIcon({ color = '#9aa1ad' }: { color?: string }) {
@@ -73,7 +81,7 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
           >✕</button>
         </div>
         <nav style={{ flex: 1, padding: '8px 0', display: 'flex', flexDirection: 'column' }}>
-          {NAV_ITEMS.map(item => {
+          {(isNative() ? NATIVE_NAV_ITEMS : NAV_ITEMS).map(item => {
             const active = pathname.startsWith(item.href);
             return (
               <NextLink

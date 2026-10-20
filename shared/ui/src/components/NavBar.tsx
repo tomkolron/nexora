@@ -14,9 +14,18 @@ const allLinks = [
   { href: '/download', label: 'Download' },
 ];
 
-export default function NavBar({ hideDownload = false }: { hideDownload?: boolean }) {
+export type NavLink = { href: string; label: string };
+
+export default function NavBar({ hideDownload = false, extraLinks = [] }: {
+  hideDownload?: boolean;
+  /** Consumer-specific pages, appended after the shared ones. */
+  extraLinks?: NavLink[];
+}) {
   const pathname = usePathname();
-  const links = hideDownload ? allLinks.filter(l => l.href !== '/download') : allLinks;
+  const links = [
+    ...(hideDownload ? allLinks.filter(l => l.href !== '/download') : allLinks),
+    ...extraLinks,
+  ];
   return (
     <nav style={{
       display: 'flex', alignItems: 'center',

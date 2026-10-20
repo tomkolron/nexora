@@ -532,15 +532,15 @@ fn diagnose_firmware(d: &DeviceFacts) -> Option<Finding> {
     let current = fw.current_version.as_deref()?;
     match fw.ota_status.as_str() {
         "failed" => {
+            // The target is unknown when the update wasn't sent from here
+            // (or predates target tracking); say so rather than "v?".
+            let update = match fw.target_version.as_deref() {
+                Some(v) => format!("Update to v{v}"),
+                None => "The update".to_string(),
+            };
             let detail = match fw.last_error.as_deref() {
-                Some(e) if !e.is_empty() => format!(
-                    "Update to v{} failed: {e}",
-                    fw.target_version.as_deref().unwrap_or("?")
-                ),
-                _ => format!(
-                    "Update to v{} failed.",
-                    fw.target_version.as_deref().unwrap_or("?")
-                ),
+                Some(e) if !e.is_empty() => format!("{update} failed: {e}"),
+                _ => format!("{update} failed."),
             };
             let f = d.finding(
                 "ota_failed",

@@ -1,0 +1,39 @@
+#!/bin/sh
+# Prints the `--config` JSON a release build of the app is made with:
+#
+#   npm run tauri build -- --config "$(../scripts/tauri_release_config 1.2.0)"
+#
+# - `version`: tauri.conf.json says 0.1.0; a release reports (and, on Android,
+#   gets a versionCode from) its real version, which the update check compares.
+# - With TAURI_SIGNING_PRIVATE_KEY set (desktop builds), also
+#   `bundle.createUpdaterArtifacts`, so the bundler writes a minisign `.sig`
+#   next to each bundle for the in-app updater.
+# - With TAURI_UPDATER_PUBKEY set, the public key the app verifies updates
+#   with (`plugins.updater.pubkey`). A build without one still checks for
+#   updates, but only offers them as a download.
+#
+# See .gitlab/RELEASE_SETUP.md for creating the key pair.
+set -eu
+
+ver="${1:-}"
+ver="${ver#v}"
+case "$ver" in
+  [0-9]*.[0-9]*.[0-9]*) ;;
+  *) echo "usage: $0 <version, e.g. 1.2.0>" >&2; exit 1 ;;
+esac
+
+bundle=""
+plugins=""
+if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+  bundle=",\"bundle\":{\"createUpdaterArtifacts\":true}"
+fi
+if [ -n "${TAURI_UPDATER_PUBKEY:-}" ]; then
+  # The key is base64, so it needs no JSON escaping; strip stray whitespace.
+  pubkey="$(printf '%s' "$TAURI_UPDATER_PUBKEY" | tr -d ' \n\r\t')"
+  plugins=",\"plugins\":{\"updater\":{\"pubkey\":\"$pubkey\"}}"
+fi
+if [ -n "$bundle" ] && [ -z "$plugins" ]; then
+  echo "warning: signing updates but TAURI_UPDATER_PUBKEY is unset; this build can't install them in-app" >&2
+fi
+
+printf '{"version":"%s"%s%s}\n' "$ver" "$bundle" "$plugins"

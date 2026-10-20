@@ -12,7 +12,7 @@ pub mod models;
 pub mod rules;
 pub mod web;
 
-pub use web::{health_overview_api, restart_device_api};
+pub use web::{dismiss_issue_api, health_overview_api, restart_device_api};
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration as StdDuration, Instant};
@@ -220,10 +220,18 @@ pub fn evaluate(
 
     rules::sort_findings(&mut findings);
     let stored = db::sync_issues(conn, user_id, &findings, now)?;
+    // Dismissed issues stay recorded (so they stay dismissed) but are not
+    // shown, counted, or allowed to colour their device.
+    let findings: Vec<(Finding, (String, NaiveDateTime))> = findings
+        .into_iter()
+        .zip(stored)
+        .filter(|(_, (_, _, dismissed))| !dismissed)
+        .map(|(f, (id, first_seen, _))| (f, (id, first_seen)))
+        .collect();
 
     let mut worst: HashMap<String, Severity> = HashMap::new();
     let mut summary = HealthSummary::default();
-    for f in &findings {
+    for (f, _) in &findings {
         let w = worst.entry(f.subject_id.clone()).or_insert(f.severity);
         *w = (*w).max(f.severity);
         match f.severity {
@@ -250,7 +258,6 @@ pub fn evaluate(
 
     let issues = findings
         .into_iter()
-        .zip(stored)
         .map(|(f, (id, first_seen))| HealthIssueView::new(id, first_seen, f))
         .collect();
     Ok(HealthOverview {

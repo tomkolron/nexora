@@ -25,6 +25,28 @@ pub async fn health_overview_api(pool: web::Data<DbPool>, req: HttpRequest) -> H
     }
 }
 
+/// POST /home-health/issues/{id}/dismiss — hides an open issue until the
+/// problem clears. If it comes back later, that is a new issue and shows again.
+pub async fn dismiss_issue_api(
+    pool: web::Data<DbPool>,
+    path: web::Path<String>,
+    req: HttpRequest,
+) -> HttpResponse {
+    let conn = &mut db_conn!(pool);
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match super::db::dismiss_issue(conn, &user.id, &path.into_inner(), Utc::now().naive_utc()) {
+        Ok(true) => HttpResponse::NoContent().finish(),
+        Ok(false) => HttpResponse::NotFound().json(json!({"error": "issue not found"})),
+        Err(e) => {
+            log::error!("[health] dismiss for user={}: {e}", user.id);
+            HttpResponse::InternalServerError().finish()
+        }
+    }
+}
+
 /// POST /devices/{id}/restart — asks the device to reboot. Firmware that sends
 /// the health heartbeat handles it; older firmware ignores it.
 pub async fn restart_device_api(

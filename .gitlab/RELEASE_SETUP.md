@@ -5,20 +5,37 @@ Mark each one as **Masked** (and **Protected** if you only want them on protecte
 
 ---
 
-## 1 — Tauri updater keypair (all platforms, required)
+## 1 — Tauri updater keypair (desktop in-app updates)
 
-Run once, save the output somewhere safe:
+The desktop app installs updates itself (see `docs/app-updates.md`): every
+release bundle is signed with this key, and the app refuses an update whose
+signature doesn't match the public key it was built with.
+
+Run once, on your own machine, and choose a password:
 ```sh
 cd app && npm run tauri -- signer generate -w ~/.tauri/nexora.key
 ```
 
-| Variable | Value |
-|---|---|
-| `TAURI_SIGNING_PRIVATE_KEY` | contents of `~/.tauri/nexora.key` |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | the password you chose |
+This writes `~/.tauri/nexora.key` (private, **never commit it**) and
+`~/.tauri/nexora.key.pub` (public). Back both up, with the password, in a
+password manager. **If the private key or its password is lost, installed apps
+can't verify any later update** — users would have to reinstall by hand from
+the download page once, onto a build with the new key.
 
-The matching public key goes in `tauri.conf.json` under `plugins.updater.pubkey`
-(add the updater plugin when you're ready to ship OTA updates).
+| Variable | Value | Flags |
+|---|---|---|
+| `TAURI_SIGNING_PRIVATE_KEY` | contents of `~/.tauri/nexora.key` | Masked, Protected |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | the password you chose | Masked, Protected |
+| `TAURI_UPDATER_PUBKEY` | contents of `~/.tauri/nexora.key.pub` (one base64 line) | — (not secret) |
+
+CI passes the public key to the build (`scripts/tauri_release_config`), so
+`plugins.updater.pubkey` in `tauri.conf.json` stays empty in the repo. You can
+commit the public key there instead; it isn't secret.
+
+Without these variables releases still build and publish, but they're
+**download-only**: apps see the new version and offer the file to download,
+not an in-app install. Mark them Protected only if your `v*` tags are
+protected (Settings → Repository → Protected tags), or tag pipelines won't see them.
 
 ---
 
@@ -171,22 +188,27 @@ A self-hosted macOS machine registered with tag `saas-macos-medium-m1` works as 
 ## Release flow
 
 ```sh
-# 1. Bump version in both places:
-#    app/src-tauri/tauri.conf.json                       → "version"
-#    app/src-tauri/gen/android/app/tauri.properties      → versionCode / versionName
-
-# 2. Commit, push, then tag:
-git tag v1.0.0
+# No version bump in the repo: CI stamps the tag's version into every build
+# (desktop bundles, and the APK's versionName / versionCode).
+# An annotated tag's message becomes the release notes shown in the app.
+git tag -a v1.0.0 -m "Faster sync, new scene editor"
 git push origin v1.0.0
 ```
+
+Versions must be `MAJOR.MINOR.PATCH` and must only go up: the apps compare
+them, and Android refuses an APK with a lower versionCode than the installed one.
 
 GitLab triggers the pipeline automatically. All four platforms build in parallel (~20–30 min),
 then the publish job uploads everything to R2 and writes:
 - `releases.nexora.app/releases/v1.0.0/latest.json`  — permanent versioned copy
 - `releases.nexora.app/releases/latest.json`          — always the newest release
 
-Your website download page fetches the second URL.
+Your website download page fetches the second URL, and so do the apps' update
+checks (via the site's `/releases/latest` and `/releases/updater`). The
+manifest's `platforms` section lists the signed desktop bundles for the in-app
+updater.
 
 ### Manual re-run
 
 CI/CD → Pipelines → **Run pipeline** → add variable `VERSION = v1.0.0` → Run.
+Optionally add `RELEASE_NOTES` for the notes the app shows.

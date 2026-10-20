@@ -2,6 +2,7 @@
 
 import { ChakraProvider, ColorModeScript } from '@chakra-ui/react';
 import TauriInit from './TauriInit';
+import UpdatePrompt from '@/components/UpdatePrompt';
 import theme from '@/theme';
 import type { ReactNode } from 'react';
 
@@ -12,6 +13,7 @@ export default function ProvidersInner({ children }: { children: ReactNode }) {
       <ChakraProvider theme={theme}>
         <TauriInit />
         {children}
+        <UpdatePrompt />
       </ChakraProvider>
     </>
   );

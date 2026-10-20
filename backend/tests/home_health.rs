@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use nexora::devices::ingest::{ChartedTopics, Incoming, write_batch};
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn publish(ctx: &Ctx, user: &TestUser, device: &str, suffix: &str, payload: &str) {
     let m = Incoming::parse(
@@ -59,7 +59,10 @@ async fn a_weak_device_shows_up_with_its_vitals_and_an_issue() {
     assert_eq!(issue["severity"], "critical");
     assert!(issue["suggestion"].as_str().unwrap().contains("Wi-Fi"));
 
-    assert_eq!(o["summary"], json!({"critical": 1, "warning": 0, "info": 0}));
+    assert_eq!(
+        o["summary"],
+        json!({"critical": 1, "warning": 0, "info": 0})
+    );
 
     // Nothing of A's leaks to B.
     let b = ctx.user("bob");
@@ -114,6 +117,77 @@ async fn deleting_a_device_clears_its_issues() {
     .await;
     assert!((200..300).contains(&status));
     let (_, o) = send(&app, "GET", "/home-health", As::Bearer(&a), None).await;
-    assert_eq!(o["summary"], json!({"critical": 0, "warning": 0, "info": 0}));
+    assert_eq!(
+        o["summary"],
+        json!({"critical": 0, "warning": 0, "info": 0})
+    );
     assert_eq!(o["issues"], json!([]));
+}
+
+#[actix_web::test]
+async fn a_dismissed_issue_stays_hidden_until_it_clears() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let a = ctx.user("alice");
+    let b = ctx.user("bob");
+    let (_, dev) = send(
+        &app,
+        "POST",
+        "/devices",
+        As::Bearer(&a),
+        Some(&json!({"name": "Porch"})),
+    )
+    .await;
+    let device = dev["id"].as_str().unwrap().to_string();
+    publish(&ctx, &a, &device, "health", r#"{"rssi":-90,"uptime":100}"#);
+    let (_, o) = send(&app, "GET", "/home-health", As::Bearer(&a), None).await;
+    let id = o["issues"][0]["id"].as_str().unwrap().to_string();
+    let uri = format!("/home-health/issues/{id}/dismiss");
+
+    // Only the owner can dismiss it.
+    assert_eq!(send(&app, "POST", &uri, As::Bearer(&b), None).await.0, 404);
+    assert_eq!(send(&app, "POST", &uri, As::Bearer(&a), None).await.0, 204);
+
+    // Gone from the list, the counts and the device's colour — and it stays
+    // gone on the next evaluation, while the signal is still weak.
+    for _ in 0..2 {
+        let (_, o) = send(&app, "GET", "/home-health", As::Bearer(&a), None).await;
+        assert_eq!(o["issues"], json!([]));
+        assert_eq!(
+            o["summary"],
+            json!({"critical": 0, "warning": 0, "info": 0})
+        );
+        assert_eq!(o["devices"][0]["worst"], Value::Null);
+    }
+
+    // The signal recovers (the issue resolves), then drops again: that is a
+    // new problem, and it shows. RSSI is smoothed, so it takes a few samples
+    // each way.
+    for up in [200, 210, 220, 230] {
+        publish(
+            &ctx,
+            &a,
+            &device,
+            "health",
+            &format!(r#"{{"rssi":-40,"uptime":{up}}}"#),
+        );
+    }
+    let (_, o) = send(&app, "GET", "/home-health", As::Bearer(&a), None).await;
+    assert_eq!(o["issues"], json!([]), "recovered");
+    for up in [300, 310, 320, 330, 340] {
+        publish(
+            &ctx,
+            &a,
+            &device,
+            "health",
+            &format!(r#"{{"rssi":-95,"uptime":{up}}}"#),
+        );
+    }
+    let (_, o) = send(&app, "GET", "/home-health", As::Bearer(&a), None).await;
+    assert_eq!(o["issues"][0]["code"], "weak_signal");
+    assert_eq!(
+        send(&app, "POST", &uri, As::Bearer(&a), None).await.0,
+        404,
+        "the old issue is resolved"
+    );
 }
