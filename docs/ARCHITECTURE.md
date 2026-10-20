@@ -415,9 +415,9 @@ users
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/integrations/plugins` | List available plugin types |
+| `GET` | `/integrations/plugins` | List available plugin types (with `available` / `unavailable_reason`) |
 | `GET` | `/integrations` | List user's integrations |
-| `POST` | `/integrations` | Create integration |
+| `POST` | `/integrations` | Validate credentials, create, and discover devices (returns `status` / `error` / `device_count`) |
 | `DELETE` | `/integrations/{id}` | Delete integration |
 | `GET` | `/integrations/{id}/devices` | List integration devices |
 | `POST` | `/integrations/{id}/sync` | Force-sync devices |
