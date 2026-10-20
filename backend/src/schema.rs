@@ -230,6 +230,7 @@ diesel::table! {
         first_seen_at -> Timestamp,
         last_seen_at -> Timestamp,
         resolved_at -> Nullable<Timestamp>,
+        dismissed_at -> Nullable<Timestamp>,
     }
 }
 

@@ -77,7 +77,11 @@ fn timestamp() -> String {
 /// restoring the file. Only called when migrations are pending.
 pub fn before_migrations(conn: &mut SqliteConnection) {
     let dir = backup_dir();
-    match snapshot(conn, &dir, &format!("nexora-premigration-{}.db", timestamp())) {
+    match snapshot(
+        conn,
+        &dir,
+        &format!("nexora-premigration-{}.db", timestamp()),
+    ) {
         Ok(p) => log::info!("[backup] pre-migration snapshot: {}", p.display()),
         Err(e) => log::error!("[backup] pre-migration snapshot failed: {e}"),
     }
@@ -93,12 +97,17 @@ pub fn next_due(dir: &Path, now: DateTime<Utc>) -> Duration {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let stamp = name.strip_prefix(DAILY_PREFIX)?.strip_suffix(".db")?.to_string();
+            let stamp = name
+                .strip_prefix(DAILY_PREFIX)?
+                .strip_suffix(".db")?
+                .to_string();
             NaiveDateTime::parse_from_str(&stamp, STAMP_FORMAT).ok()
         })
         .max();
     match newest {
-        Some(t) => (t.and_utc() + EVERY - now).to_std().unwrap_or(Duration::ZERO),
+        Some(t) => (t.and_utc() + EVERY - now)
+            .to_std()
+            .unwrap_or(Duration::ZERO),
         None => Duration::ZERO,
     }
 }
@@ -122,7 +131,10 @@ pub fn start(pool: DbPool) {
                         match snapshot(&mut conn, &dir, &name) {
                             Ok(p) => {
                                 let removed = prune(&dir, DAILY_PREFIX, KEEP_DAILY);
-                                log::info!("[backup] snapshot {} (removed {removed} old)", p.display());
+                                log::info!(
+                                    "[backup] snapshot {} (removed {removed} old)",
+                                    p.display()
+                                );
                             }
                             Err(e) => {
                                 log::error!("[backup] snapshot failed: {e}");
@@ -172,21 +184,36 @@ mod tests {
             v: String,
         }
         let mut copy = SqliteConnection::establish(&snap.to_string_lossy()).unwrap();
-        let rows: Vec<Row> = diesel::sql_query("SELECT v FROM t").load(&mut copy).unwrap();
-        assert_eq!(rows.into_iter().map(|r| r.v).collect::<Vec<_>>(), vec!["kept"]);
+        let rows: Vec<Row> = diesel::sql_query("SELECT v FROM t")
+            .load(&mut copy)
+            .unwrap();
+        assert_eq!(
+            rows.into_iter().map(|r| r.v).collect::<Vec<_>>(),
+            vec!["kept"]
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn restarts_do_not_take_another_snapshot_within_a_day() {
         let dir = temp_dir();
-        let now = DateTime::parse_from_rfc3339("2026-10-18T12:00:00Z").unwrap().to_utc();
-        assert_eq!(next_due(&dir, now), Duration::ZERO, "no snapshot yet: take one now");
+        let now = DateTime::parse_from_rfc3339("2026-10-18T12:00:00Z")
+            .unwrap()
+            .to_utc();
+        assert_eq!(
+            next_due(&dir, now),
+            Duration::ZERO,
+            "no snapshot yet: take one now"
+        );
 
         std::fs::write(dir.join(format!("{DAILY_PREFIX}20261018T090000Z.db")), b"").unwrap();
         std::fs::write(dir.join(format!("{DAILY_PREFIX}20261017T090000Z.db")), b"").unwrap();
         std::fs::write(dir.join("nexora-premigration-20261018T115900Z.db"), b"").unwrap();
-        assert_eq!(next_due(&dir, now), Duration::from_secs(21 * 3600), "next one 24 h after 09:00");
+        assert_eq!(
+            next_due(&dir, now),
+            Duration::from_secs(21 * 3600),
+            "next one 24 h after 09:00"
+        );
 
         let next_day = now + chrono::Duration::hours(22);
         assert_eq!(next_due(&dir, next_day), Duration::ZERO);
@@ -197,7 +224,11 @@ mod tests {
     fn prune_keeps_the_newest_snapshots() {
         let dir = temp_dir();
         for day in 1..=9 {
-            std::fs::write(dir.join(format!("{DAILY_PREFIX}202610{day:02}T000000Z.db")), b"").unwrap();
+            std::fs::write(
+                dir.join(format!("{DAILY_PREFIX}202610{day:02}T000000Z.db")),
+                b"",
+            )
+            .unwrap();
         }
         std::fs::write(dir.join("nexora-premigration-20261001T000000Z.db"), b"").unwrap();
 
@@ -208,7 +239,11 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
-        assert_eq!(left.len(), 8, "7 daily + the untouched pre-migration snapshot");
+        assert_eq!(
+            left.len(),
+            8,
+            "7 daily + the untouched pre-migration snapshot"
+        );
         assert!(left[0].starts_with(DAILY_PREFIX) && left[0].contains("20261003"));
         assert!(left.iter().any(|n| n.starts_with("nexora-premigration-")));
         std::fs::remove_dir_all(dir).ok();

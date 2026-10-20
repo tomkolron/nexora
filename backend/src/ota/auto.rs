@@ -50,7 +50,8 @@ pub fn plan(
         return Ok(None);
     }
     if let Some(f) = &fw {
-        if f.ota_status == ROLLED_BACK && f.target_version.as_deref() == Some(build.version.as_str())
+        if f.ota_status == ROLLED_BACK
+            && f.target_version.as_deref() == Some(build.version.as_str())
         {
             return Ok(None);
         }
@@ -83,7 +84,14 @@ pub fn record(
     build: &FirmwareBuild,
 ) -> QueryResult<()> {
     db::set_target(conn, device_id, &build.version)?;
-    db::insert_event(conn, device_id, user_id, &build.version, AUTO_TRIGGERED, None)
+    db::insert_event(
+        conn,
+        device_id,
+        user_id,
+        &build.version,
+        AUTO_TRIGGERED,
+        None,
+    )
 }
 
 /// The OTA command for `build`: (topic, payload).
@@ -189,7 +197,10 @@ mod tests {
         let fw = db::get_device_firmware(&mut conn, "d1").unwrap().unwrap();
         assert_eq!(fw.ota_status, ROLLED_BACK);
         assert!(fw.last_error.unwrap().contains("0.0.1"));
-        assert!(!reconnect(&mut conn), "a rolled-back build must not be pushed again");
+        assert!(
+            !reconnect(&mut conn),
+            "a rolled-back build must not be pushed again"
+        );
         std::fs::remove_file(a).ok();
     }
 
@@ -240,7 +251,10 @@ mod tests {
             a.display()
         ))
         .unwrap();
-        assert!(reconnect(&mut conn), "a fixed build must still be delivered");
+        assert!(
+            reconnect(&mut conn),
+            "a fixed build must still be delivered"
+        );
         std::fs::remove_file(a).ok();
     }
 }

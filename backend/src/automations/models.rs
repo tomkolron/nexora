@@ -305,7 +305,12 @@ impl AutomationInput {
     /// Person ids this automation refers to.
     pub fn person_ids(&self) -> Vec<&str> {
         match &self.trigger {
-            Trigger::Arrive { who: Who::Person { person_id } } | Trigger::Leave { who: Who::Person { person_id } } => {
+            Trigger::Arrive {
+                who: Who::Person { person_id },
+            }
+            | Trigger::Leave {
+                who: Who::Person { person_id },
+            } => {
                 vec![person_id.as_str()]
             }
             _ => Vec::new(),
@@ -318,7 +323,9 @@ mod tests {
     use super::*;
 
     fn now() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-10-19T12:00:00Z").unwrap().with_timezone(&Utc)
+        DateTime::parse_from_rfc3339("2026-10-19T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc)
     }
 
     fn input(json: serde_json::Value) -> AutomationInput {
@@ -337,7 +344,14 @@ mod tests {
             "actions": porch(),
         }));
         assert!(a.enabled);
-        assert_eq!(a.trigger, Trigger::Arrive { who: Who::Person { person_id: "p1".into() } });
+        assert_eq!(
+            a.trigger,
+            Trigger::Arrive {
+                who: Who::Person {
+                    person_id: "p1".into()
+                }
+            }
+        );
         assert_eq!(a.person_ids(), vec!["p1"]);
         assert_eq!(a.actions[0].state, Power::On);
         assert!(a.validate(now()).is_ok());

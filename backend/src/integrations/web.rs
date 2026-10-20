@@ -203,9 +203,7 @@ pub async fn sync_integration_api(
 
     let cfg: serde_json::Value = serde_json::from_str(&integration.config).unwrap_or_default();
 
-    if let Err(e) =
-        super::sync_integration(&pool, &integration_id, &integration.kind, &cfg).await
-    {
+    if let Err(e) = super::sync_integration(&pool, &integration_id, &integration.kind, &cfg).await {
         return HttpResponse::BadRequest().json(serde_json::json!({"error": e}));
     }
 

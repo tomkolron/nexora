@@ -64,8 +64,10 @@ pub fn update_command(
 
 pub fn delete_command(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<usize> {
     conn.transaction(|conn| {
-        let deleted = diesel::delete(commands::table.filter(commands::id.eq(id).and(commands::user_id.eq(user_id))))
-            .execute(conn)?;
+        let deleted = diesel::delete(
+            commands::table.filter(commands::id.eq(id).and(commands::user_id.eq(user_id))),
+        )
+        .execute(conn)?;
         if deleted > 0 {
             record_tombstone(conn, user_id, "commands", id, Utc::now().naive_utc())?;
         }

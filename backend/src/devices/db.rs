@@ -74,7 +74,10 @@ pub fn get_sensor_readings(
                 .and(sensor_readings::device_id.eq(device_id))
                 .and(sensor_readings::topic.eq(topic)),
         )
-        .order((sensor_readings::recorded_at.desc(), sensor_readings::id.desc()))
+        .order((
+            sensor_readings::recorded_at.desc(),
+            sensor_readings::id.desc(),
+        ))
         .into_boxed();
     if let Some(since_dt) = since {
         q = q.filter(sensor_readings::recorded_at.ge(since_dt));

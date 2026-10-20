@@ -12,9 +12,9 @@ use super::db::{
 };
 use crate::db::{DbPool, db_conn};
 use crate::devices::db::get_device_states_for_device;
+use crate::sync::db::record_tombstone;
 use crate::sync::notify::publish_sync_available;
 use crate::users::require_auth;
-use crate::sync::db::record_tombstone;
 use chrono::Utc;
 
 // ── Request bodies ────────────────────────────────────────────────────────────
@@ -357,7 +357,13 @@ pub async fn delete_component_api(
     match delete_component(conn, &component_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {
-            if let Err(e) = record_tombstone(conn, &user.id, "components", &component_id, Utc::now().naive_utc()) {
+            if let Err(e) = record_tombstone(
+                conn,
+                &user.id,
+                "components",
+                &component_id,
+                Utc::now().naive_utc(),
+            ) {
                 log::error!("{e}");
                 return HttpResponse::InternalServerError().finish();
             }

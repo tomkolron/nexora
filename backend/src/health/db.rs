@@ -404,13 +404,14 @@ pub fn reboot_reasons(
 
 /// Makes the user's open issues match `findings`: new ones are opened, existing
 /// ones refreshed (keeping when they were first seen), and ones no longer found
-/// resolved. Returns (issue id, first seen) for each finding, in order.
+/// resolved. Returns (issue id, first seen, dismissed) for each finding, in
+/// order.
 pub fn sync_issues(
     conn: &mut SqliteConnection,
     user_id: &str,
     findings: &[Finding],
     now: NaiveDateTime,
-) -> QueryResult<Vec<(String, NaiveDateTime)>> {
+) -> QueryResult<Vec<(String, NaiveDateTime, bool)>> {
     conn.immediate_transaction(|conn| {
         let open: Vec<HealthIssue> = health_issues::table
             .filter(
@@ -437,7 +438,7 @@ pub fn sync_issues(
                             health_issues::last_seen_at.eq(now),
                         ))
                         .execute(conn)?;
-                    out.push((i.id.clone(), i.first_seen_at));
+                    out.push((i.id.clone(), i.first_seen_at, i.dismissed_at.is_some()));
                 }
                 None => {
                     let id = Uuid::new_v4().to_string();
@@ -455,7 +456,7 @@ pub fn sync_issues(
                             last_seen_at: now,
                         })
                         .execute(conn)?;
-                    out.push((id, now));
+                    out.push((id, now, false));
                 }
             }
         }
@@ -474,13 +475,14 @@ pub fn sync_issues(
     })
 }
 
-/// Open issues per severity, from the last evaluation.
+/// Open, undismissed issues per severity, from the last evaluation.
 pub fn summary(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<HealthSummary> {
     let rows: Vec<(String, i64)> = health_issues::table
         .filter(
             health_issues::user_id
                 .eq(user_id)
-                .and(health_issues::resolved_at.is_null()),
+                .and(health_issues::resolved_at.is_null())
+                .and(health_issues::dismissed_at.is_null()),
         )
         .group_by(health_issues::severity)
         .select((health_issues::severity, diesel::dsl::count_star()))
@@ -494,6 +496,27 @@ pub fn summary(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Health
         }
     }
     Ok(s)
+}
+
+/// Hides one of `user_id`'s open issues until it resolves. False when there is
+/// no such open issue (unknown, someone else's, or already resolved).
+pub fn dismiss_issue(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    issue_id: &str,
+    now: NaiveDateTime,
+) -> QueryResult<bool> {
+    let n = diesel::update(
+        health_issues::table.filter(
+            health_issues::id
+                .eq(issue_id)
+                .and(health_issues::user_id.eq(user_id))
+                .and(health_issues::resolved_at.is_null()),
+        ),
+    )
+    .set(health_issues::dismissed_at.eq(now))
+    .execute(conn)?;
+    Ok(n > 0)
 }
 
 // ── Retention ─────────────────────────────────────────────────────────────────

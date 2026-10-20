@@ -80,7 +80,10 @@ where
     let mut set = tokio::task::JoinSet::new();
     let due: Vec<(String, T)> = {
         let b = lock(backoff);
-        items.into_iter().filter(|(id, _)| b.is_due(id, now)).collect()
+        items
+            .into_iter()
+            .filter(|(id, _)| b.is_due(id, now))
+            .collect()
     };
     for (id, item) in due {
         let permits = permits.clone();
@@ -216,7 +219,9 @@ mod tests {
     #[tokio::test]
     async fn one_slow_integration_does_not_delay_the_others() {
         let backoff = Mutex::new(Backoff::default());
-        let items: Vec<(String, u64)> = (0..8).map(|i| (format!("i{i}"), if i == 0 { 1500 } else { 200 })).collect();
+        let items: Vec<(String, u64)> = (0..8)
+            .map(|i| (format!("i{i}"), if i == 0 { 1500 } else { 200 }))
+            .collect();
         let started = Instant::now();
         run_cycle(items, &backoff, |ms| async move {
             tokio::time::sleep(Duration::from_millis(ms)).await;
@@ -224,7 +229,11 @@ mod tests {
         })
         .await;
         // Serially this would take 1.5 s + 7 × 0.2 s = 2.9 s.
-        assert!(started.elapsed() < Duration::from_millis(2000), "took {:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_millis(2000),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     async fn cycle(backoff: &Mutex<Backoff>, polled: Arc<std::sync::Mutex<Vec<String>>>) {
@@ -232,7 +241,10 @@ mod tests {
         run_cycle(items, backoff, move |ok| {
             let polled = polled.clone();
             async move {
-                polled.lock().unwrap().push(if ok { "ok" } else { "dead" }.to_string());
+                polled
+                    .lock()
+                    .unwrap()
+                    .push(if ok { "ok" } else { "dead" }.to_string());
                 ok
             }
         })

@@ -2,11 +2,11 @@
 import { useState } from 'react';
 import NextLink from 'next/link';
 import { useRouter } from 'next/navigation';
-import useSWR from 'swr';
-import { syncIntegration, triggerOta } from '@/lib/api';
+import useSWR, { mutate } from 'swr';
+import { syncIntegration } from '@/lib/api';
 import {
-  ACTION_LABEL, HealthAction, HealthDevice, HealthIssue, SEVERITY_COLOR, SEVERITY_LABEL, Severity,
-  formatUptime, getHealthOverview, restartDevice, signalBars,
+  ACTION_LABEL, HealthAction, HealthDevice, HealthIssue, HealthOverview, SEVERITY_COLOR, SEVERITY_LABEL, Severity,
+  dismissIssue, formatUptime, getHealthOverview, restartDevice, signalBars,
 } from '../lib/health';
 
 /**
@@ -31,6 +31,22 @@ export function useDeviceHealth() {
   });
   const byId = new Map((data?.devices ?? []).map(d => [d.id, d]));
   return { overview: data, byId, refresh: () => { mutate(); } };
+}
+
+/** Dismisses issues, hiding them at once; the refetch then brings the
+ *  device colours and counts in line with what the server kept. */
+async function dismissIssues(ids: string[]): Promise<void> {
+  await mutate<HealthOverview>(
+    '/home-health',
+    async () => { await Promise.all(ids.map(dismissIssue)); return undefined; },
+    {
+      optimisticData: current =>
+        (current && { ...current, issues: current.issues.filter(i => !ids.includes(i.id)) }) as HealthOverview,
+      rollbackOnError: true,
+      populateCache: false,
+      revalidate: true,
+    },
+  );
 }
 
 export function SignalBars({ rssi }: { rssi: number | null }) {
@@ -93,15 +109,15 @@ function FixButton({ action, target, onChanged }: { action: HealthAction; target
     switch (action) {
       case 'open_room': router.push(`/rooms/view?id=${encodeURIComponent(target)}`); return;
       case 'reconnect_integration': router.push('/integrations'); return;
+      // The firmware tab builds, sends and shows progress; re-sending the last
+      // build blindly would just fail the same way with no feedback.
+      case 'update_firmware': router.push(`/devices/view?id=${encodeURIComponent(target)}&tab=code`); return;
     }
     setState({ busy: true });
     try {
       if (action === 'restart') {
         await restartDevice(target);
         setState({ done: 'Restart sent — back within a minute.' });
-      } else if (action === 'update_firmware') {
-        const r = await triggerOta(target);
-        setState({ done: `Sending v${r.version}…` });
       } else if (action === 'retry_integration') {
         await syncIntegration(target);
         setState({ done: 'Reconnected.' });
@@ -158,8 +174,18 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
+const linkBtn: React.CSSProperties = {
+  background: 'none', border: 'none', padding: '4px 2px', fontSize: 12, fontWeight: 700,
+  color: '#6f7787', cursor: 'pointer', fontFamily: 'inherit',
+};
+
 function IssueGroup({ group, onChanged }: { group: IssueGroupData; onChanged: () => void }) {
   const [open, setOpen] = useState(false);
+  const [dismissError, setDismissError] = useState(false);
+  const dismiss = async (ids: string[]) => {
+    setDismissError(false);
+    try { await dismissIssues(ids); } catch { setDismissError(true); }
+  };
   const color = SEVERITY_COLOR[group.severity];
   const n = group.issues.length;
   // One button per distinct fix, however many symptoms suggest it. "Open
@@ -213,23 +239,36 @@ function IssueGroup({ group, onChanged }: { group: IssueGroupData; onChanged: ()
               borderBottom: n < group.issues.length - 1 ? '1px solid #1e2129' : 'none',
             }}>
               <span style={{ width: 7, height: 7, borderRadius: 999, flexShrink: 0, marginTop: 6, background: SEVERITY_COLOR[i.severity] }} />
-              <div style={{ minWidth: 0 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 13, fontWeight: 800, color: '#e3e5ea' }}>{symptom(i)}</div>
                 <div style={{ fontSize: 12, color: '#9aa1ad', marginTop: 2, lineHeight: 1.45 }}>{i.detail}</div>
                 <div style={{ fontSize: 12, color: '#c6cad4', marginTop: 3, lineHeight: 1.45 }}>{i.suggestion}</div>
               </div>
+              {n > 1 && (
+                <button type="button" onClick={() => dismiss([i.id])} aria-label={`Dismiss "${symptom(i)}"`} style={{ ...linkBtn, alignSelf: 'flex-start' }}>
+                  Dismiss
+                </button>
+              )}
             </div>
           ))}
         </div>
       )}
 
-      {fixes.size > 0 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: '0 14px 12px' }}>
-          {Array.from(fixes.entries()).map(([k, f]) => (
-            <FixButton key={k} action={f.action} target={f.target} onChanged={onChanged} />
-          ))}
-        </div>
-      )}
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, padding: '0 14px 12px' }}>
+        {Array.from(fixes.entries()).map(([k, f]) => (
+          <FixButton key={k} action={f.action} target={f.target} onChanged={onChanged} />
+        ))}
+        {/* Hidden until the problem clears; if it comes back, it shows again. */}
+        <button
+          type="button"
+          onClick={() => dismiss(group.issues.map(i => i.id))}
+          title="Hide until the problem clears"
+          style={{ ...linkBtn, marginLeft: 'auto' }}
+        >
+          {n > 1 ? 'Dismiss all' : 'Dismiss'}
+        </button>
+        {dismissError && <span style={{ flexBasis: '100%', fontSize: 12, color: '#ef7a6e' }}>Couldn&apos;t dismiss — try again.</span>}
+      </div>
     </div>
   );
 }

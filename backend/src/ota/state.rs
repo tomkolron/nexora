@@ -39,7 +39,11 @@ pub struct OtaState {
 
 impl OtaState {
     fn idle() -> Self {
-        Self { phase: "idle", version: None, until: None }
+        Self {
+            phase: "idle",
+            version: None,
+            until: None,
+        }
     }
 
     pub fn is_idle(&self) -> bool {
@@ -65,7 +69,10 @@ fn current_at(
             firmware_builds::device_id
                 .eq(device_id)
                 .and(firmware_builds::status.eq("building"))
-                .and(firmware_builds::created_at.gt(now - chrono::Duration::seconds(BUILD_WINDOW_SECS))),
+                .and(
+                    firmware_builds::created_at
+                        .gt(now - chrono::Duration::seconds(BUILD_WINDOW_SECS)),
+                ),
         )
         .order(firmware_builds::created_at.desc())
         .select((firmware_builds::version, firmware_builds::created_at))
@@ -80,7 +87,9 @@ fn current_at(
     }
 
     if let Some(fw) = super::db::get_device_firmware(conn, device_id)? {
-        let sent = fw.last_ota_at.filter(|t| *t > now - chrono::Duration::seconds(DEPLOY_WINDOW_SECS));
+        let sent = fw
+            .last_ota_at
+            .filter(|t| *t > now - chrono::Duration::seconds(DEPLOY_WINDOW_SECS));
         if let (true, Some(sent)) = (IN_FLIGHT.contains(&fw.ota_status.as_str()), sent) {
             return Ok(OtaState {
                 phase: "deploying",
@@ -98,11 +107,21 @@ fn payload(state: &OtaState) -> Vec<u8> {
 
 /// Publishes the device's current state (retained). Errors are logged, never
 /// returned: a missed publish only delays what clients show.
-pub async fn publish(conn: &mut SqliteConnection, mqtt: &AsyncClient, user_id: &str, device_id: &str) {
+pub async fn publish(
+    conn: &mut SqliteConnection,
+    mqtt: &AsyncClient,
+    user_id: &str,
+    device_id: &str,
+) {
     match current(conn, device_id) {
         Ok(s) => {
             if let Err(e) = mqtt
-                .publish(topic(user_id, device_id), QoS::AtLeastOnce, true, payload(&s))
+                .publish(
+                    topic(user_id, device_id),
+                    QoS::AtLeastOnce,
+                    true,
+                    payload(&s),
+                )
                 .await
             {
                 log::error!("[ota] publishing state for device={device_id}: {e}");
@@ -113,10 +132,20 @@ pub async fn publish(conn: &mut SqliteConnection, mqtt: &AsyncClient, user_id: &
 }
 
 /// `publish` for threads outside the async runtime (the MQTT ingest writer).
-pub fn try_publish(conn: &mut SqliteConnection, mqtt: &AsyncClient, user_id: &str, device_id: &str) {
+pub fn try_publish(
+    conn: &mut SqliteConnection,
+    mqtt: &AsyncClient,
+    user_id: &str,
+    device_id: &str,
+) {
     match current(conn, device_id) {
         Ok(s) => {
-            if let Err(e) = mqtt.try_publish(topic(user_id, device_id), QoS::AtLeastOnce, true, payload(&s)) {
+            if let Err(e) = mqtt.try_publish(
+                topic(user_id, device_id),
+                QoS::AtLeastOnce,
+                true,
+                payload(&s),
+            ) {
                 log::error!("[ota] publishing state for device={device_id}: {e}");
             }
         }
@@ -162,9 +191,13 @@ mod tests {
         assert_eq!(s.version.as_deref(), Some("0.0.7"));
 
         let later = b.created_at + chrono::Duration::seconds(BUILD_WINDOW_SECS + 1);
-        assert!(current_at(&mut conn, "d1", later).unwrap().is_idle(), "abandoned build");
+        assert!(
+            current_at(&mut conn, "d1", later).unwrap().is_idle(),
+            "abandoned build"
+        );
 
-        super::super::db::finish_build(&mut conn, &b.id, "success", None, None, None, None).unwrap();
+        super::super::db::finish_build(&mut conn, &b.id, "success", None, None, None, None)
+            .unwrap();
         assert!(current(&mut conn, "d1").unwrap().is_idle());
     }
 
@@ -178,7 +211,10 @@ mod tests {
 
         let now = Utc::now().naive_utc();
         let later = now + chrono::Duration::seconds(DEPLOY_WINDOW_SECS + 1);
-        assert!(current_at(&mut conn, "d1", later).unwrap().is_idle(), "device never answered");
+        assert!(
+            current_at(&mut conn, "d1", later).unwrap().is_idle(),
+            "device never answered"
+        );
 
         super::super::db::record_report(&mut conn, "u1", "d1", "fw", "0.0.8").unwrap();
         assert!(current(&mut conn, "d1").unwrap().is_idle());
@@ -211,7 +247,13 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&payload(&s)).unwrap();
         assert_eq!(v["phase"], "building");
         assert_eq!(v["version"], "0.0.9");
-        assert_eq!(v["until"], at("2026-01-01 00:00:00").and_utc().timestamp() + BUILD_WINDOW_SECS);
-        assert_eq!(serde_json::to_value(OtaState::idle()).unwrap(), serde_json::json!({"phase": "idle"}));
+        assert_eq!(
+            v["until"],
+            at("2026-01-01 00:00:00").and_utc().timestamp() + BUILD_WINDOW_SECS
+        );
+        assert_eq!(
+            serde_json::to_value(OtaState::idle()).unwrap(),
+            serde_json::json!({"phase": "idle"})
+        );
     }
 }

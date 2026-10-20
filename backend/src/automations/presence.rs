@@ -102,16 +102,35 @@ mod tests {
     use super::*;
 
     fn at(min: i64) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-10-19T18:00:00Z").unwrap().with_timezone(&Utc)
+        DateTime::parse_from_rfc3339("2026-10-19T18:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc)
             + Duration::minutes(min)
     }
 
     #[test]
     fn normalizes_mac_spellings() {
-        for raw in ["AA:BB:CC:DD:EE:0F", "aa-bb-cc-dd-ee-0f", "aabb.ccdd.ee0f", "AABBCCDDEE0F", " aa:bb:cc:dd:ee:0f "] {
-            assert_eq!(normalize_mac(raw).as_deref(), Some("aa:bb:cc:dd:ee:0f"), "{raw}");
+        for raw in [
+            "AA:BB:CC:DD:EE:0F",
+            "aa-bb-cc-dd-ee-0f",
+            "aabb.ccdd.ee0f",
+            "AABBCCDDEE0F",
+            " aa:bb:cc:dd:ee:0f ",
+        ] {
+            assert_eq!(
+                normalize_mac(raw).as_deref(),
+                Some("aa:bb:cc:dd:ee:0f"),
+                "{raw}"
+            );
         }
-        for bad in ["", "aa:bb:cc:dd:ee", "aa:bb:cc:dd:ee:ff:00", "gg:bb:cc:dd:ee:ff", "00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"] {
+        for bad in [
+            "",
+            "aa:bb:cc:dd:ee",
+            "aa:bb:cc:dd:ee:ff:00",
+            "gg:bb:cc:dd:ee:ff",
+            "00:00:00:00:00:00",
+            "FF:FF:FF:FF:FF:FF",
+        ] {
             assert_eq!(normalize_mac(bad), None, "{bad}");
         }
     }
@@ -158,7 +177,11 @@ mod tests {
     fn arrive_triggers() {
         let anyone = Trigger::Arrive { who: Who::Anyone };
         let first = Trigger::Arrive { who: Who::Everyone };
-        let tom = Trigger::Arrive { who: Who::Person { person_id: "tom".into() } };
+        let tom = Trigger::Arrive {
+            who: Who::Person {
+                person_id: "tom".into(),
+            },
+        };
 
         // Tom arrives at an empty house.
         let t = tr(&["tom"], &[], false, true);
@@ -182,7 +205,11 @@ mod tests {
     fn leave_triggers() {
         let anyone = Trigger::Leave { who: Who::Anyone };
         let last = Trigger::Leave { who: Who::Everyone };
-        let tom = Trigger::Leave { who: Who::Person { person_id: "tom".into() } };
+        let tom = Trigger::Leave {
+            who: Who::Person {
+                person_id: "tom".into(),
+            },
+        };
 
         // Tom leaves, Ana still home.
         let t = tr(&[], &["tom"], true, true);
@@ -199,6 +226,12 @@ mod tests {
     #[test]
     fn time_triggers_never_match_presence() {
         let t = tr(&["tom"], &[], false, true);
-        assert!(!trigger_matches(&Trigger::Weekly { time: "18:00".into(), days: vec![0] }, &t));
+        assert!(!trigger_matches(
+            &Trigger::Weekly {
+                time: "18:00".into(),
+                days: vec![0]
+            },
+            &t
+        ));
     }
 }

@@ -4,44 +4,44 @@ use actix_web::{App, HttpResponse, HttpServer, http, web};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, TlsConfiguration, Transport};
 
 use crate::auth_codes::PendingCodes;
+use crate::automations::engine::ScanReport;
 use crate::automations::{
     create_automation_api, create_person_api, delete_automation_api, delete_person_api,
     get_settings_api, list_automations_api, list_neighbors_api, list_people_api, put_settings_api,
     run_automation_api, set_automation_enabled_api, update_automation_api, update_person_api,
 };
-use crate::automations::engine::ScanReport;
 use crate::commands::{
     create_command_api, delete_command_api, list_commands_api, update_command_api,
 };
 use crate::db::{DbPool, build_pool, run_migrations};
 use crate::devices::ingest::Incoming;
-use crate::health::{health_overview_api, restart_device_api};
 use crate::devices::{
     control_led_api, get_readings_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api,
 };
+use crate::health::{dismiss_issue_api, health_overview_api, restart_device_api};
 use crate::integrations::{
     assign_device_room_api, create_integration_api, delete_integration_api,
     list_all_integration_devices_api, list_integration_devices_api, list_integrations_api,
     list_plugins_api, list_room_integration_devices_api, reorder_room_integration_devices_api,
     send_device_command_api, sync_integration_api,
 };
-use crate::rate_limit::ClientIpKeyExtractor;
+use crate::login_throttle::LoginThrottle;
 use crate::ota::{
     boards_api, build_firmware_api, download_firmware_api, get_sketch_api, merge_preview_api,
     ota_status_api, save_sketch_api, sketch_settings_api, trigger_ota_api, upload_firmware_api,
 };
+use crate::rate_limit::ClientIpKeyExtractor;
+use crate::sync::web::{changes_api, push_api, snapshot_api};
 use crate::templates::{
     create_component_api, create_device_api, create_template_api, decommission_device_api,
     delete_component_api, delete_device_api, delete_template_api, get_device_api, get_template_api,
     list_devices_api, list_templates_api, reorder_templates_api, update_component_api,
     update_device_api, update_template_api,
 };
-use crate::sync::web::{changes_api, push_api, snapshot_api};
-use crate::login_throttle::LoginThrottle;
 use crate::users::google_link::GoogleLinks;
 use crate::users::{
-    change_password, complete_google_link, exchange_code, get_user_api, google_auth_callback, google_auth_start,
-    google_link_intent, login, revoke_sessions, signout, signup, update_profile,
+    change_password, complete_google_link, exchange_code, get_user_api, google_auth_callback,
+    google_auth_start, google_link_intent, login, revoke_sessions, signout, signup, update_profile,
 };
 
 async fn health(pool: web::Data<DbPool>) -> HttpResponse {
@@ -228,8 +228,7 @@ pub fn configure_auth(cfg: &mut web::ServiceConfig) {
 /// governor built in `start_server`. Tests mount this so they exercise the
 /// same route table production serves.
 pub fn configure_api(cfg: &mut web::ServiceConfig) {
-    cfg
-        .route("/health", web::get().to(health))
+    cfg.route("/health", web::get().to(health))
         // /exchange sits outside /auth so actix-web's scope router doesn't
         // swallow it. The UUID code is single-use and unguessable, so no
         // rate-limiter is needed.
@@ -273,6 +272,10 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/devices/{id}/restart", web::post().to(restart_device_api))
         // Home health
         .route("/home-health", web::get().to(health_overview_api))
+        .route(
+            "/home-health/issues/{id}/dismiss",
+            web::post().to(dismiss_issue_api),
+        )
         // OTA
         .route(
             "/devices/{id}/ota/build",
@@ -313,7 +316,10 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/automations/settings", web::put().to(put_settings_api))
         .route("/automations/{id}", web::put().to(update_automation_api))
         .route("/automations/{id}", web::delete().to(delete_automation_api))
-        .route("/automations/{id}/enabled", web::put().to(set_automation_enabled_api))
+        .route(
+            "/automations/{id}/enabled",
+            web::put().to(set_automation_enabled_api),
+        )
         .route("/automations/{id}/run", web::post().to(run_automation_api))
         // Presence (people whose phones drive arrive / leave rules)
         .route("/presence/people", web::get().to(list_people_api))

@@ -56,7 +56,9 @@ fn unreachable(e: reqwest::Error) -> String {
 /// `{"detail": "..."}`; forwarding that body verbatim put raw JSON in the UI.
 pub fn error_message(body: &str, fallback: &str) -> String {
     let parsed: Option<serde_json::Value> = serde_json::from_str(body).ok();
-    let detail = parsed.as_ref().and_then(|v| v.get("detail").or_else(|| v.get("error")));
+    let detail = parsed
+        .as_ref()
+        .and_then(|v| v.get("detail").or_else(|| v.get("error")));
     match detail {
         Some(serde_json::Value::String(s)) if !s.trim().is_empty() => s.clone(),
         // Request-validation errors are a list of {loc, msg, …}.
@@ -186,7 +188,8 @@ mod tests {
 
     #[test]
     fn unwraps_request_validation_list() {
-        let body = r#"{"detail":[{"loc":["body","config"],"msg":"Field required","type":"missing"}]}"#;
+        let body =
+            r#"{"detail":[{"loc":["body","config"],"msg":"Field required","type":"missing"}]}"#;
         assert_eq!(error_message(body, "x"), "Field required");
     }
 

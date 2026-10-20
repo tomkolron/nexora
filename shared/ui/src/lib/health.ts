@@ -67,6 +67,12 @@ export const getHealthOverview = async (): Promise<HealthOverview> => {
   return res.data;
 };
 
+/** Hide an open issue until the problem clears (saved on the server, so it
+ *  stays hidden across reloads, app updates and other devices). */
+export const dismissIssue = async (issueId: string): Promise<void> => {
+  await api.post(`/home-health/issues/${encodeURIComponent(issueId)}/dismiss`);
+};
+
 /** Ask a device to reboot (firmware with the health heartbeat only). */
 export const restartDevice = async (deviceId: string): Promise<void> => {
   await api.post(`/devices/${deviceId}/restart`);

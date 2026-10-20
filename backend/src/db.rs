@@ -34,7 +34,9 @@ impl CustomizeConnection<SqliteConnection, diesel::r2d2::Error> for SqlitePragma
 pub fn establish_dedicated() -> Result<SqliteConnection, String> {
     let database_url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL must be set")?;
     let mut conn = SqliteConnection::establish(&database_url).map_err(|e| e.to_string())?;
-    SqlitePragmas.on_acquire(&mut conn).map_err(|e| e.to_string())?;
+    SqlitePragmas
+        .on_acquire(&mut conn)
+        .map_err(|e| e.to_string())?;
     Ok(conn)
 }
 
@@ -99,13 +101,16 @@ mod tests {
             .unwrap();
         let _held = pool.get().unwrap();
 
-        let app = test::init_service(
-            App::new()
-                .app_data(web::Data::new(pool.clone()))
-                .route("/templates", web::get().to(crate::templates::list_templates_api)),
+        let app = test::init_service(App::new().app_data(web::Data::new(pool.clone())).route(
+            "/templates",
+            web::get().to(crate::templates::list_templates_api),
+        ))
+        .await;
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::get().uri("/templates").to_request(),
         )
         .await;
-        let resp = test::call_service(&app, test::TestRequest::get().uri("/templates").to_request()).await;
         assert_eq!(resp.status(), 503);
         assert_eq!(resp.headers().get("Retry-After").unwrap(), "2");
     }

@@ -453,6 +453,12 @@ static ROUTES: &[Route] = &[
     r!("GET", "/home-health", "/home-health", Authed),
     r!(
         "POST",
+        "/home-health/issues/{id}/dismiss",
+        "/home-health/issues/none/dismiss",
+        AuthedOwnerSkipped("needs an open issue; covered in home_health.rs")
+    ),
+    r!(
+        "POST",
         "/devices/{id}/ota/build",
         "/devices/{device}/ota/build",
         AuthedOwnerSkipped("compiles firmware"),
@@ -522,8 +528,19 @@ static ROUTES: &[Route] = &[
     ),
     r!("DELETE", "/commands/{id}", "/commands/{command}", Authed),
     r!("GET", "/automations", "/automations", Authed),
-    r!("POST", "/automations", "/automations", Authed, automation_body),
-    r!("GET", "/automations/settings", "/automations/settings", Authed),
+    r!(
+        "POST",
+        "/automations",
+        "/automations",
+        Authed,
+        automation_body
+    ),
+    r!(
+        "GET",
+        "/automations/settings",
+        "/automations/settings",
+        Authed
+    ),
     r!(
         "PUT",
         "/automations/settings",
@@ -538,7 +555,12 @@ static ROUTES: &[Route] = &[
         Authed,
         automation_body
     ),
-    r!("DELETE", "/automations/{id}", "/automations/{automation}", Authed),
+    r!(
+        "DELETE",
+        "/automations/{id}",
+        "/automations/{automation}",
+        Authed
+    ),
     r!(
         "PUT",
         "/automations/{id}/enabled",
@@ -546,9 +568,20 @@ static ROUTES: &[Route] = &[
         Authed,
         || json!({"enabled": false})
     ),
-    r!("POST", "/automations/{id}/run", "/automations/{automation}/run", Authed),
+    r!(
+        "POST",
+        "/automations/{id}/run",
+        "/automations/{automation}/run",
+        Authed
+    ),
     r!("GET", "/presence/people", "/presence/people", Authed),
-    r!("POST", "/presence/people", "/presence/people", Authed, person_body),
+    r!(
+        "POST",
+        "/presence/people",
+        "/presence/people",
+        Authed,
+        person_body
+    ),
     r!(
         "PUT",
         "/presence/people/{id}",
@@ -556,7 +589,12 @@ static ROUTES: &[Route] = &[
         Authed,
         person_body
     ),
-    r!("DELETE", "/presence/people/{id}", "/presence/people/{person}", Authed),
+    r!(
+        "DELETE",
+        "/presence/people/{id}",
+        "/presence/people/{person}",
+        Authed
+    ),
     r!("GET", "/presence/neighbors", "/presence/neighbors", Authed),
     r!(
         "GET",

@@ -97,7 +97,10 @@ pub fn update_template(
     diesel::update(
         templates::table.filter(templates::id.eq(id).and(templates::user_id.eq(user_id))),
     )
-    .set((templates::name.eq(name), templates::updated_at.eq(Utc::now().naive_utc())))
+    .set((
+        templates::name.eq(name),
+        templates::updated_at.eq(Utc::now().naive_utc()),
+    ))
     .execute(conn)
 }
 

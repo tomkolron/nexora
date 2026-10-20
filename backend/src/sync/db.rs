@@ -3,10 +3,12 @@ use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 use std::collections::HashSet;
 
-use crate::schema::{commands, device_states, managed_devices, sync_tombstones, template_components, templates};
-use crate::templates::models::{ManagedDevice, Template, TemplateComponent};
 use crate::commands::models::Command;
 use crate::devices::models::DeviceState;
+use crate::schema::{
+    commands, device_states, managed_devices, sync_tombstones, template_components, templates,
+};
+use crate::templates::models::{ManagedDevice, Template, TemplateComponent};
 
 /// How far the returned sync cursor lags the moment the read began.
 ///
@@ -199,7 +201,11 @@ pub fn changes_since(
                 .eq(user_id)
                 .and(sync_tombstones::deleted_at.gt(since)),
         )
-        .select((sync_tombstones::kind, sync_tombstones::entity_id, sync_tombstones::deleted_at))
+        .select((
+            sync_tombstones::kind,
+            sync_tombstones::entity_id,
+            sync_tombstones::deleted_at,
+        ))
         .order(sync_tombstones::deleted_at.asc())
         .load::<Tombstone>(conn)?;
 
@@ -565,6 +571,9 @@ mod tests {
             .and_hms_opt(0, 0, 0)
             .unwrap();
         let changes = changes_since(&mut conn, "u1", since).unwrap();
-        assert_eq!(changes.templates.iter().filter(|t| t.id == "room1").count(), 1);
+        assert_eq!(
+            changes.templates.iter().filter(|t| t.id == "room1").count(),
+            1
+        );
     }
 }

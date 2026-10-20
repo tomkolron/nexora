@@ -38,7 +38,11 @@ fn to_json(row: &AutomationRow) -> Option<Value> {
 
 /// Checks an input against the database (people and devices it names) and
 /// turns it into the stored fields.
-fn prepare<'a>(conn: &mut SqliteConnection, user_id: &str, body: &'a AutomationInput) -> Result<AutomationFields<'a>, HttpResponse> {
+fn prepare<'a>(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    body: &'a AutomationInput,
+) -> Result<AutomationFields<'a>, HttpResponse> {
     let now = Utc::now();
     body.validate(now).map_err(bad)?;
     let people = db::list_people(conn, user_id).map_err(internal)?;
@@ -49,7 +53,9 @@ fn prepare<'a>(conn: &mut SqliteConnection, user_id: &str, body: &'a AutomationI
     }
     for a in &body.actions {
         if !target_ok(conn, user_id, a).map_err(internal)? {
-            return Err(bad("one of the devices can't be found or can't be switched on and off"));
+            return Err(bad(
+                "one of the devices can't be found or can't be switched on and off",
+            ));
         }
     }
     let tz = parse_tz(&db::user_timezone(conn, user_id).map_err(internal)?);
@@ -160,7 +166,13 @@ pub async fn set_automation_enabled_api(
     } else {
         None
     };
-    match db::set_enabled(conn, &id, &user.id, body.enabled, next.map(|t| t.naive_utc())) {
+    match db::set_enabled(
+        conn,
+        &id,
+        &user.id,
+        body.enabled,
+        next.map(|t| t.naive_utc()),
+    ) {
         Ok(_) => match db::get_automation(conn, &id, &user.id) {
             Ok(Some(row)) => HttpResponse::Ok().json(to_json(&row)),
             Ok(None) => HttpResponse::NotFound().finish(),
@@ -194,7 +206,11 @@ pub async fn run_automation_api(
     HttpResponse::Ok().json(json!({ "sent": sent, "total": actions.len() }))
 }
 
-pub async fn delete_automation_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+pub async fn delete_automation_api(
+    pool: web::Data<DbPool>,
+    req: HttpRequest,
+    path: web::Path<String>,
+) -> HttpResponse {
     let conn = &mut db_conn!(pool);
     let user = auth!(req, conn);
     match db::delete_automation(conn, &path.into_inner(), &user.id) {
@@ -257,7 +273,10 @@ pub async fn put_settings_api(
                 .or(current.as_ref().map(|s| s.away_after_minutes))
                 .unwrap_or(10),
         );
-        let old_ids = current.as_ref().map(|s| parse_ids(&s.scanner_device_ids)).unwrap_or_default();
+        let old_ids = current
+            .as_ref()
+            .map(|s| parse_ids(&s.scanner_device_ids))
+            .unwrap_or_default();
         let new_ids = match &body.scanner_device_ids {
             None => old_ids.clone(),
             Some(ids) => {
@@ -274,7 +293,13 @@ pub async fn put_settings_api(
             }
         };
         let tz_changed = current.as_ref().and_then(|s| s.timezone.clone()) != tz;
-        if let Err(e) = db::upsert_settings(conn, &user.id, tz.as_deref(), away, &serde_json::to_string(&new_ids).unwrap_or_default()) {
+        if let Err(e) = db::upsert_settings(
+            conn,
+            &user.id,
+            tz.as_deref(),
+            away,
+            &serde_json::to_string(&new_ids).unwrap_or_default(),
+        ) {
             return internal(e);
         }
         if tz_changed {
@@ -282,8 +307,16 @@ pub async fn put_settings_api(
                 return internal(e);
             }
         }
-        let started: Vec<String> = new_ids.iter().filter(|i| !old_ids.contains(i)).cloned().collect();
-        let stopped: Vec<String> = old_ids.iter().filter(|i| !new_ids.contains(i)).cloned().collect();
+        let started: Vec<String> = new_ids
+            .iter()
+            .filter(|i| !old_ids.contains(i))
+            .cloned()
+            .collect();
+        let stopped: Vec<String> = old_ids
+            .iter()
+            .filter(|i| !new_ids.contains(i))
+            .cloned()
+            .collect();
         (user.id, started, stopped)
     };
     for d in &started {
@@ -309,7 +342,8 @@ impl PersonBody {
         if name.is_empty() || name.chars().count() > 40 {
             return Err(bad("name must be 1–40 characters"));
         }
-        let mac = normalize_mac(&self.mac).ok_or_else(|| bad("that doesn't look like a MAC address (aa:bb:cc:dd:ee:ff)"))?;
+        let mac = normalize_mac(&self.mac)
+            .ok_or_else(|| bad("that doesn't look like a MAC address (aa:bb:cc:dd:ee:ff)"))?;
         Ok((name.to_string(), mac))
     }
 }
@@ -325,12 +359,18 @@ pub async fn list_people_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpR
     let conn = &mut db_conn!(pool);
     let user = auth!(req, conn);
     match db::list_people(conn, &user.id) {
-        Ok(people) => HttpResponse::Ok().json(people.iter().map(PersonOut::from).collect::<Vec<_>>()),
+        Ok(people) => {
+            HttpResponse::Ok().json(people.iter().map(PersonOut::from).collect::<Vec<_>>())
+        }
         Err(e) => internal(e),
     }
 }
 
-pub async fn create_person_api(pool: web::Data<DbPool>, req: HttpRequest, body: web::Json<PersonBody>) -> HttpResponse {
+pub async fn create_person_api(
+    pool: web::Data<DbPool>,
+    req: HttpRequest,
+    body: web::Json<PersonBody>,
+) -> HttpResponse {
     let conn = &mut db_conn!(pool);
     let user = auth!(req, conn);
     let (name, mac) = match body.checked() {
@@ -364,7 +404,11 @@ pub async fn update_person_api(
     }
 }
 
-pub async fn delete_person_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+pub async fn delete_person_api(
+    pool: web::Data<DbPool>,
+    req: HttpRequest,
+    path: web::Path<String>,
+) -> HttpResponse {
     let conn = &mut db_conn!(pool);
     let user = auth!(req, conn);
     match db::delete_person(conn, &path.into_inner(), &user.id) {

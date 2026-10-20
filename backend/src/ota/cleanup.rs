@@ -34,7 +34,12 @@ pub fn start(pool: DbPool, firmware_dir: String) {
         .spawn(move || {
             loop {
                 if let Ok(mut conn) = pool.get() {
-                    match sweep(&mut conn, Path::new(&firmware_dir), KEEP_PER_DEVICE, ORPHAN_MIN_AGE) {
+                    match sweep(
+                        &mut conn,
+                        Path::new(&firmware_dir),
+                        KEEP_PER_DEVICE,
+                        ORPHAN_MIN_AGE,
+                    ) {
                         Ok(r) if r != SweepResult::default() => log::info!(
                             "[ota] cleanup removed {} superseded and {} orphaned images",
                             r.superseded,
@@ -61,7 +66,10 @@ pub fn sweep(
     // 1. Superseded images: everything past the newest `keep` successful builds.
     let rows: Vec<(String, String, Option<String>)> = firmware_builds::table
         .filter(firmware_builds::artifact_path.is_not_null())
-        .order((firmware_builds::device_id.asc(), firmware_builds::created_at.desc()))
+        .order((
+            firmware_builds::device_id.asc(),
+            firmware_builds::created_at.desc(),
+        ))
         .select((
             firmware_builds::id,
             firmware_builds::device_id,
@@ -95,7 +103,11 @@ pub fn sweep(
         .load::<Option<String>>(conn)?
         .into_iter()
         .flatten()
-        .filter_map(|p| Path::new(&p).file_name().map(|f| f.to_string_lossy().into_owned()))
+        .filter_map(|p| {
+            Path::new(&p)
+                .file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+        })
         .collect();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(result);
@@ -160,12 +172,24 @@ mod tests {
         build(&mut conn, &dir, "b1", "d2", 1);
 
         let r = sweep(&mut conn, &dir, 3, Duration::ZERO).unwrap();
-        assert_eq!(r, SweepResult { superseded: 2, orphans: 0 });
+        assert_eq!(
+            r,
+            SweepResult {
+                superseded: 2,
+                orphans: 0
+            }
+        );
         for kept in ["a3", "a4", "a5", "b1"] {
-            assert!(dir.join(format!("{kept}.bin")).exists(), "{kept} should be kept");
+            assert!(
+                dir.join(format!("{kept}.bin")).exists(),
+                "{kept} should be kept"
+            );
         }
         for gone in ["a1", "a2"] {
-            assert!(!dir.join(format!("{gone}.bin")).exists(), "{gone} should be removed");
+            assert!(
+                !dir.join(format!("{gone}.bin")).exists(),
+                "{gone} should be removed"
+            );
         }
         let cleared: i64 = firmware_builds::table
             .filter(firmware_builds::artifact_path.is_null())
