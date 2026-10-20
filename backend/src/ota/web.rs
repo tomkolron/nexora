@@ -398,15 +398,7 @@ pub async fn build_firmware_api(
         // No outer timeout: time spent queued behind another build is fine, and
         // run_build kills pio itself if the compile hangs.
         let build_result = tokio::task::spawn_blocking(move || {
-            run_build(
-                &source,
-                &benv,
-                &fw_src,
-                &pio_build_dir,
-                &pio,
-                &artifact,
-                BUILD_TIMEOUT,
-            )
+            run_build(&source, &benv, &fw_src, &pio_build_dir, &pio, &artifact, BUILD_TIMEOUT)
         })
         .await;
 
@@ -481,14 +473,10 @@ pub async fn build_firmware_api(
             .ok();
             if deploy {
                 match db::get_build(&mut c, &bid).ok().flatten() {
-                    Some(build) => {
-                        match deploy_build(&mut c, &mqtt_bg, &uid, &dev_id, &build).await {
-                            Ok(_) => deployed = true,
-                            Err(e) => {
-                                log::error!("[ota] deploy after build failed device={dev_id}: {e}")
-                            }
-                        }
-                    }
+                    Some(build) => match deploy_build(&mut c, &mqtt_bg, &uid, &dev_id, &build).await {
+                        Ok(_) => deployed = true,
+                        Err(e) => log::error!("[ota] deploy after build failed device={dev_id}: {e}"),
+                    },
                     None => log::error!("[ota] build {bid} vanished before deploy"),
                 }
             }
@@ -598,11 +586,7 @@ fn run_build(
     let moved = std::fs::rename(&bin_src, artifact).is_ok()
         || (std::fs::copy(&bin_src, artifact).is_ok() && std::fs::remove_file(&bin_src).is_ok());
     if !moved {
-        return (
-            false,
-            format!("{logs}\ncannot collect firmware.bin"),
-            PathBuf::new(),
-        );
+        return (false, format!("{logs}\ncannot collect firmware.bin"), PathBuf::new());
     }
     (true, logs, artifact.to_path_buf())
 }
@@ -656,10 +640,7 @@ fn run_with_timeout(
     match status {
         Some(s) => Ok((s.success(), logs)),
         None => {
-            logs.push_str(&format!(
-                "\nbuild killed: no result after {}s",
-                timeout.as_secs()
-            ));
+            logs.push_str(&format!("\nbuild killed: no result after {}s", timeout.as_secs()));
             Ok((false, logs))
         }
     }
@@ -797,9 +778,7 @@ pub async fn trigger_ota_api(
     }
 
     match deploy_build(conn, mqtt.get_ref(), &user.id, &device_id, &build).await {
-        Ok(url) => {
-            HttpResponse::Ok().json(json!({"ok": true, "version": build.version, "url": url}))
-        }
+        Ok(url) => HttpResponse::Ok().json(json!({"ok": true, "version": build.version, "url": url})),
         Err(e) => {
             log::error!("MQTT publish failed: {e}");
             HttpResponse::InternalServerError().json(json!({"error": "publish failed"}))
@@ -831,24 +810,11 @@ async fn deploy_build(
         "sha256": sha, "size": size, "signature": "", "expires": expires,
     });
     let topic = format!("home/{user_id}/devices/{device_id}/ota/cmd");
-    mqtt.publish(
-        &topic,
-        QoS::AtLeastOnce,
-        false,
-        manifest.to_string().as_bytes(),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    mqtt.publish(&topic, QoS::AtLeastOnce, false, manifest.to_string().as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
     db::set_target(conn, device_id, &build.version).ok();
-    db::insert_event(
-        conn,
-        device_id,
-        user_id,
-        &build.version,
-        "triggered",
-        Some(&url),
-    )
-    .ok();
+    db::insert_event(conn, device_id, user_id, &build.version, "triggered", Some(&url)).ok();
     state::publish(conn, mqtt, user_id, device_id).await;
     Ok(url)
 }
@@ -1048,11 +1014,7 @@ pub async fn merge_preview_api(
         .flatten()
         .map(|s| s.source)
         .unwrap_or_else(|| sketch::render(&cfg));
-    let merged = regions::sync(
-        &base,
-        &sketch::generate_regions(&cfg),
-        sketch::is_structural,
-    );
+    let merged = regions::sync(&base, &sketch::generate_regions(&cfg), sketch::is_structural);
     HttpResponse::Ok().json(json!({ "source": merged, "changed": merged != base }))
 }
 
@@ -1103,8 +1065,7 @@ pub async fn sketch_settings_api(
     }
     if let Some(mode) = &body.mode {
         if mode != "managed" && mode != "custom" {
-            return HttpResponse::BadRequest()
-                .json(json!({"error": "mode must be managed|custom"}));
+            return HttpResponse::BadRequest().json(json!({"error": "mode must be managed|custom"}));
         }
         db::set_sketch_mode(conn, &device_id, mode).ok();
     }
@@ -1152,15 +1113,8 @@ mod tests {
                 let artifact = out.join(format!("build-{i}.bin"));
                 std::thread::spawn(move || {
                     let source = format!("// device {i}\n");
-                    let (ok, logs, path) = run_build(
-                        &source,
-                        "c3_supermini",
-                        &fw_src,
-                        &build_dir,
-                        &pio,
-                        &artifact,
-                        BUILD_TIMEOUT,
-                    );
+                    let (ok, logs, path) =
+                        run_build(&source, "c3_supermini", &fw_src, &build_dir, &pio, &artifact, BUILD_TIMEOUT);
                     assert!(ok, "build {i} failed: {logs}");
                     (i, std::fs::read_to_string(path).unwrap())
                 })
@@ -1169,11 +1123,7 @@ mod tests {
 
         for h in handles {
             let (i, image) = h.join().unwrap();
-            assert_eq!(
-                image,
-                format!("// device {i}\n"),
-                "build {i} got another build's image"
-            );
+            assert_eq!(image, format!("// device {i}\n"), "build {i} got another build's image");
         }
         std::fs::remove_dir_all(root).ok();
     }
@@ -1207,10 +1157,7 @@ mod tests {
         let hung = root.join("hung-pio");
         std::fs::write(
             &hung,
-            format!(
-                "#!/bin/sh\n(sleep 3; touch {}) &\nsleep 60\n",
-                marker.display()
-            ),
+            format!("#!/bin/sh\n(sleep 3; touch {}) &\nsleep 60\n", marker.display()),
         )
         .unwrap();
         use std::os::unix::fs::PermissionsExt;

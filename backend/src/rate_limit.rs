@@ -23,7 +23,10 @@ impl KeyExtractor for ClientIpKeyExtractor {
         let peer = req.peer_addr().map(|s| s.ip()).ok_or_else(|| {
             SimpleKeyExtractionError::new("Could not extract peer IP address from request")
         })?;
-        let forwarded = req.headers().get("X-Real-IP").and_then(|v| v.to_str().ok());
+        let forwarded = req
+            .headers()
+            .get("X-Real-IP")
+            .and_then(|v| v.to_str().ok());
         Ok(client_ip(peer, forwarded))
     }
 }
@@ -32,7 +35,10 @@ impl KeyExtractor for ClientIpKeyExtractor {
 /// rate limiter. `None` when the peer address is unknown (only in tests).
 pub fn request_client_ip(req: &actix_web::HttpRequest) -> Option<IpAddr> {
     let peer = req.peer_addr()?.ip();
-    let forwarded = req.headers().get("X-Real-IP").and_then(|v| v.to_str().ok());
+    let forwarded = req
+        .headers()
+        .get("X-Real-IP")
+        .and_then(|v| v.to_str().ok());
     Some(client_ip(peer, forwarded))
 }
 
@@ -118,22 +124,11 @@ mod tests {
                 .to_request()
         };
 
-        assert_eq!(
-            test::call_service(&app, call("203.0.113.7")).await.status(),
-            200
-        );
+        assert_eq!(test::call_service(&app, call("203.0.113.7")).await.status(), 200);
         // A different user through the same proxy is not affected by the first.
-        assert_eq!(
-            test::call_service(&app, call("198.51.100.9"))
-                .await
-                .status(),
-            200
-        );
+        assert_eq!(test::call_service(&app, call("198.51.100.9")).await.status(), 200);
         // The first user is still limited.
-        assert_eq!(
-            test::call_service(&app, call("203.0.113.7")).await.status(),
-            429
-        );
+        assert_eq!(test::call_service(&app, call("203.0.113.7")).await.status(), 429);
     }
 
     #[test]

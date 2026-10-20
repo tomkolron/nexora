@@ -141,7 +141,8 @@ pub fn managed_ids(source: &str) -> Vec<String> {
 ///
 /// Idempotent when the generated set is stable.
 pub fn sync(source: &str, regions: &[Region], structural: impl Fn(&str) -> bool) -> String {
-    let gen_ids: std::collections::HashSet<&str> = regions.iter().map(|r| r.id.as_str()).collect();
+    let gen_ids: std::collections::HashSet<&str> =
+        regions.iter().map(|r| r.id.as_str()).collect();
     let mut spans = parse(source);
 
     // 1. Replace structural bodies in place.
@@ -190,8 +191,10 @@ fn insert_region(spans: &mut Vec<Span>, r: &Region) {
         id: r.id.clone(),
         body: r.body.clone(),
     };
-    let setup_scoped =
-        r.id == "bringup" || r.id == "clock" || r.id.starts_with("cs:") || r.id.starts_with("cst:");
+    let setup_scoped = r.id == "bringup"
+        || r.id == "clock"
+        || r.id.starts_with("cs:")
+        || r.id.starts_with("cst:");
 
     if setup_scoped {
         // Prefer inserting right before the `bringup` region so registrations run
@@ -318,19 +321,10 @@ void setup() {
             Region::new("bringup", "  dev.enableLan();\n  dev.begin();"),
         ];
         let out = sync(SRC, &regs, structural);
-        assert!(
-            out.contains("// user tweaked this line"),
-            "component edit kept"
-        );
-        assert!(
-            out.contains("#include <New.h>"),
-            "structural includes refreshed"
-        );
+        assert!(out.contains("// user tweaked this line"), "component edit kept");
+        assert!(out.contains("#include <New.h>"), "structural includes refreshed");
         assert!(!out.contains("#include <Old.h>"));
-        assert!(
-            out.contains("dev.enableLan();"),
-            "structural bringup refreshed"
-        );
+        assert!(out.contains("dev.enableLan();"), "structural bringup refreshed");
         assert!(out.contains("void helper() {}") && out.contains("myCustomInit();"));
     }
 
@@ -343,14 +337,8 @@ void setup() {
             Region::new("bringup", "  dev.begin();"),
         ];
         let out = sync(SRC, &regs, structural);
-        assert!(
-            out.contains("dev.addDimmer(\"fan\", 7);"),
-            "new component inserted"
-        );
-        assert!(
-            out.contains("// user tweaked this line"),
-            "existing edit untouched"
-        );
+        assert!(out.contains("dev.addDimmer(\"fan\", 7);"), "new component inserted");
+        assert!(out.contains("// user tweaked this line"), "existing edit untouched");
         // new registration lands before bringup
         assert!(out.find("dev.addDimmer").unwrap() < out.find("dev.begin();").unwrap());
     }
@@ -362,10 +350,7 @@ void setup() {
             Region::new("bringup", "  dev.begin();"),
         ];
         let out = sync(SRC, &regs, structural);
-        assert!(
-            !out.contains("dev.addToggle"),
-            "deleted component region removed"
-        );
+        assert!(!out.contains("dev.addToggle"), "deleted component region removed");
         assert!(out.contains("myCustomInit();"), "user code kept");
     }
 

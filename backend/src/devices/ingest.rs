@@ -55,10 +55,7 @@ impl Incoming {
             user_id: parts[1].to_string(),
             device_id: parts[3].to_string(),
             suffix: parts[4].to_string(),
-            payload: std::str::from_utf8(payload)
-                .unwrap_or("")
-                .trim()
-                .to_string(),
+            payload: std::str::from_utf8(payload).unwrap_or("").trim().to_string(),
             retained: false,
         })
     }
@@ -135,10 +132,7 @@ fn run_writer(rx: Receiver<Incoming>, mqtt: AsyncClient) {
             }
             // An OTA report can end an update (or fail it): tell every client.
             let mut reported = HashSet::new();
-            for m in batch
-                .iter()
-                .filter(|m| m.suffix == "fw" || m.suffix == "ota/status")
-            {
+            for m in batch.iter().filter(|m| m.suffix == "fw" || m.suffix == "ota/status") {
                 if reported.insert((&m.user_id, &m.device_id)) {
                     crate::ota::state::try_publish(&mut conn, &mqtt, &m.user_id, &m.device_id);
                 }
@@ -168,10 +162,7 @@ fn write_with_retry(
         match write_batch(conn, batch, charted) {
             Ok(online) => return online,
             Err(e) if attempt < WRITE_ATTEMPTS => {
-                log::warn!(
-                    "[ingest] batch of {} failed, retrying in {delay:?}: {e}",
-                    batch.len()
-                );
+                log::warn!("[ingest] batch of {} failed, retrying in {delay:?}: {e}", batch.len());
                 std::thread::sleep(delay);
                 delay *= 2;
             }
@@ -279,10 +270,7 @@ fn deliver_waiting_build(
         Ok(()) => {
             crate::ota::auto::record(conn, user_id, device_id, &build).ok();
             crate::ota::state::try_publish(conn, mqtt, user_id, device_id);
-            log::info!(
-                "[ota] auto-triggered v{} → device={device_id}",
-                build.version
-            );
+            log::info!("[ota] auto-triggered v{} → device={device_id}", build.version);
         }
         Err(e) => log::error!("[ota] auto-trigger publish failed for device={device_id}: {e}"),
     }
@@ -308,8 +296,7 @@ impl ChartedTopics {
                 Err(e) => log::error!("[ingest] loading charted topics: {e}"),
             }
         }
-        self.set
-            .contains(&(user_id.to_string(), suffix.to_string()))
+        self.set.contains(&(user_id.to_string(), suffix.to_string()))
     }
 }
 
@@ -398,19 +385,10 @@ mod tests {
     fn gauges_keep_history_and_toggles_only_keep_state() {
         let mut conn = test_conn();
         let mut charted = ChartedTopics::default();
-        write_batch(
-            &mut conn,
-            &[msg("temp", "21.5"), msg("lamp", "1")],
-            &mut charted,
-        )
-        .unwrap();
+        write_batch(&mut conn, &[msg("temp", "21.5"), msg("lamp", "1")], &mut charted).unwrap();
 
         assert_eq!(readings(&mut conn, "temp"), 1);
-        assert_eq!(
-            readings(&mut conn, "lamp"),
-            0,
-            "a toggle flip is not sensor history"
-        );
+        assert_eq!(readings(&mut conn, "lamp"), 0, "a toggle flip is not sensor history");
         assert_eq!(state(&mut conn, "d1/lamp").as_deref(), Some("1"));
         assert_eq!(state(&mut conn, "d1/temp").as_deref(), Some("21.5"));
     }
@@ -427,10 +405,7 @@ mod tests {
                 msg("ping", "1"),
                 msg("bridge/res", "{}"),
                 msg("log", "hi"),
-                msg(
-                    "ota/cmd",
-                    r#"{"url":"https://x/firmware/b/binary?token=t"}"#,
-                ),
+                msg("ota/cmd", r#"{"url":"https://x/firmware/b/binary?token=t"}"#),
                 msg("ota/state", r#"{"phase":"building"}"#),
                 msg("debug", "1"),
                 msg("restart", "1"),
@@ -452,11 +427,7 @@ mod tests {
         // every message after it in the batch is written too.
         write_batch(
             &mut conn,
-            &[
-                msg("ota/status", "not json"),
-                msg("temp", "20"),
-                msg("temp", "21"),
-            ],
+            &[msg("ota/status", "not json"), msg("temp", "20"), msg("temp", "21")],
             &mut charted,
         )
         .unwrap();

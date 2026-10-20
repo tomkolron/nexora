@@ -21,42 +21,23 @@ pub const SWITCHABLE_INTEGRATION_TYPES: [&str; 2] = ["light", "switch"];
 
 /// The MQTT topic suffix + payload that switch a component, as DeviceWidget
 /// would send them. None for types without an on/off meaning.
-pub fn component_command(
-    component_type: &str,
-    topic_suffix: &str,
-    cmd_suffix: Option<&str>,
-    state: Power,
-) -> Option<(String, String)> {
+pub fn component_command(component_type: &str, topic_suffix: &str, cmd_suffix: Option<&str>, state: Power) -> Option<(String, String)> {
     let cmd = cmd_suffix.unwrap_or("cmd").to_string();
     match component_type {
         "toggle" => Some((cmd, state.as_payload().to_string())),
-        "dimmer" => Some((
-            cmd,
-            if state == Power::On { "100" } else { "0" }.to_string(),
-        )),
-        "tv" => Some((
-            format!("{topic_suffix}/power_cmd"),
-            state.as_payload().to_string(),
-        )),
+        "dimmer" => Some((cmd, if state == Power::On { "100" } else { "0" }.to_string())),
+        "tv" => Some((format!("{topic_suffix}/power_cmd"), state.as_payload().to_string())),
         _ => None,
     }
 }
 
 /// The managed device a component's commands go to — the device its config
 /// pins it to, else the room's oldest device (the default firmware target).
-fn resolve_device(
-    conn: &mut SqliteConnection,
-    user_id: &str,
-    c: &TemplateComponent,
-) -> QueryResult<Option<String>> {
+fn resolve_device(conn: &mut SqliteConnection, user_id: &str, c: &TemplateComponent) -> QueryResult<Option<String>> {
     let devices = crate::templates::db::list_devices_for_template(conn, &c.template_id, user_id)?;
     let pinned = serde_json::from_str::<serde_json::Value>(&c.config)
         .ok()
-        .and_then(|v| {
-            v.get("deviceId")
-                .and_then(|d| d.as_str())
-                .map(str::to_string)
-        });
+        .and_then(|v| v.get("deviceId").and_then(|d| d.as_str()).map(str::to_string));
     if let Some(p) = pinned {
         if devices.iter().any(|d| d.id == p) {
             return Ok(Some(p));
@@ -66,17 +47,8 @@ fn resolve_device(
 }
 
 enum Planned {
-    Mqtt {
-        topic: String,
-        payload: String,
-    },
-    Integration {
-        integration_id: String,
-        kind: String,
-        config: serde_json::Value,
-        external_id: String,
-        command: &'static str,
-    },
+    Mqtt { topic: String, payload: String },
+    Integration { integration_id: String, kind: String, config: serde_json::Value, external_id: String, command: &'static str },
 }
 
 /// Resolve one action against the database. Ok(None) when the target is gone
@@ -94,12 +66,7 @@ fn plan(conn: &mut SqliteConnection, user_id: &str, a: &Action) -> QueryResult<O
             else {
                 return Ok(None);
             };
-            let Some((suffix, payload)) = component_command(
-                &c.component_type,
-                &c.topic_suffix,
-                c.cmd_suffix.as_deref(),
-                a.state,
-            ) else {
+            let Some((suffix, payload)) = component_command(&c.component_type, &c.topic_suffix, c.cmd_suffix.as_deref(), a.state) else {
                 return Ok(None);
             };
             let Some(device_id) = resolve_device(conn, user_id, &c)? else {
@@ -128,9 +95,7 @@ fn plan(conn: &mut SqliteConnection, user_id: &str, a: &Action) -> QueryResult<O
             if !SWITCHABLE_INTEGRATION_TYPES.contains(&device_type.as_str()) {
                 return Ok(None);
             }
-            let Some(integration) =
-                crate::integrations::db::get_integration(conn, &integration_id, user_id)?
-            else {
+            let Some(integration) = crate::integrations::db::get_integration(conn, &integration_id, user_id)? else {
                 return Ok(None);
             };
             Ok(Some(Planned::Integration {
@@ -151,12 +116,7 @@ pub fn target_ok(conn: &mut SqliteConnection, user_id: &str, a: &Action) -> Quer
 
 /// Run every action. Each one is independent: a dead integration doesn't stop
 /// the ESP32 lights. Returns how many were sent.
-pub async fn run_actions(
-    pool: &DbPool,
-    mqtt: &AsyncClient,
-    user_id: &str,
-    actions: &[Action],
-) -> usize {
+pub async fn run_actions(pool: &DbPool, mqtt: &AsyncClient, user_id: &str, actions: &[Action]) -> usize {
     // Resolve everything first, then release the connection before any await.
     let planned: Vec<Planned> = match pool.get() {
         Ok(mut conn) => actions
@@ -178,38 +138,16 @@ pub async fn run_actions(
     let mut sent = 0;
     for p in planned {
         match p {
-            Planned::Mqtt { topic, payload } => {
-                match mqtt.publish(&topic, QoS::AtLeastOnce, false, payload).await {
-                    Ok(()) => sent += 1,
-                    Err(e) => log::error!("[automations] publish {topic}: {e}"),
-                }
-            }
-            Planned::Integration {
-                integration_id,
-                kind,
-                config,
-                external_id,
-                command,
-            } => {
-                match crate::integrations::sidecar::send_command(
-                    &kind,
-                    &config,
-                    &external_id,
-                    command,
-                    serde_json::json!({}),
-                )
-                .await
-                {
+            Planned::Mqtt { topic, payload } => match mqtt.publish(&topic, QoS::AtLeastOnce, false, payload).await {
+                Ok(()) => sent += 1,
+                Err(e) => log::error!("[automations] publish {topic}: {e}"),
+            },
+            Planned::Integration { integration_id, kind, config, external_id, command } => {
+                match crate::integrations::sidecar::send_command(&kind, &config, &external_id, command, serde_json::json!({})).await {
                     Ok(()) => {
                         sent += 1;
                         if let Ok(mut conn) = pool.get() {
-                            crate::integrations::db::set_device_state(
-                                &mut conn,
-                                &integration_id,
-                                &external_id,
-                                command,
-                            )
-                            .ok();
+                            crate::integrations::db::set_device_state(&mut conn, &integration_id, &external_id, command).ok();
                         }
                     }
                     Err(e) => log::warn!("[automations] {kind} {external_id} {command}: {e}"),
@@ -230,22 +168,10 @@ mod tests {
             component_command("toggle", "led", Some("led_cmd"), Power::On),
             Some(("led_cmd".into(), "ON".into()))
         );
-        assert_eq!(
-            component_command("toggle", "led", None, Power::Off),
-            Some(("cmd".into(), "OFF".into()))
-        );
-        assert_eq!(
-            component_command("dimmer", "lamp", Some("lamp_cmd"), Power::On),
-            Some(("lamp_cmd".into(), "100".into()))
-        );
-        assert_eq!(
-            component_command("dimmer", "lamp", Some("lamp_cmd"), Power::Off),
-            Some(("lamp_cmd".into(), "0".into()))
-        );
-        assert_eq!(
-            component_command("tv", "tv", None, Power::On),
-            Some(("tv/power_cmd".into(), "ON".into()))
-        );
+        assert_eq!(component_command("toggle", "led", None, Power::Off), Some(("cmd".into(), "OFF".into())));
+        assert_eq!(component_command("dimmer", "lamp", Some("lamp_cmd"), Power::On), Some(("lamp_cmd".into(), "100".into())));
+        assert_eq!(component_command("dimmer", "lamp", Some("lamp_cmd"), Power::Off), Some(("lamp_cmd".into(), "0".into())));
+        assert_eq!(component_command("tv", "tv", None, Power::On), Some(("tv/power_cmd".into(), "ON".into())));
         assert_eq!(component_command("ac", "ac", None, Power::On), None);
         assert_eq!(component_command("sensor", "t", None, Power::On), None);
     }

@@ -8,10 +8,7 @@ use crate::schema::{automation_settings, automations, lan_neighbors, presence_pe
 
 // ── Automations ───────────────────────────────────────────────────────────────
 
-pub fn list_automations(
-    conn: &mut SqliteConnection,
-    user_id: &str,
-) -> QueryResult<Vec<AutomationRow>> {
+pub fn list_automations(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Vec<AutomationRow>> {
     automations::table
         .filter(automations::user_id.eq(user_id))
         .order(automations::created_at.asc())
@@ -19,11 +16,7 @@ pub fn list_automations(
         .load(conn)
 }
 
-pub fn get_automation(
-    conn: &mut SqliteConnection,
-    id: &str,
-    user_id: &str,
-) -> QueryResult<Option<AutomationRow>> {
+pub fn get_automation(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<Option<AutomationRow>> {
     automations::table
         .filter(automations::id.eq(id).and(automations::user_id.eq(user_id)))
         .select(AutomationRow::as_select())
@@ -40,11 +33,7 @@ pub struct AutomationFields<'a> {
     pub next_fire_at: Option<NaiveDateTime>,
 }
 
-pub fn create_automation(
-    conn: &mut SqliteConnection,
-    user_id: &str,
-    f: AutomationFields,
-) -> QueryResult<AutomationRow> {
+pub fn create_automation(conn: &mut SqliteConnection, user_id: &str, f: AutomationFields) -> QueryResult<AutomationRow> {
     let new = NewAutomationRow {
         id: Uuid::new_v4().to_string(),
         user_id: user_id.to_string(),
@@ -56,9 +45,7 @@ pub fn create_automation(
         next_fire_at: f.next_fire_at,
         updated_at: Utc::now().naive_utc(),
     };
-    diesel::insert_into(automations::table)
-        .values(&new)
-        .execute(conn)?;
+    diesel::insert_into(automations::table).values(&new).execute(conn)?;
     automations::table
         .find(&new.id)
         .select(AutomationRow::as_select())
@@ -71,19 +58,17 @@ pub fn update_automation(
     user_id: &str,
     f: AutomationFields,
 ) -> QueryResult<usize> {
-    diesel::update(
-        automations::table.filter(automations::id.eq(id).and(automations::user_id.eq(user_id))),
-    )
-    .set((
-        automations::name.eq(f.name),
-        automations::enabled.eq(f.enabled),
-        automations::trigger_json.eq(f.trigger_json),
-        automations::condition_json.eq(f.condition_json),
-        automations::actions_json.eq(f.actions_json),
-        automations::next_fire_at.eq(f.next_fire_at),
-        automations::updated_at.eq(Utc::now().naive_utc()),
-    ))
-    .execute(conn)
+    diesel::update(automations::table.filter(automations::id.eq(id).and(automations::user_id.eq(user_id))))
+        .set((
+            automations::name.eq(f.name),
+            automations::enabled.eq(f.enabled),
+            automations::trigger_json.eq(f.trigger_json),
+            automations::condition_json.eq(f.condition_json),
+            automations::actions_json.eq(f.actions_json),
+            automations::next_fire_at.eq(f.next_fire_at),
+            automations::updated_at.eq(Utc::now().naive_utc()),
+        ))
+        .execute(conn)
 }
 
 pub fn set_enabled(
@@ -93,43 +78,27 @@ pub fn set_enabled(
     enabled: bool,
     next_fire_at: Option<NaiveDateTime>,
 ) -> QueryResult<usize> {
-    diesel::update(
-        automations::table.filter(automations::id.eq(id).and(automations::user_id.eq(user_id))),
-    )
-    .set((
-        automations::enabled.eq(enabled),
-        automations::next_fire_at.eq(next_fire_at),
-        automations::updated_at.eq(Utc::now().naive_utc()),
-    ))
-    .execute(conn)
+    diesel::update(automations::table.filter(automations::id.eq(id).and(automations::user_id.eq(user_id))))
+        .set((
+            automations::enabled.eq(enabled),
+            automations::next_fire_at.eq(next_fire_at),
+            automations::updated_at.eq(Utc::now().naive_utc()),
+        ))
+        .execute(conn)
 }
 
-pub fn set_next_fire(
-    conn: &mut SqliteConnection,
-    id: &str,
-    next_fire_at: Option<NaiveDateTime>,
-) -> QueryResult<usize> {
+pub fn set_next_fire(conn: &mut SqliteConnection, id: &str, next_fire_at: Option<NaiveDateTime>) -> QueryResult<usize> {
     diesel::update(automations::table.find(id))
         .set(automations::next_fire_at.eq(next_fire_at))
         .execute(conn)
 }
 
-pub fn delete_automation(
-    conn: &mut SqliteConnection,
-    id: &str,
-    user_id: &str,
-) -> QueryResult<usize> {
-    diesel::delete(
-        automations::table.filter(automations::id.eq(id).and(automations::user_id.eq(user_id))),
-    )
-    .execute(conn)
+pub fn delete_automation(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<usize> {
+    diesel::delete(automations::table.filter(automations::id.eq(id).and(automations::user_id.eq(user_id)))).execute(conn)
 }
 
 /// Enabled automations whose next run is at or before `now`, oldest first.
-pub fn due_automations(
-    conn: &mut SqliteConnection,
-    now: NaiveDateTime,
-) -> QueryResult<Vec<AutomationRow>> {
+pub fn due_automations(conn: &mut SqliteConnection, now: NaiveDateTime) -> QueryResult<Vec<AutomationRow>> {
     automations::table
         .filter(automations::enabled.eq(true))
         .filter(automations::next_fire_at.le(now))
@@ -158,9 +127,7 @@ pub fn claim_run(
     let n = if delete_after {
         diesel::delete(row).execute(conn)?
     } else {
-        diesel::update(row)
-            .set(automations::next_fire_at.eq(next))
-            .execute(conn)?
+        diesel::update(row).set(automations::next_fire_at.eq(next)).execute(conn)?
     };
     Ok(n == 1)
 }
@@ -172,10 +139,7 @@ pub fn mark_fired(conn: &mut SqliteConnection, id: &str, now: NaiveDateTime) -> 
 }
 
 /// Enabled presence automations for a user (rows the scheduler never polls).
-pub fn presence_automations(
-    conn: &mut SqliteConnection,
-    user_id: &str,
-) -> QueryResult<Vec<AutomationRow>> {
+pub fn presence_automations(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Vec<AutomationRow>> {
     automations::table
         .filter(automations::user_id.eq(user_id))
         .filter(automations::enabled.eq(true))
@@ -186,10 +150,7 @@ pub fn presence_automations(
 
 // ── Settings ──────────────────────────────────────────────────────────────────
 
-pub fn get_settings(
-    conn: &mut SqliteConnection,
-    user_id: &str,
-) -> QueryResult<Option<SettingsRow>> {
+pub fn get_settings(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Option<SettingsRow>> {
     automation_settings::table
         .find(user_id)
         .select(SettingsRow::as_select())
@@ -199,9 +160,7 @@ pub fn get_settings(
 
 /// The user's timezone name, "UTC" until they set one.
 pub fn user_timezone(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<String> {
-    Ok(get_settings(conn, user_id)?
-        .and_then(|s| s.timezone)
-        .unwrap_or_else(|| "UTC".to_string()))
+    Ok(get_settings(conn, user_id)?.and_then(|s| s.timezone).unwrap_or_else(|| "UTC".to_string()))
 }
 
 pub fn upsert_settings(
@@ -231,11 +190,7 @@ pub fn upsert_settings(
         .execute(conn)
 }
 
-pub fn touch_last_scan(
-    conn: &mut SqliteConnection,
-    user_id: &str,
-    now: NaiveDateTime,
-) -> QueryResult<usize> {
+pub fn touch_last_scan(conn: &mut SqliteConnection, user_id: &str, now: NaiveDateTime) -> QueryResult<usize> {
     diesel::insert_into(automation_settings::table)
         .values((
             automation_settings::user_id.eq(user_id),
@@ -258,12 +213,7 @@ pub fn list_people(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Ve
         .load(conn)
 }
 
-pub fn create_person(
-    conn: &mut SqliteConnection,
-    user_id: &str,
-    name: &str,
-    mac: &str,
-) -> QueryResult<Person> {
+pub fn create_person(conn: &mut SqliteConnection, user_id: &str, name: &str, mac: &str) -> QueryResult<Person> {
     let id = Uuid::new_v4().to_string();
     let now = Utc::now().naive_utc();
     // A phone already on the LAN right now counts as home from the start, so
@@ -286,50 +236,24 @@ pub fn create_person(
             presence_people::updated_at.eq(now),
         ))
         .execute(conn)?;
-    presence_people::table
-        .find(&id)
-        .select(Person::as_select())
-        .first(conn)
+    presence_people::table.find(&id).select(Person::as_select()).first(conn)
 }
 
-pub fn update_person(
-    conn: &mut SqliteConnection,
-    id: &str,
-    user_id: &str,
-    name: &str,
-    mac: &str,
-) -> QueryResult<usize> {
-    diesel::update(
-        presence_people::table.filter(
-            presence_people::id
-                .eq(id)
-                .and(presence_people::user_id.eq(user_id)),
-        ),
-    )
-    .set((
-        presence_people::name.eq(name),
-        presence_people::mac.eq(mac),
-        presence_people::updated_at.eq(Utc::now().naive_utc()),
-    ))
-    .execute(conn)
+pub fn update_person(conn: &mut SqliteConnection, id: &str, user_id: &str, name: &str, mac: &str) -> QueryResult<usize> {
+    diesel::update(presence_people::table.filter(presence_people::id.eq(id).and(presence_people::user_id.eq(user_id))))
+        .set((
+            presence_people::name.eq(name),
+            presence_people::mac.eq(mac),
+            presence_people::updated_at.eq(Utc::now().naive_utc()),
+        ))
+        .execute(conn)
 }
 
 pub fn delete_person(conn: &mut SqliteConnection, id: &str, user_id: &str) -> QueryResult<usize> {
-    diesel::delete(
-        presence_people::table.filter(
-            presence_people::id
-                .eq(id)
-                .and(presence_people::user_id.eq(user_id)),
-        ),
-    )
-    .execute(conn)
+    diesel::delete(presence_people::table.filter(presence_people::id.eq(id).and(presence_people::user_id.eq(user_id)))).execute(conn)
 }
 
-pub fn mark_seen(
-    conn: &mut SqliteConnection,
-    person_id: &str,
-    now: NaiveDateTime,
-) -> QueryResult<usize> {
+pub fn mark_seen(conn: &mut SqliteConnection, person_id: &str, now: NaiveDateTime) -> QueryResult<usize> {
     diesel::update(presence_people::table.find(person_id))
         .set(presence_people::last_seen_at.eq(now))
         .execute(conn)
@@ -337,21 +261,13 @@ pub fn mark_seen(
 
 /// Flip a person's home state if it still is `!home`. Returns whether this call
 /// made the change, so concurrent processes report each transition once.
-pub fn flip_home(
-    conn: &mut SqliteConnection,
-    person_id: &str,
-    home: bool,
-    now: NaiveDateTime,
-) -> QueryResult<bool> {
+pub fn flip_home(conn: &mut SqliteConnection, person_id: &str, home: bool, now: NaiveDateTime) -> QueryResult<bool> {
     let n = diesel::update(
         presence_people::table
             .filter(presence_people::id.eq(person_id))
             .filter(presence_people::is_home.eq(!home)),
     )
-    .set((
-        presence_people::is_home.eq(home),
-        presence_people::changed_at.eq(now),
-    ))
+    .set((presence_people::is_home.eq(home), presence_people::changed_at.eq(now)))
     .execute(conn)?;
     Ok(n == 1)
 }
@@ -394,11 +310,7 @@ pub fn upsert_neighbor(
         .execute(conn)
 }
 
-pub fn recent_neighbors(
-    conn: &mut SqliteConnection,
-    user_id: &str,
-    since: NaiveDateTime,
-) -> QueryResult<Vec<Neighbor>> {
+pub fn recent_neighbors(conn: &mut SqliteConnection, user_id: &str, since: NaiveDateTime) -> QueryResult<Vec<Neighbor>> {
     lan_neighbors::table
         .filter(lan_neighbors::user_id.eq(user_id))
         .filter(lan_neighbors::last_seen_at.ge(since))
@@ -408,6 +320,5 @@ pub fn recent_neighbors(
 }
 
 pub fn prune_neighbors(conn: &mut SqliteConnection, before: NaiveDateTime) -> QueryResult<usize> {
-    diesel::delete(lan_neighbors::table.filter(lan_neighbors::last_seen_at.lt(before)))
-        .execute(conn)
+    diesel::delete(lan_neighbors::table.filter(lan_neighbors::last_seen_at.lt(before))).execute(conn)
 }

@@ -3,9 +3,7 @@ use chrono::Utc;
 use rumqttc::AsyncClient;
 use serde::{Deserialize, Serialize};
 
-use super::db::{
-    self, PushCommand, PushComponent, PushDelete, PushDevice, PushPayload, PushTemplate,
-};
+use super::db::{self, PushCommand, PushComponent, PushDelete, PushDevice, PushPayload, PushTemplate};
 use super::notify::publish_sync_available;
 use crate::db::{DbPool, db_conn};
 use crate::users::require_auth;
@@ -69,7 +67,7 @@ pub async fn changes_api(
         Ok(dt) => dt.naive_utc(),
         Err(_) => {
             return HttpResponse::BadRequest()
-                .json(serde_json::json!({"error": "since must be an RFC3339 timestamp"}));
+                .json(serde_json::json!({"error": "since must be an RFC3339 timestamp"}))
         }
     };
     let read_started = Utc::now().naive_utc();

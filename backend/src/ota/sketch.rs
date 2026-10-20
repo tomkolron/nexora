@@ -815,14 +815,8 @@ mod tests {
         ]));
         let out = sync(&edited, &generate_regions(&with_two), is_structural);
         assert!(out.contains("myCustomTick();"), "user code preserved");
-        assert!(
-            out.contains("// hand-tuned"),
-            "edit to generated code preserved"
-        );
-        assert!(
-            out.contains("dev.addDimmer(\"fan\", 7);"),
-            "new component inserted"
-        );
+        assert!(out.contains("// hand-tuned"), "edit to generated code preserved");
+        assert!(out.contains("dev.addDimmer(\"fan\", 7);"), "new component inserted");
     }
 
     #[test]
@@ -872,9 +866,7 @@ mod tests {
             ]},
         }]));
         let out = render(&c);
-        assert!(
-            out.contains(r#"dev.addStartupRule("ac", "00:00", "00:00", "{\"power\":\"OFF\"}");"#)
-        );
+        assert!(out.contains(r#"dev.addStartupRule("ac", "00:00", "00:00", "{\"power\":\"OFF\"}");"#));
     }
 
     #[test]
@@ -904,10 +896,7 @@ mod tests {
 
         assert!(out.contains("dev.addStartupRule(\"led\", \"18:00\", \"23:00\", \"ON\");"));
         assert!(out.contains("myCustomTick();"), "user code preserved");
-        assert!(
-            out.contains("dev.addDimmer(\"fan\", 7);"),
-            "other component untouched"
-        );
+        assert!(out.contains("dev.addDimmer(\"fan\", 7);"), "other component untouched");
     }
 
     /// Pins the app→codegen contract with config captured verbatim from the
@@ -961,10 +950,7 @@ mod tests {
         let out = sync(&seed, &generate_regions(&without), is_structural);
         assert!(!out.contains("addStartupRule"), "emptied schedule is gone");
         assert!(!out.contains("id=cst:led"), "and so is its region");
-        assert!(
-            out.contains("dev.addToggle(\"led\", 4"),
-            "component itself stays"
-        );
+        assert!(out.contains("dev.addToggle(\"led\", 4"), "component itself stays");
     }
 
     #[test]
@@ -975,16 +961,10 @@ mod tests {
             &crate::ota::regions::wrap("clock", "  dev.setTimezone(\"UTC0\");"),
             "",
         );
-        assert!(
-            !legacy.contains("setTimezone"),
-            "precondition: region removed"
-        );
+        assert!(!legacy.contains("setTimezone"), "precondition: region removed");
 
         let out = sync(&legacy, &generate_regions(&c), is_structural);
-        assert!(
-            out.contains("dev.setTimezone(\"UTC0\");"),
-            "clock region inserted"
-        );
+        assert!(out.contains("dev.setTimezone(\"UTC0\");"), "clock region inserted");
         // It must land inside setup(), before begin() — not at file scope.
         let tz = out.find("dev.setTimezone").unwrap();
         assert!(out.find("void setup(").unwrap() < tz);
@@ -1001,10 +981,7 @@ mod tests {
         let one = cfg(json!([{ "type": "toggle", "key": "led", "pin": 4 }]));
         let out = sync(&seed, &generate_regions(&one), is_structural);
         assert!(!out.contains("dev.addDimmer"), "removed component gone");
-        assert!(
-            out.contains("dev.addToggle(\"led\", 4"),
-            "kept component stays"
-        );
+        assert!(out.contains("dev.addToggle(\"led\", 4"), "kept component stays");
     }
 
     #[test]
@@ -1020,10 +997,7 @@ mod tests {
         // wakes up while idle to renew it, and resets the backoff after Wi-Fi returns.
         assert!(out.contains("_auxAc_ac.ensureSession()"));
         assert!(out.contains("_auxAc_ac.resetBackoff()"));
-        assert!(
-            !out.contains("portMAX_DELAY"),
-            "worker must not block forever on the queue"
-        );
+        assert!(!out.contains("portMAX_DELAY"), "worker must not block forever on the queue");
         // Latest command wins by construction: a one-slot queue that's overwritten.
         assert!(out.contains("_auxAcQ_ac = xQueueCreate(1, "));
         assert!(out.contains("xQueueOverwrite(_auxAcQ_ac, &_c);"));
@@ -1032,3 +1006,5 @@ mod tests {
         assert!(needs_aux_cloud(&c));
     }
 }
+
+

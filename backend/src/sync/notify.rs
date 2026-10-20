@@ -8,12 +8,7 @@ pub async fn publish_sync_available(mqtt: &AsyncClient, user_id: &str) {
     });
 
     if let Err(e) = mqtt
-        .publish(
-            topic,
-            QoS::AtLeastOnce,
-            false,
-            payload.to_string().into_bytes(),
-        )
+        .publish(topic, QoS::AtLeastOnce, false, payload.to_string().into_bytes())
         .await
     {
         log::warn!("[sync] failed to publish sync notification: {e}");

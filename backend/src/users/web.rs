@@ -1,7 +1,6 @@
 use actix_web::{
-    HttpRequest, HttpResponse,
-    cookie::{Cookie, SameSite, time::Duration},
-    web,
+    cookie::{time::Duration, Cookie, SameSite},
+    web, HttpRequest, HttpResponse,
 };
 use diesel::sqlite::SqliteConnection;
 use log::{error, info};
@@ -12,11 +11,13 @@ use std::collections::HashMap;
 use super::db::{
     create_user, get_user_by_email_and_vendor, get_user_by_email_ci, get_user_by_id, link_google,
 };
-use super::google_link::{Completion, GoogleLinks};
 use super::models::{GOOGLE_VENDOR, NewUser, User};
 use crate::auth_codes::PendingCodes;
 use crate::db::{DbPool, db_conn};
-use crate::tokens::{SESSION_TTL_DAYS, SessionToken, create_session_token, verify_token};
+use crate::tokens::{
+    SESSION_TTL_DAYS, SessionToken, create_session_token, verify_token,
+};
+use super::google_link::{Completion, GoogleLinks};
 
 // ── HTML / JS string escaping helpers ─────────────────────────────────────────
 
@@ -464,10 +465,7 @@ fn finish_google_link(
         }
         info!("Google linked to account: {}", user.email);
         return HttpResponse::Found()
-            .append_header((
-                "Location",
-                format!("{}/profile?linked=google", frontend_url()),
-            ))
+            .append_header(("Location", format!("{}/profile?linked=google", frontend_url())))
             .finish();
     }
 
@@ -513,8 +511,8 @@ fn google_sign_in_user(
         error!("DB error during Google auth: {}", e);
         GoogleSignInError::Internal("Database error")
     };
-    if let Some(u) =
-        get_user_by_email_and_vendor(conn, &user_info.email, GOOGLE_VENDOR).map_err(internal)?
+    if let Some(u) = get_user_by_email_and_vendor(conn, &user_info.email, GOOGLE_VENDOR)
+        .map_err(internal)?
     {
         info!("Existing Google user logged in: {}", u.email);
         return Ok(u);
@@ -664,10 +662,7 @@ mod tests {
     fn db() -> TempDb {
         let path = std::env::temp_dir().join(format!("nexora-unit-{}.db", uuid::Uuid::new_v4()));
         let pool = build_pool_for(path.to_str().unwrap());
-        pool.get()
-            .unwrap()
-            .run_pending_migrations(MIGRATIONS)
-            .unwrap();
+        pool.get().unwrap().run_pending_migrations(MIGRATIONS).unwrap();
         TempDb(path, pool)
     }
 
@@ -707,9 +702,7 @@ mod tests {
             google_sign_in_user(conn, google("Alice@example.com")),
             Err(GoogleSignInError::PasswordAccountExists)
         ));
-        let u = get_user_by_email_ci(conn, "alice@example.com")
-            .unwrap()
-            .unwrap();
+        let u = get_user_by_email_ci(conn, "alice@example.com").unwrap().unwrap();
         assert!(!u.has_google(), "Google was not attached");
     }
 
@@ -743,11 +736,7 @@ mod tests {
             google_sign_in_user(conn, unverified("victim@company.com")),
             Err(GoogleSignInError::EmailUnverified)
         ));
-        assert!(
-            get_user_by_email_ci(conn, "victim@company.com")
-                .unwrap()
-                .is_none()
-        );
+        assert!(get_user_by_email_ci(conn, "victim@company.com").unwrap().is_none());
 
         assert!(google_sign_in_user(conn, google("gina@example.com")).is_ok());
         assert!(matches!(
@@ -766,10 +755,7 @@ mod tests {
     }
 
     fn location(r: &HttpResponse) -> String {
-        r.headers()
-            .get("Location")
-            .map(|v| v.to_str().unwrap().to_string())
-            .unwrap_or_default()
+        r.headers().get("Location").map(|v| v.to_str().unwrap().to_string()).unwrap_or_default()
     }
 
     #[test]
@@ -782,11 +768,7 @@ mod tests {
             NewUser::with_password("A".into(), "alice@example.com".into(), "$argon2id$x".into()),
         )
         .unwrap();
-        let bob = create_user(
-            conn,
-            NewUser::new("B".into(), "bob@example.com".into(), None, None),
-        )
-        .unwrap();
+        let bob = create_user(conn, NewUser::new("B".into(), "bob@example.com".into(), None, None)).unwrap();
         let links = GoogleLinks::new();
         let with_cookie = |user: Option<&User>| {
             let mut r = actix_web::test::TestRequest::default();
@@ -799,71 +781,25 @@ mod tests {
         // Someone else's link URL opened in a browser without / with another session.
         for session in [None, Some(&bob)] {
             let intent = links.create_intent(&alice.id);
-            let r = finish_google_link(
-                conn,
-                &with_cookie(session),
-                &links,
-                "web",
-                &intent,
-                &google("alice@example.com"),
-            );
-            assert!(
-                location(&r).ends_with("/profile?auth_error=link_session_mismatch"),
-                "{}",
-                location(&r)
-            );
+            let r = finish_google_link(conn, &with_cookie(session), &links, "web", &intent, &google("alice@example.com"));
+            assert!(location(&r).ends_with("/profile?auth_error=link_session_mismatch"), "{}", location(&r));
             assert!(links.take_intent(&intent).is_none(), "intent consumed");
         }
-        assert!(
-            !get_user_by_id(conn, &alice.id)
-                .unwrap()
-                .unwrap()
-                .has_google()
-        );
+        assert!(!get_user_by_id(conn, &alice.id).unwrap().unwrap().has_google());
 
         // A different Google account.
         let intent = links.create_intent(&alice.id);
-        let r = finish_google_link(
-            conn,
-            &with_cookie(Some(&alice)),
-            &links,
-            "web",
-            &intent,
-            &google("other@example.com"),
-        );
+        let r = finish_google_link(conn, &with_cookie(Some(&alice)), &links, "web", &intent, &google("other@example.com"));
         assert!(location(&r).ends_with("auth_error=google_email_mismatch"));
 
         // The rightful browser.
         let intent = links.create_intent(&alice.id);
-        let r = finish_google_link(
-            conn,
-            &with_cookie(Some(&alice)),
-            &links,
-            "web",
-            &intent,
-            &google("Alice@example.com"),
-        );
-        assert!(
-            location(&r).ends_with("/profile?linked=google"),
-            "{}",
-            location(&r)
-        );
-        assert!(
-            get_user_by_id(conn, &alice.id)
-                .unwrap()
-                .unwrap()
-                .has_google()
-        );
+        let r = finish_google_link(conn, &with_cookie(Some(&alice)), &links, "web", &intent, &google("Alice@example.com"));
+        assert!(location(&r).ends_with("/profile?linked=google"), "{}", location(&r));
+        assert!(get_user_by_id(conn, &alice.id).unwrap().unwrap().has_google());
 
         // Reusing the intent fails.
-        let r = finish_google_link(
-            conn,
-            &with_cookie(Some(&alice)),
-            &links,
-            "web",
-            &intent,
-            &google("alice@example.com"),
-        );
+        let r = finish_google_link(conn, &with_cookie(Some(&alice)), &links, "web", &intent, &google("alice@example.com"));
         assert!(location(&r).ends_with("auth_error=link_expired"));
     }
 
@@ -881,37 +817,15 @@ mod tests {
         let req = actix_web::test::TestRequest::default().to_http_request();
 
         let intent = links.create_intent(&alice.id);
-        let r = finish_google_link(
-            conn,
-            &req,
-            &links,
-            "desktop:4321",
-            &intent,
-            &google("alice@example.com"),
-        );
+        let r = finish_google_link(conn, &req, &links, "desktop:4321", &intent, &google("alice@example.com"));
         let loc = location(&r);
-        let code = loc
-            .strip_prefix("http://127.0.0.1:4321/callback?code=")
-            .expect(&loc);
+        let code = loc.strip_prefix("http://127.0.0.1:4321/callback?code=").expect(&loc);
         assert!(code.starts_with(super::super::google_link::COMPLETION_PREFIX));
-        assert!(
-            !get_user_by_id(conn, &alice.id)
-                .unwrap()
-                .unwrap()
-                .has_google(),
-            "not linked yet"
-        );
+        assert!(!get_user_by_id(conn, &alice.id).unwrap().unwrap().has_google(), "not linked yet");
         assert_eq!(links.take_completion(code).unwrap().user_id, alice.id);
 
         let intent = links.create_intent(&alice.id);
-        let r = finish_google_link(
-            conn,
-            &req,
-            &links,
-            "mobile",
-            &intent,
-            &google("alice@example.com"),
-        );
+        let r = finish_google_link(conn, &req, &links, "mobile", &intent, &google("alice@example.com"));
         assert_eq!(r.status(), 200, "legacy mobile gets an explanation page");
     }
 }

@@ -45,24 +45,17 @@ pub fn resolve_local(tz: &Tz, local: NaiveDateTime) -> Option<DateTime<Utc>> {
         LocalResult::Ambiguous(first, _) => Some(first.with_timezone(&Utc)),
         LocalResult::None => {
             // Gaps are at most a few hours (usually one); step until we're out.
-            (1..=4).find_map(
-                |h| match tz.from_local_datetime(&(local + Duration::hours(h))) {
-                    LocalResult::Single(t) => Some(t.with_timezone(&Utc)),
-                    LocalResult::Ambiguous(first, _) => Some(first.with_timezone(&Utc)),
-                    LocalResult::None => None,
-                },
-            )
+            (1..=4).find_map(|h| match tz.from_local_datetime(&(local + Duration::hours(h))) {
+                LocalResult::Single(t) => Some(t.with_timezone(&Utc)),
+                LocalResult::Ambiguous(first, _) => Some(first.with_timezone(&Utc)),
+                LocalResult::None => None,
+            })
         }
     }
 }
 
 /// The first `time` on one of `days` (0 = Monday) strictly after `after`.
-pub fn next_weekly(
-    after: DateTime<Utc>,
-    tz: &Tz,
-    time: NaiveTime,
-    days: &[u8],
-) -> Option<DateTime<Utc>> {
+pub fn next_weekly(after: DateTime<Utc>, tz: &Tz, time: NaiveTime, days: &[u8]) -> Option<DateTime<Utc>> {
     if !days.iter().any(|d| *d <= 6) {
         return None;
     }
@@ -166,25 +159,13 @@ mod tests {
         let tz = Tz::UTC;
         // Monday 2026-10-19 10:00 UTC.
         let now = utc("2026-10-19T10:00:00Z");
-        assert_eq!(
-            next_weekly(now, &tz, hm("18:00"), &ALL),
-            Some(utc("2026-10-19T18:00:00Z"))
-        );
+        assert_eq!(next_weekly(now, &tz, hm("18:00"), &ALL), Some(utc("2026-10-19T18:00:00Z")));
         // Already past today → tomorrow.
-        assert_eq!(
-            next_weekly(now, &tz, hm("09:00"), &ALL),
-            Some(utc("2026-10-20T09:00:00Z"))
-        );
+        assert_eq!(next_weekly(now, &tz, hm("09:00"), &ALL), Some(utc("2026-10-20T09:00:00Z")));
         // Monday only, already past → next Monday.
-        assert_eq!(
-            next_weekly(now, &tz, hm("09:00"), &[0]),
-            Some(utc("2026-10-26T09:00:00Z"))
-        );
+        assert_eq!(next_weekly(now, &tz, hm("09:00"), &[0]), Some(utc("2026-10-26T09:00:00Z")));
         // Weekends only.
-        assert_eq!(
-            next_weekly(now, &tz, hm("09:00"), &[5, 6]),
-            Some(utc("2026-10-24T09:00:00Z"))
-        );
+        assert_eq!(next_weekly(now, &tz, hm("09:00"), &[5, 6]), Some(utc("2026-10-24T09:00:00Z")));
         assert_eq!(next_weekly(now, &tz, hm("09:00"), &[]), None);
     }
 
@@ -192,10 +173,7 @@ mod tests {
     fn weekly_is_strictly_after_so_a_fire_does_not_repeat() {
         let tz = Tz::UTC;
         let fired = utc("2026-10-19T18:00:00Z");
-        assert_eq!(
-            next_weekly(fired, &tz, hm("18:00"), &ALL),
-            Some(utc("2026-10-20T18:00:00Z"))
-        );
+        assert_eq!(next_weekly(fired, &tz, hm("18:00"), &ALL), Some(utc("2026-10-20T18:00:00Z")));
     }
 
     #[test]
@@ -204,15 +182,9 @@ mod tests {
         // 23:00 UTC Monday is 19:00 Monday in New York (EDT, UTC-4).
         let now = utc("2026-10-19T23:00:00Z");
         // 18:00 local already passed → Tuesday 18:00 EDT = 22:00 UTC.
-        assert_eq!(
-            next_weekly(now, &tz, hm("18:00"), &ALL),
-            Some(utc("2026-10-20T22:00:00Z"))
-        );
+        assert_eq!(next_weekly(now, &tz, hm("18:00"), &ALL), Some(utc("2026-10-20T22:00:00Z")));
         // Day selection is by the local date: Tuesday only, from Monday evening local.
-        assert_eq!(
-            next_weekly(now, &tz, hm("07:00"), &[1]),
-            Some(utc("2026-10-20T11:00:00Z"))
-        );
+        assert_eq!(next_weekly(now, &tz, hm("07:00"), &[1]), Some(utc("2026-10-20T11:00:00Z")));
     }
 
     #[test]
@@ -235,10 +207,7 @@ mod tests {
     fn once_is_due_only_in_the_future() {
         let at = utc("2026-10-19T12:30:00Z");
         let t = Trigger::Once { at };
-        assert_eq!(
-            next_fire(&t, utc("2026-10-19T12:00:00Z"), &Tz::UTC),
-            Some(at)
-        );
+        assert_eq!(next_fire(&t, utc("2026-10-19T12:00:00Z"), &Tz::UTC), Some(at));
         assert_eq!(next_fire(&t, at, &Tz::UTC), None);
     }
 
@@ -268,80 +237,38 @@ mod tests {
     fn condition_window_uses_local_time() {
         let tz: Tz = "Asia/Jerusalem".parse().unwrap(); // UTC+3 in October 2026 (IDT)
         let cond = Condition {
-            window: Some(TimeWindow {
-                from: "18:00".into(),
-                to: "00:00".into(),
-            }),
+            window: Some(TimeWindow { from: "18:00".into(), to: "00:00".into() }),
             ..Default::default()
         };
         // 15:30 UTC = 18:30 local → inside.
-        assert!(condition_holds(
-            &cond,
-            utc("2026-10-19T15:30:00Z"),
-            &tz,
-            true
-        ));
+        assert!(condition_holds(&cond, utc("2026-10-19T15:30:00Z"), &tz, true));
         // 14:30 UTC = 17:30 local → outside, even though it's after 18:00 nowhere.
-        assert!(!condition_holds(
-            &cond,
-            utc("2026-10-19T14:30:00Z"),
-            &tz,
-            true
-        ));
+        assert!(!condition_holds(&cond, utc("2026-10-19T14:30:00Z"), &tz, true));
     }
 
     #[test]
     fn condition_days_follow_the_window_across_midnight() {
         let tz = Tz::UTC;
         let cond = Condition {
-            window: Some(TimeWindow {
-                from: "22:00".into(),
-                to: "02:00".into(),
-            }),
+            window: Some(TimeWindow { from: "22:00".into(), to: "02:00".into() }),
             days: Some(vec![4]), // Friday
             ..Default::default()
         };
         // Friday 23:00 → yes.
-        assert!(condition_holds(
-            &cond,
-            utc("2026-10-23T23:00:00Z"),
-            &tz,
-            true
-        ));
+        assert!(condition_holds(&cond, utc("2026-10-23T23:00:00Z"), &tz, true));
         // Saturday 01:00 is still Friday night → yes.
-        assert!(condition_holds(
-            &cond,
-            utc("2026-10-24T01:00:00Z"),
-            &tz,
-            true
-        ));
+        assert!(condition_holds(&cond, utc("2026-10-24T01:00:00Z"), &tz, true));
         // Saturday 23:00 → no.
-        assert!(!condition_holds(
-            &cond,
-            utc("2026-10-24T23:00:00Z"),
-            &tz,
-            true
-        ));
+        assert!(!condition_holds(&cond, utc("2026-10-24T23:00:00Z"), &tz, true));
         // Friday 01:00 is Thursday night → no.
-        assert!(!condition_holds(
-            &cond,
-            utc("2026-10-23T01:00:00Z"),
-            &tz,
-            true
-        ));
+        assert!(!condition_holds(&cond, utc("2026-10-23T01:00:00Z"), &tz, true));
     }
 
     #[test]
     fn condition_presence() {
         let now = utc("2026-10-19T12:00:00Z");
-        let someone = Condition {
-            presence: Some(PresenceCondition::SomeoneHome),
-            ..Default::default()
-        };
-        let nobody = Condition {
-            presence: Some(PresenceCondition::NobodyHome),
-            ..Default::default()
-        };
+        let someone = Condition { presence: Some(PresenceCondition::SomeoneHome), ..Default::default() };
+        let nobody = Condition { presence: Some(PresenceCondition::NobodyHome), ..Default::default() };
         assert!(condition_holds(&someone, now, &Tz::UTC, true));
         assert!(!condition_holds(&someone, now, &Tz::UTC, false));
         assert!(condition_holds(&nobody, now, &Tz::UTC, false));
@@ -352,18 +279,10 @@ mod tests {
     #[test]
     fn malformed_window_never_holds() {
         let cond = Condition {
-            window: Some(TimeWindow {
-                from: "nope".into(),
-                to: "06:00".into(),
-            }),
+            window: Some(TimeWindow { from: "nope".into(), to: "06:00".into() }),
             ..Default::default()
         };
-        assert!(!condition_holds(
-            &cond,
-            utc("2026-10-19T12:00:00Z"),
-            &Tz::UTC,
-            true
-        ));
+        assert!(!condition_holds(&cond, utc("2026-10-19T12:00:00Z"), &Tz::UTC, true));
     }
 
     #[test]

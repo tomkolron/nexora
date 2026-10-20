@@ -10,14 +10,7 @@ use diesel::prelude::*;
 use serde_json::{Value, json};
 
 async fn device<S: Svc<B>, B: actix_web::body::MessageBody>(app: &S, who: &TestUser) -> String {
-    let (s, body) = send(
-        app,
-        "POST",
-        "/devices",
-        As::Bearer(who),
-        Some(&json!({"name": "Board"})),
-    )
-    .await;
+    let (s, body) = send(app, "POST", "/devices", As::Bearer(who), Some(&json!({"name": "Board"}))).await;
     assert_eq!(s, 201, "create device: {body}");
     body["id"].as_str().unwrap().to_string()
 }
@@ -41,14 +34,7 @@ async fn a_second_build_is_refused_while_one_is_running() {
     let d = device(&app, &a).await;
     start_build(&ctx, &a, &d);
 
-    let (s, body) = send(
-        &app,
-        "POST",
-        &format!("/devices/{d}/ota/build"),
-        As::Bearer(&a),
-        Some(&json!({})),
-    )
-    .await;
+    let (s, body) = send(&app, "POST", &format!("/devices/{d}/ota/build"), As::Bearer(&a), Some(&json!({}))).await;
     assert_eq!(s, 409, "{body}");
     assert_eq!(body["phase"], "building");
     let builds: i64 = diesel::sql_query("SELECT COUNT(*) AS n FROM firmware_builds")
@@ -83,14 +69,7 @@ async fn a_build_is_refused_while_the_device_is_updating() {
     .await;
     assert_eq!(s, 200);
 
-    let (s, body) = send(
-        &app,
-        "POST",
-        &format!("/devices/{d}/ota/build"),
-        As::Bearer(&a),
-        Some(&json!({})),
-    )
-    .await;
+    let (s, body) = send(&app, "POST", &format!("/devices/{d}/ota/build"), As::Bearer(&a), Some(&json!({}))).await;
     assert_eq!(s, 409, "{body}");
     assert_eq!(body["phase"], "deploying");
 }
@@ -104,18 +83,8 @@ async fn another_users_running_build_does_not_block_or_leak() {
     let d = device(&app, &a).await;
     start_build(&ctx, &a, &d);
 
-    let (s, body) = send(
-        &app,
-        "POST",
-        &format!("/devices/{d}/ota/build"),
-        As::Bearer(&b),
-        Some(&json!({})),
-    )
-    .await;
-    assert_eq!(
-        s, 404,
-        "bob must not learn alice's device is building: {body}"
-    );
+    let (s, body) = send(&app, "POST", &format!("/devices/{d}/ota/build"), As::Bearer(&b), Some(&json!({}))).await;
+    assert_eq!(s, 404, "bob must not learn alice's device is building: {body}");
     assert_eq!(body.get("phase"), None::<&Value>);
 }
 

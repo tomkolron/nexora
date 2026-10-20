@@ -212,14 +212,7 @@ pub fn record_report(
                     device_firmware::last_error.eq(Some(&msg)),
                 ))
                 .execute(conn)?;
-            insert_event(
-                conn,
-                device_id,
-                user_id,
-                &target,
-                super::auto::ROLLED_BACK,
-                Some(&msg),
-            )?;
+            insert_event(conn, device_id, user_id, &target, super::auto::ROLLED_BACK, Some(&msg))?;
             log::warn!("[ota] device={device_id}: {msg}");
         }
         return Ok(true);

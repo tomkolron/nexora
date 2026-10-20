@@ -62,13 +62,7 @@ impl ScanReport {
             .iter()
             .filter_map(|h| {
                 let mac = presence::normalize_mac(h.get(0)?.as_str()?)?;
-                let ip = h
-                    .get(1)
-                    .and_then(|ip| ip.as_str())
-                    .unwrap_or("")
-                    .chars()
-                    .take(45)
-                    .collect();
+                let ip = h.get(1).and_then(|ip| ip.as_str()).unwrap_or("").chars().take(45).collect();
                 Some((mac, ip))
             })
             .take(MAX_HOSTS)
@@ -129,10 +123,7 @@ pub fn start(pool: DbPool, mqtt: AsyncClient) -> PresenceQueue {
     PresenceQueue(tx)
 }
 
-fn with_conn(
-    pool: &DbPool,
-    f: impl FnOnce(&mut SqliteConnection) -> QueryResult<Vec<Run>>,
-) -> Vec<Run> {
+fn with_conn(pool: &DbPool, f: impl FnOnce(&mut SqliteConnection) -> QueryResult<Vec<Run>>) -> Vec<Run> {
     match pool.get() {
         Ok(mut c) => f(&mut c).unwrap_or_else(|e| {
             log::error!("[automations] {e}");
@@ -151,11 +142,7 @@ fn spawn_runs(pool: &DbPool, mqtt: &AsyncClient, runs: Vec<Run>) {
         let mqtt = mqtt.clone();
         tokio::spawn(async move {
             let sent = run_actions(&pool, &mqtt, &run.user_id, &run.actions).await;
-            log::info!(
-                "[automations] ran {} ({sent}/{} actions sent)",
-                run.automation_id,
-                run.actions.len()
-            );
+            log::info!("[automations] ran {} ({sent}/{} actions sent)", run.automation_id, run.actions.len());
         });
     }
 }
@@ -193,9 +180,7 @@ pub fn claim_due(conn: &mut SqliteConnection, now: DateTime<Utc>) -> QueryResult
     let mut zones = Zones::new();
     let mut runs = Vec::new();
     for row in db::due_automations(conn, now.naive_utc())? {
-        let Some(seen) = row.next_fire_at else {
-            continue;
-        };
+        let Some(seen) = row.next_fire_at else { continue };
         let Some(a) = Automation::from_row(&row) else {
             log::error!("[automations] {} no longer parses; unscheduling", row.id);
             db::set_next_fire(conn, &row.id, None)?;
@@ -203,11 +188,7 @@ pub fn claim_due(conn: &mut SqliteConnection, now: DateTime<Utc>) -> QueryResult
         };
         let tz = zones.get(conn, &row.user_id)?;
         let once = matches!(a.trigger, Trigger::Once { .. });
-        let next = if once {
-            None
-        } else {
-            schedule::next_fire(&a.trigger, now, &tz)
-        };
+        let next = if once { None } else { schedule::next_fire(&a.trigger, now, &tz) };
         if !db::claim_run(conn, &row.id, seen, next.map(|t| t.naive_utc()), once)? {
             continue; // another process got it
         }
@@ -215,60 +196,37 @@ pub fn claim_due(conn: &mut SqliteConnection, now: DateTime<Utc>) -> QueryResult
         let actions = if late <= MISFIRE_GRACE {
             a.actions
         } else if once && late <= MISSED_OFF_CATCHUP {
-            let offs: Vec<Action> = a
-                .actions
-                .into_iter()
-                .filter(|x| x.state == Power::Off)
-                .collect();
+            let offs: Vec<Action> = a.actions.into_iter().filter(|x| x.state == Power::Off).collect();
             log::warn!(
                 "[automations] {} missed by {}m; running its {} \"off\" action(s) late",
-                row.id,
-                late.num_minutes(),
-                offs.len()
+                row.id, late.num_minutes(), offs.len()
             );
             offs
         } else {
             Vec::new()
         };
         if actions.is_empty() {
-            log::warn!(
-                "[automations] {} missed by {}m; skipped",
-                row.id,
-                late.num_minutes()
-            );
+            log::warn!("[automations] {} missed by {}m; skipped", row.id, late.num_minutes());
             continue;
         }
         if !schedule::condition_holds(&a.condition, now, &tz, someone_home(conn, &row.user_id)?) {
-            log::debug!(
-                "[automations] {} due but its condition doesn't hold",
-                row.id
-            );
+            log::debug!("[automations] {} due but its condition doesn't hold", row.id);
             continue;
         }
         if !once {
             db::mark_fired(conn, &row.id, now.naive_utc())?;
         }
-        runs.push(Run {
-            automation_id: row.id,
-            user_id: row.user_id,
-            actions,
-        });
+        runs.push(Run { automation_id: row.id, user_id: row.user_id, actions });
     }
     Ok(runs)
 }
 
 /// Recompute `next_fire_at` for a user's enabled timers — after their
 /// timezone changes, say.
-pub fn reschedule_user(
-    conn: &mut SqliteConnection,
-    user_id: &str,
-    now: DateTime<Utc>,
-) -> QueryResult<()> {
+pub fn reschedule_user(conn: &mut SqliteConnection, user_id: &str, now: DateTime<Utc>) -> QueryResult<()> {
     let tz = schedule::parse_tz(&db::user_timezone(conn, user_id)?);
     for row in db::list_automations(conn, user_id)? {
-        let Some(a) = Automation::from_row(&row) else {
-            continue;
-        };
+        let Some(a) = Automation::from_row(&row) else { continue };
         if a.enabled && matches!(a.trigger, Trigger::Weekly { .. }) {
             let next = schedule::next_fire(&a.trigger, now, &tz);
             db::set_next_fire(conn, &row.id, next.map(|t| t.naive_utc()))?;
@@ -281,11 +239,7 @@ pub fn reschedule_user(
 
 /// Record a sweep: refresh the neighbor list, mark registered phones seen, flip
 /// the ones that weren't home, and return the arrive rules that fire.
-pub fn apply_scan(
-    conn: &mut SqliteConnection,
-    r: &ScanReport,
-    now: DateTime<Utc>,
-) -> QueryResult<Vec<Run>> {
+pub fn apply_scan(conn: &mut SqliteConnection, r: &ScanReport, now: DateTime<Utc>) -> QueryResult<Vec<Run>> {
     let ts = now.naive_utc();
     let t = conn.immediate_transaction(|conn| {
         db::touch_last_scan(conn, &r.user_id, ts)?;
@@ -319,24 +273,14 @@ pub fn apply_scan(
 pub fn apply_departures(conn: &mut SqliteConnection, now: DateTime<Utc>) -> QueryResult<Vec<Run>> {
     let mut runs = Vec::new();
     for user_id in db::users_with_someone_home(conn)? {
-        let Some(settings) = db::get_settings(conn, &user_id)? else {
-            continue;
-        };
-        let away_after =
-            Duration::minutes(presence::clamp_away_minutes(settings.away_after_minutes).into());
+        let Some(settings) = db::get_settings(conn, &user_id)? else { continue };
+        let away_after = Duration::minutes(presence::clamp_away_minutes(settings.away_after_minutes).into());
         let last_scan = settings.last_scan_at.map(|t| t.and_utc());
         let people = db::list_people(conn, &user_id)?;
-        let mut t = Transition {
-            was_occupied: true,
-            ..Default::default()
-        };
+        let mut t = Transition { was_occupied: true, ..Default::default() };
         for p in people.iter().filter(|p| p.is_home) {
-            if presence::should_depart(
-                p.last_seen_at.map(|t| t.and_utc()),
-                last_scan,
-                now,
-                away_after,
-            ) && db::flip_home(conn, &p.id, false, now.naive_utc())?
+            if presence::should_depart(p.last_seen_at.map(|t| t.and_utc()), last_scan, now, away_after)
+                && db::flip_home(conn, &p.id, false, now.naive_utc())?
             {
                 log::info!("[presence] {} left", p.name);
                 t.left.push(p.id.clone());
@@ -351,18 +295,11 @@ pub fn apply_departures(conn: &mut SqliteConnection, now: DateTime<Utc>) -> Quer
     Ok(runs)
 }
 
-fn fire_presence(
-    conn: &mut SqliteConnection,
-    user_id: &str,
-    t: &Transition,
-    now: DateTime<Utc>,
-) -> QueryResult<Vec<Run>> {
+fn fire_presence(conn: &mut SqliteConnection, user_id: &str, t: &Transition, now: DateTime<Utc>) -> QueryResult<Vec<Run>> {
     let tz = schedule::parse_tz(&db::user_timezone(conn, user_id)?);
     let mut runs = Vec::new();
     for row in db::presence_automations(conn, user_id)? {
-        let Some(a) = Automation::from_row(&row) else {
-            continue;
-        };
+        let Some(a) = Automation::from_row(&row) else { continue };
         if !a.trigger.is_presence()
             || !presence::trigger_matches(&a.trigger, t)
             || !schedule::condition_holds(&a.condition, now, &tz, t.now_occupied)
@@ -370,11 +307,7 @@ fn fire_presence(
             continue;
         }
         db::mark_fired(conn, &row.id, now.naive_utc())?;
-        runs.push(Run {
-            automation_id: row.id,
-            user_id: user_id.to_string(),
-            actions: a.actions,
-        });
+        runs.push(Run { automation_id: row.id, user_id: user_id.to_string(), actions: a.actions });
     }
     Ok(runs)
 }
@@ -383,11 +316,7 @@ fn fire_presence(
 /// the device's next connect too.
 pub async fn publish_scanner_config(mqtt: &AsyncClient, user_id: &str, device_id: &str, on: bool) {
     let topic = format!("home/{user_id}/devices/{device_id}/{CFG_SUFFIX}");
-    let payload = if on {
-        SCAN_INTERVAL_SECS.to_string()
-    } else {
-        String::new()
-    };
+    let payload = if on { SCAN_INTERVAL_SECS.to_string() } else { String::new() };
     if let Err(e) = mqtt.publish(&topic, QoS::AtLeastOnce, true, payload).await {
         log::error!("[presence] publish {topic}: {e}");
     }
@@ -423,12 +352,7 @@ mod tests {
             ]
         );
         // An empty sweep is still a sweep (it proves the scanner is alive).
-        assert_eq!(
-            ScanReport::parse(&msg(SCAN_SUFFIX, r#"{"hosts":[]}"#))
-                .unwrap()
-                .hosts,
-            vec![]
-        );
+        assert_eq!(ScanReport::parse(&msg(SCAN_SUFFIX, r#"{"hosts":[]}"#)).unwrap().hosts, vec![]);
         assert!(ScanReport::parse(&msg(SCAN_SUFFIX, "not json")).is_none());
         assert!(ScanReport::parse(&msg("led", r#"{"hosts":[]}"#)).is_none());
     }

@@ -18,14 +18,7 @@ struct Home {
 async fn home<S: Svc<B>, B: actix_web::body::MessageBody>(ctx: &Ctx, app: &S) -> Home {
     let user = ctx.user("tom");
     let who = As::Bearer(&user);
-    let (_, room) = send(
-        app,
-        "POST",
-        "/templates",
-        who,
-        Some(&json!({"name": "Porch"})),
-    )
-    .await;
+    let (_, room) = send(app, "POST", "/templates", who, Some(&json!({"name": "Porch"}))).await;
     let room = room["id"].as_str().unwrap().to_string();
     let (_, c) = send(
         app,
@@ -35,14 +28,7 @@ async fn home<S: Svc<B>, B: actix_web::body::MessageBody>(ctx: &Ctx, app: &S) ->
         Some(&json!({"component_type": "toggle", "label": "Porch light", "topic_suffix": "porch", "cmd_suffix": "porch_cmd"})),
     )
     .await;
-    let (_, d) = send(
-        app,
-        "POST",
-        "/devices",
-        who,
-        Some(&json!({"name": "porch-esp", "template_id": room})),
-    )
-    .await;
+    let (_, d) = send(app, "POST", "/devices", who, Some(&json!({"name": "porch-esp", "template_id": room}))).await;
     Home {
         component: c["id"].as_str().unwrap().to_string(),
         device: d["id"].as_str().unwrap().to_string(),
@@ -54,19 +40,8 @@ fn porch_on(h: &Home) -> Value {
     json!([{ "target": { "kind": "component", "id": h.component }, "state": "on" }])
 }
 
-async fn create<S: Svc<B>, B: actix_web::body::MessageBody>(
-    app: &S,
-    h: &Home,
-    body: Value,
-) -> Value {
-    let (status, json) = send(
-        app,
-        "POST",
-        "/automations",
-        As::Bearer(&h.user),
-        Some(&body),
-    )
-    .await;
+async fn create<S: Svc<B>, B: actix_web::body::MessageBody>(app: &S, h: &Home, body: Value) -> Value {
+    let (status, json) = send(app, "POST", "/automations", As::Bearer(&h.user), Some(&body)).await;
     assert_eq!(status, 201, "{json}");
     json
 }
@@ -88,14 +63,10 @@ async fn a_due_timer_runs_exactly_once_and_moves_to_its_next_slot() {
     let ctx = Ctx::new();
     let app = app!(ctx);
     let h = home(&ctx, &app).await;
-    let a = create(
-        &app,
-        &h,
-        json!({
-            "trigger": { "type": "weekly", "time": "07:00", "days": [0, 1, 2, 3, 4, 5, 6] },
-            "actions": porch_on(&h),
-        }),
-    )
+    let a = create(&app, &h, json!({
+        "trigger": { "type": "weekly", "time": "07:00", "days": [0, 1, 2, 3, 4, 5, 6] },
+        "actions": porch_on(&h),
+    }))
     .await;
     let id = a["id"].as_str().unwrap();
     assert!(a["next_fire_at"].is_string(), "{a}");
@@ -119,14 +90,10 @@ async fn a_one_shot_timer_removes_itself() {
     let app = app!(ctx);
     let h = home(&ctx, &app).await;
     let at = Utc::now() + Duration::minutes(30);
-    let a = create(
-        &app,
-        &h,
-        json!({
-            "trigger": { "type": "once", "at": at.to_rfc3339() },
-            "actions": porch_on(&h),
-        }),
-    )
+    let a = create(&app, &h, json!({
+        "trigger": { "type": "once", "at": at.to_rfc3339() },
+        "actions": porch_on(&h),
+    }))
     .await;
     let id = a["id"].as_str().unwrap();
     let now = Utc::now();
@@ -141,14 +108,10 @@ async fn a_timer_missed_during_an_outage_is_skipped_not_run_late() {
     let ctx = Ctx::new();
     let app = app!(ctx);
     let h = home(&ctx, &app).await;
-    let a = create(
-        &app,
-        &h,
-        json!({
-            "trigger": { "type": "weekly", "time": "18:00", "days": [0, 1, 2, 3, 4, 5, 6] },
-            "actions": porch_on(&h),
-        }),
-    )
+    let a = create(&app, &h, json!({
+        "trigger": { "type": "weekly", "time": "18:00", "days": [0, 1, 2, 3, 4, 5, 6] },
+        "actions": porch_on(&h),
+    }))
     .await;
     let id = a["id"].as_str().unwrap();
     let now = Utc::now();
@@ -163,34 +126,21 @@ async fn a_one_shot_saved_just_after_its_time_runs_on_the_next_tick() {
     let app = app!(ctx);
     let h = home(&ctx, &app).await;
     let at = Utc::now() - Duration::seconds(30);
-    let a = create(
-        &app,
-        &h,
-        json!({
-            "trigger": { "type": "once", "at": at.to_rfc3339() },
-            "actions": porch_on(&h),
-        }),
-    )
+    let a = create(&app, &h, json!({
+        "trigger": { "type": "once", "at": at.to_rfc3339() },
+        "actions": porch_on(&h),
+    }))
     .await;
-    assert!(
-        a["next_fire_at"].is_string(),
-        "a just-past one-shot must still be scheduled: {a}"
-    );
+    assert!(a["next_fire_at"].is_string(), "a just-past one-shot must still be scheduled: {a}");
     assert_eq!(claim_due(&mut ctx.conn(), Utc::now()).unwrap().len(), 1);
     let (_, list) = send(&app, "GET", "/automations", As::Bearer(&h.user), None).await;
     assert_eq!(list, json!([]));
 
     // More than a minute in the past is refused outright.
-    let (status, _) = send(
-        &app,
-        "POST",
-        "/automations",
-        As::Bearer(&h.user),
-        Some(&json!({
-            "trigger": { "type": "once", "at": (Utc::now() - Duration::minutes(5)).to_rfc3339() },
-            "actions": porch_on(&h),
-        })),
-    )
+    let (status, _) = send(&app, "POST", "/automations", As::Bearer(&h.user), Some(&json!({
+        "trigger": { "type": "once", "at": (Utc::now() - Duration::minutes(5)).to_rfc3339() },
+        "actions": porch_on(&h),
+    })))
     .await;
     assert_eq!(status, 400);
 }
@@ -201,37 +151,26 @@ async fn a_missed_one_shot_still_turns_things_off_but_not_on() {
     let app = app!(ctx);
     let h = home(&ctx, &app).await;
     let at = Utc::now() + Duration::minutes(30);
-    let a = create(
-        &app,
-        &h,
-        json!({
-            "trigger": { "type": "once", "at": at.to_rfc3339() },
-            "actions": [
-                { "target": { "kind": "component", "id": h.component }, "state": "off" },
-                { "target": { "kind": "component", "id": h.component }, "state": "on" },
-            ],
-        }),
-    )
+    let a = create(&app, &h, json!({
+        "trigger": { "type": "once", "at": at.to_rfc3339() },
+        "actions": [
+            { "target": { "kind": "component", "id": h.component }, "state": "off" },
+            { "target": { "kind": "component", "id": h.component }, "state": "on" },
+        ],
+    }))
     .await;
     let now = Utc::now();
     due_at(&ctx, a["id"].as_str().unwrap(), now - Duration::hours(2));
     let runs = claim_due(&mut ctx.conn(), now).unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].actions.len(), 1);
-    assert_eq!(
-        runs[0].actions[0].state,
-        nexora::automations::models::Power::Off
-    );
+    assert_eq!(runs[0].actions[0].state, nexora::automations::models::Power::Off);
 
     // Past the catch-up limit even "off" is dropped.
-    let b = create(
-        &app,
-        &h,
-        json!({
-            "trigger": { "type": "once", "at": at.to_rfc3339() },
-            "actions": [{ "target": { "kind": "component", "id": h.component }, "state": "off" }],
-        }),
-    )
+    let b = create(&app, &h, json!({
+        "trigger": { "type": "once", "at": at.to_rfc3339() },
+        "actions": [{ "target": { "kind": "component", "id": h.component }, "state": "off" }],
+    }))
     .await;
     due_at(&ctx, b["id"].as_str().unwrap(), now - Duration::hours(13));
     assert!(claim_due(&mut ctx.conn(), now).unwrap().is_empty());
@@ -244,32 +183,12 @@ async fn the_timezone_is_unset_until_a_client_sets_it() {
     let h = home(&ctx, &app).await;
     let who = As::Bearer(&h.user);
     let (_, s) = send(&app, "GET", "/automations/settings", who, None).await;
-    assert_eq!(
-        (s["timezone"].clone(), s["timezone_set"].clone()),
-        (json!("UTC"), json!(false))
-    );
+    assert_eq!((s["timezone"].clone(), s["timezone_set"].clone()), (json!("UTC"), json!(false)));
     // Changing something else (or a scan creating the row) doesn't count as choosing UTC.
-    let (_, s) = send(
-        &app,
-        "PUT",
-        "/automations/settings",
-        who,
-        Some(&json!({"away_after_minutes": 15})),
-    )
-    .await;
+    let (_, s) = send(&app, "PUT", "/automations/settings", who, Some(&json!({"away_after_minutes": 15}))).await;
     assert_eq!(s["timezone_set"], json!(false));
-    let (_, s) = send(
-        &app,
-        "PUT",
-        "/automations/settings",
-        who,
-        Some(&json!({"timezone": "Europe/Rome"})),
-    )
-    .await;
-    assert_eq!(
-        (s["timezone"].clone(), s["timezone_set"].clone()),
-        (json!("Europe/Rome"), json!(true))
-    );
+    let (_, s) = send(&app, "PUT", "/automations/settings", who, Some(&json!({"timezone": "Europe/Rome"}))).await;
+    assert_eq!((s["timezone"].clone(), s["timezone_set"].clone()), (json!("Europe/Rome"), json!(true)));
 }
 
 #[actix_web::test]
@@ -277,43 +196,21 @@ async fn disabled_timers_do_not_run_and_reenabling_reschedules() {
     let ctx = Ctx::new();
     let app = app!(ctx);
     let h = home(&ctx, &app).await;
-    let a = create(
-        &app,
-        &h,
-        json!({
-            "trigger": { "type": "weekly", "time": "07:00", "days": [0] },
-            "actions": porch_on(&h),
-        }),
-    )
+    let a = create(&app, &h, json!({
+        "trigger": { "type": "weekly", "time": "07:00", "days": [0] },
+        "actions": porch_on(&h),
+    }))
     .await;
     let id = a["id"].as_str().unwrap();
     let uri = format!("/automations/{id}/enabled");
 
-    let (status, off) = send(
-        &app,
-        "PUT",
-        &uri,
-        As::Bearer(&h.user),
-        Some(&json!({"enabled": false})),
-    )
-    .await;
+    let (status, off) = send(&app, "PUT", &uri, As::Bearer(&h.user), Some(&json!({"enabled": false}))).await;
     assert_eq!(status, 200);
     assert_eq!(off["enabled"], json!(false));
     assert!(off["next_fire_at"].is_null());
-    assert!(
-        claim_due(&mut ctx.conn(), Utc::now() + Duration::days(8))
-            .unwrap()
-            .is_empty()
-    );
+    assert!(claim_due(&mut ctx.conn(), Utc::now() + Duration::days(8)).unwrap().is_empty());
 
-    let (_, on) = send(
-        &app,
-        "PUT",
-        &uri,
-        As::Bearer(&h.user),
-        Some(&json!({"enabled": true})),
-    )
-    .await;
+    let (_, on) = send(&app, "PUT", &uri, As::Bearer(&h.user), Some(&json!({"enabled": true}))).await;
     assert_eq!(on["enabled"], json!(true));
     assert!(on["next_fire_at"].is_string());
 }
@@ -323,14 +220,10 @@ async fn changing_the_timezone_moves_recurring_timers() {
     let ctx = Ctx::new();
     let app = app!(ctx);
     let h = home(&ctx, &app).await;
-    let a = create(
-        &app,
-        &h,
-        json!({
-            "trigger": { "type": "weekly", "time": "07:00", "days": [0, 1, 2, 3, 4, 5, 6] },
-            "actions": porch_on(&h),
-        }),
-    )
+    let a = create(&app, &h, json!({
+        "trigger": { "type": "weekly", "time": "07:00", "days": [0, 1, 2, 3, 4, 5, 6] },
+        "actions": porch_on(&h),
+    }))
     .await;
     let id = a["id"].as_str().unwrap();
     let utc = next_fire(&ctx, &h.user, id).unwrap();
@@ -366,56 +259,23 @@ async fn rejects_references_it_cannot_resolve() {
     let app = app!(ctx);
     let h = home(&ctx, &app).await;
     let who = As::Bearer(&h.user);
-    let (status, _) = send(
-        &app,
-        "POST",
-        "/automations",
-        who,
-        Some(&json!({
-            "trigger": { "type": "arrive", "who": { "kind": "person", "person_id": "nobody" } },
-            "actions": porch_on(&h),
-        })),
-    )
+    let (status, _) = send(&app, "POST", "/automations", who, Some(&json!({
+        "trigger": { "type": "arrive", "who": { "kind": "person", "person_id": "nobody" } },
+        "actions": porch_on(&h),
+    })))
     .await;
     assert_eq!(status, 400);
-    let (status, _) = send(
-        &app,
-        "POST",
-        "/automations",
-        who,
-        Some(&json!({
-            "trigger": { "type": "arrive", "who": { "kind": "anyone" } },
-            "actions": [{ "target": { "kind": "component", "id": "missing" }, "state": "on" }],
-        })),
-    )
+    let (status, _) = send(&app, "POST", "/automations", who, Some(&json!({
+        "trigger": { "type": "arrive", "who": { "kind": "anyone" } },
+        "actions": [{ "target": { "kind": "component", "id": "missing" }, "state": "on" }],
+    })))
     .await;
     assert_eq!(status, 400);
-    let (status, _) = send(
-        &app,
-        "POST",
-        "/presence/people",
-        who,
-        Some(&json!({"name": "Tom", "mac": "not-a-mac"})),
-    )
-    .await;
+    let (status, _) = send(&app, "POST", "/presence/people", who, Some(&json!({"name": "Tom", "mac": "not-a-mac"}))).await;
     assert_eq!(status, 400);
-    let (status, _) = send(
-        &app,
-        "POST",
-        "/presence/people",
-        who,
-        Some(&json!({"name": "Tom", "mac": "aa:bb:cc:dd:ee:01"})),
-    )
-    .await;
+    let (status, _) = send(&app, "POST", "/presence/people", who, Some(&json!({"name": "Tom", "mac": "aa:bb:cc:dd:ee:01"}))).await;
     assert_eq!(status, 201);
-    let (status, _) = send(
-        &app,
-        "POST",
-        "/presence/people",
-        who,
-        Some(&json!({"name": "Tom 2", "mac": "AA-BB-CC-DD-EE-01"})),
-    )
-    .await;
+    let (status, _) = send(&app, "POST", "/presence/people", who, Some(&json!({"name": "Tom 2", "mac": "AA-BB-CC-DD-EE-01"}))).await;
     assert_eq!(status, 400, "same phone, different spelling");
 }
 
@@ -423,10 +283,7 @@ fn scan(h: &Home, macs: &[&str]) -> ScanReport {
     ScanReport {
         user_id: h.user.id.clone(),
         reporter_id: h.device.clone(),
-        hosts: macs
-            .iter()
-            .map(|m| (m.to_string(), "192.168.1.50".to_string()))
-            .collect(),
+        hosts: macs.iter().map(|m| (m.to_string(), "192.168.1.50".to_string())).collect(),
     }
 }
 
@@ -439,58 +296,25 @@ async fn arrivals_fire_once_and_departures_wait_out_the_grace_period() {
     let app = app!(ctx);
     let h = home(&ctx, &app).await;
     let who = As::Bearer(&h.user);
-    let (_, tom) = send(
-        &app,
-        "POST",
-        "/presence/people",
-        who,
-        Some(&json!({"name": "Tom", "mac": TOM})),
-    )
-    .await;
+    let (_, tom) = send(&app, "POST", "/presence/people", who, Some(&json!({"name": "Tom", "mac": TOM}))).await;
     let tom_id = tom["id"].as_str().unwrap().to_string();
-    send(
-        &app,
-        "POST",
-        "/presence/people",
-        who,
-        Some(&json!({"name": "Ana", "mac": ANA})),
-    )
-    .await;
-    send(
-        &app,
-        "PUT",
-        "/automations/settings",
-        who,
-        Some(&json!({"away_after_minutes": 10})),
-    )
-    .await;
+    send(&app, "POST", "/presence/people", who, Some(&json!({"name": "Ana", "mac": ANA}))).await;
+    send(&app, "PUT", "/automations/settings", who, Some(&json!({"away_after_minutes": 10}))).await;
 
-    let arrive_tom = create(
-        &app,
-        &h,
-        json!({
-            "trigger": { "type": "arrive", "who": { "kind": "person", "person_id": tom_id } },
-            "actions": porch_on(&h),
-        }),
-    )
+    let arrive_tom = create(&app, &h, json!({
+        "trigger": { "type": "arrive", "who": { "kind": "person", "person_id": tom_id } },
+        "actions": porch_on(&h),
+    }))
     .await;
-    let first_home = create(
-        &app,
-        &h,
-        json!({
-            "trigger": { "type": "arrive", "who": { "kind": "everyone" } },
-            "actions": porch_on(&h),
-        }),
-    )
+    let first_home = create(&app, &h, json!({
+        "trigger": { "type": "arrive", "who": { "kind": "everyone" } },
+        "actions": porch_on(&h),
+    }))
     .await;
-    let last_out = create(
-        &app,
-        &h,
-        json!({
-            "trigger": { "type": "leave", "who": { "kind": "everyone" } },
-            "actions": [{ "target": { "kind": "component", "id": h.component }, "state": "off" }],
-        }),
-    )
+    let last_out = create(&app, &h, json!({
+        "trigger": { "type": "leave", "who": { "kind": "everyone" } },
+        "actions": [{ "target": { "kind": "component", "id": h.component }, "state": "off" }],
+    }))
     .await;
     let ids = |runs: &[nexora::automations::engine::Run]| {
         let mut v: Vec<String> = runs.iter().map(|r| r.automation_id.clone()).collect();
@@ -509,52 +333,28 @@ async fn arrivals_fire_once_and_departures_wait_out_the_grace_period() {
     assert_eq!(ids(&runs), want);
 
     // Seen again: nothing new.
-    assert!(
-        apply_scan(&mut conn, &scan(&h, &[TOM]), t0 + Duration::minutes(1))
-            .unwrap()
-            .is_empty()
-    );
+    assert!(apply_scan(&mut conn, &scan(&h, &[TOM]), t0 + Duration::minutes(1)).unwrap().is_empty());
 
     // Ana arrives: not first home, not Tom.
-    assert!(
-        apply_scan(&mut conn, &scan(&h, &[TOM, ANA]), t0 + Duration::minutes(2))
-            .unwrap()
-            .is_empty()
-    );
+    assert!(apply_scan(&mut conn, &scan(&h, &[TOM, ANA]), t0 + Duration::minutes(2)).unwrap().is_empty());
 
     // Both phones sleep their Wi-Fi; scans keep coming without them.
     for m in 3..=11 {
         let now = t0 + Duration::minutes(m);
         apply_scan(&mut conn, &scan(&h, &[]), now).unwrap();
-        assert!(
-            apply_departures(&mut conn, now).unwrap().is_empty(),
-            "left too early at +{m}m"
-        );
+        assert!(apply_departures(&mut conn, now).unwrap().is_empty(), "left too early at +{m}m");
     }
     // Tom (last seen +2m) and Ana (+2m) pass 10 minutes at +12m: the house
     // empties, so "last one out" fires once.
     let now = t0 + Duration::minutes(12);
     apply_scan(&mut conn, &scan(&h, &[]), now).unwrap();
-    assert_eq!(
-        ids(&apply_departures(&mut conn, now).unwrap()),
-        vec![id(&last_out)]
-    );
-    assert!(
-        apply_departures(&mut conn, now + Duration::minutes(1))
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(ids(&apply_departures(&mut conn, now).unwrap()), vec![id(&last_out)]);
+    assert!(apply_departures(&mut conn, now + Duration::minutes(1)).unwrap().is_empty());
 
     // Neighbors seen are offered for picking, flagged private or not.
     drop(conn);
     let (_, neighbors) = send(&app, "GET", "/presence/neighbors", who, None).await;
-    assert!(
-        neighbors
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n["mac"] == json!("11:22:33:44:55:66"))
-    );
+    assert!(neighbors.as_array().unwrap().iter().any(|n| n["mac"] == json!("11:22:33:44:55:66")));
 }
 
 #[actix_web::test]
@@ -563,32 +363,17 @@ async fn nobody_leaves_when_the_scanner_goes_quiet() {
     let app = app!(ctx);
     let h = home(&ctx, &app).await;
     let who = As::Bearer(&h.user);
-    send(
-        &app,
-        "POST",
-        "/presence/people",
-        who,
-        Some(&json!({"name": "Tom", "mac": TOM})),
-    )
-    .await;
-    create(
-        &app,
-        &h,
-        json!({
-            "trigger": { "type": "leave", "who": { "kind": "anyone" } },
-            "actions": porch_on(&h),
-        }),
-    )
+    send(&app, "POST", "/presence/people", who, Some(&json!({"name": "Tom", "mac": TOM}))).await;
+    create(&app, &h, json!({
+        "trigger": { "type": "leave", "who": { "kind": "anyone" } },
+        "actions": porch_on(&h),
+    }))
     .await;
     let t0 = Utc::now();
     let mut conn = ctx.conn();
     apply_scan(&mut conn, &scan(&h, &[TOM]), t0).unwrap();
     // The scanner (or the home internet) dies. An hour later Tom is still home.
-    assert!(
-        apply_departures(&mut conn, t0 + Duration::hours(1))
-            .unwrap()
-            .is_empty()
-    );
+    assert!(apply_departures(&mut conn, t0 + Duration::hours(1)).unwrap().is_empty());
     let people = adb::list_people(&mut conn, &h.user.id).unwrap();
     assert!(people[0].is_home);
 }
@@ -599,62 +384,32 @@ async fn arrival_rules_respect_their_time_window() {
     let app = app!(ctx);
     let h = home(&ctx, &app).await;
     let who = As::Bearer(&h.user);
-    send(
-        &app,
-        "PUT",
-        "/automations/settings",
-        who,
-        Some(&json!({"timezone": "UTC"})),
-    )
-    .await;
-    send(
-        &app,
-        "POST",
-        "/presence/people",
-        who,
-        Some(&json!({"name": "Tom", "mac": TOM})),
-    )
-    .await;
+    send(&app, "PUT", "/automations/settings", who, Some(&json!({"timezone": "UTC"}))).await;
+    send(&app, "POST", "/presence/people", who, Some(&json!({"name": "Tom", "mac": TOM}))).await;
     // Porch light only after 18:00; living room any time.
-    let porch = create(
-        &app,
-        &h,
-        json!({
-            "trigger": { "type": "arrive", "who": { "kind": "anyone" } },
-            "condition": { "window": { "from": "18:00", "to": "00:00" } },
-            "actions": porch_on(&h),
-        }),
-    )
+    let porch = create(&app, &h, json!({
+        "trigger": { "type": "arrive", "who": { "kind": "anyone" } },
+        "condition": { "window": { "from": "18:00", "to": "00:00" } },
+        "actions": porch_on(&h),
+    }))
     .await;
-    let living = create(
-        &app,
-        &h,
-        json!({
-            "trigger": { "type": "arrive", "who": { "kind": "anyone" } },
-            "actions": porch_on(&h),
-        }),
-    )
+    let living = create(&app, &h, json!({
+        "trigger": { "type": "arrive", "who": { "kind": "anyone" } },
+        "actions": porch_on(&h),
+    }))
     .await;
     let midday: DateTime<Utc> = "2026-10-19T12:00:00Z".parse().unwrap();
     let evening: DateTime<Utc> = "2026-10-20T19:30:00Z".parse().unwrap();
     let mut conn = ctx.conn();
     let runs = apply_scan(&mut conn, &scan(&h, &[TOM]), midday).unwrap();
-    assert_eq!(
-        runs.iter()
-            .map(|r| r.automation_id.as_str())
-            .collect::<Vec<_>>(),
-        vec![living["id"].as_str().unwrap()]
-    );
+    assert_eq!(runs.iter().map(|r| r.automation_id.as_str()).collect::<Vec<_>>(), vec![living["id"].as_str().unwrap()]);
 
     // Mark Tom away and come home in the evening: both fire.
     let tom = &adb::list_people(&mut conn, &h.user.id).unwrap()[0];
     adb::flip_home(&mut conn, &tom.id, false, midday.naive_utc()).unwrap();
     let runs = apply_scan(&mut conn, &scan(&h, &[TOM]), evening).unwrap();
     assert_eq!(runs.len(), 2);
-    assert!(
-        runs.iter()
-            .any(|r| r.automation_id == porch["id"].as_str().unwrap())
-    );
+    assert!(runs.iter().any(|r| r.automation_id == porch["id"].as_str().unwrap()));
 }
 
 #[actix_web::test]
@@ -663,23 +418,9 @@ async fn picking_scanners_publishes_their_config() {
     let app = app!(ctx);
     let h = home(&ctx, &app).await;
     let who = As::Bearer(&h.user);
-    let (status, s) = send(
-        &app,
-        "PUT",
-        "/automations/settings",
-        who,
-        Some(&json!({"scanner_device_ids": [h.device]})),
-    )
-    .await;
+    let (status, s) = send(&app, "PUT", "/automations/settings", who, Some(&json!({"scanner_device_ids": [h.device]}))).await;
     assert_eq!(status, 200);
     assert_eq!(s["scanner_device_ids"], json!([h.device]));
-    let (status, _) = send(
-        &app,
-        "PUT",
-        "/automations/settings",
-        who,
-        Some(&json!({"scanner_device_ids": ["someone-elses"]})),
-    )
-    .await;
+    let (status, _) = send(&app, "PUT", "/automations/settings", who, Some(&json!({"scanner_device_ids": ["someone-elses"]}))).await;
     assert_eq!(status, 400);
 }
