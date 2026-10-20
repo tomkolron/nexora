@@ -1,73 +1,44 @@
-import { Box, Text, List, ListItem, ListIcon, useColorModeValue } from '@chakra-ui/react';
-import { FaCheck, FaTimes } from 'react-icons/fa';
+import { passwordChecks, passwordProblem } from '../lib/passwordPolicy';
 
 interface PasswordPolicyProps {
   password: string;
+  /** The account's email, so "not your email" can be checked. */
+  email?: string;
 }
 
-const validatePassword = (password: string): boolean => {
-  if (!password) return false;
-  
-  const hasMinLength = password.length >= 8;
-  const hasLowerCase = /[a-z]/.test(password);
-  const hasNumbers = /\d/.test(password);
-  const hasSpecialChar = /[!@#$%^&*(),.?":{}|<>]/.test(password);
-  const hasNoSpaces = !/\s/.test(password);
-  const hasNoCommonPatterns = !/^(password|12345678|qwerty|admin|welcome|letmein)$/i.test(password);
+/** True when the server will accept `password` as a new password. */
+const validatePassword = (password: string, email = ''): boolean => passwordProblem(password, email) === null;
 
-  return hasMinLength && hasLowerCase && hasNumbers && 
-         hasSpecialChar && hasNoSpaces && hasNoCommonPatterns;
-};
+const visuallyHidden = {
+  position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap',
+} as const;
 
-export default function PasswordPolicy({ password }: PasswordPolicyProps) {
-  const textColor = useColorModeValue('gray.600', 'gray.400');
-  const successColor = useColorModeValue('green.500', 'green.300');
-  const errorColor = useColorModeValue('red.500', 'red.300');
-
-  const requirements = [
-    { 
-      label: 'At least 8 characters long', 
-      validate: (p: string) => p.length >= 8 
-    },
-    { 
-      label: 'Contains at least one lowercase letter', 
-      validate: (p: string) => /[a-z]/.test(p) 
-    },
-    { 
-      label: 'Contains at least one number', 
-      validate: (p: string) => /\d/.test(p) 
-    },
-    { 
-      label: 'Contains at least one special character', 
-      validate: (p: string) => /[!@#$%^&*(),.?":{}|<>]/.test(p) 
-    },
-  ];
-
-  // Only show the policy if the user has started typing
-  if (password.length === 0) {
-    return null;
-  }
-
+/** Live checklist under a new-password field. Hidden until the user types. */
+export default function PasswordPolicy({ password, email = '' }: PasswordPolicyProps) {
+  if (password.length === 0) return null;
   return (
-    <Box mt={2}>
-      <Text fontSize="sm" color={textColor} mb={2}>
-        Password must meet the following requirements:
-      </Text>
-      <List spacing={1}>
-        {requirements.map((req, index) => (
-          <ListItem key={index} display="flex" alignItems="center">
-            <ListIcon
-              as={req.validate(password) ? FaCheck : FaTimes}
-              color={req.validate(password) ? successColor : errorColor}
-            />
-            <Text fontSize="sm" color={textColor}>
-              {req.label}
-            </Text>
-          </ListItem>
-        ))}
-      </List>
-    </Box>
+    <ul
+      aria-label="Password requirements"
+      style={{ listStyle: 'none', margin: '2px 0 0', padding: 0, display: 'flex', flexDirection: 'column', gap: 4 }}
+    >
+      {passwordChecks(password, email).map(check => (
+        <li
+          key={check.label}
+          style={{
+            display: 'flex', alignItems: 'center', gap: 8,
+            fontSize: 12.5, color: check.ok ? '#62d580' : '#9aa1ad',
+            fontFamily: 'var(--font-manrope, system-ui, sans-serif)',
+          }}
+        >
+          <span aria-hidden style={{ width: 14, textAlign: 'center', fontWeight: 800 }}>
+            {check.ok ? '✓' : '•'}
+          </span>
+          <span>{check.label}</span>
+          <span style={visuallyHidden}>{check.ok ? '(met)' : '(not met)'}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
-export { validatePassword }; 
+export { validatePassword };

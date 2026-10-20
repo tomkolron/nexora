@@ -83,6 +83,8 @@ diesel::table! {
         mqtt_secret -> Text,
         created_at -> Timestamp,
         home_commands_position -> Integer,
+        password_hash -> Nullable<Text>,
+        session_version -> Integer,
     }
 }
 

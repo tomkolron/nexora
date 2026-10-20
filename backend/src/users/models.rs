@@ -15,7 +15,30 @@ pub struct User {
     pub mqtt_secret: String,
     pub created_at: NaiveDateTime,
     pub home_commands_position: i32,
+    /// Argon2id PHC string; `None` when the account has no password (Google-only).
+    #[serde(skip_serializing)]
+    pub password_hash: Option<String>,
+    /// Bumped to revoke every session token issued before (see tokens.rs).
+    pub session_version: i32,
 }
+
+impl User {
+    pub fn has_password(&self) -> bool {
+        self.password_hash.is_some()
+    }
+
+    /// Whether a Google identity is attached. Google accounts are matched on
+    /// their verified email, so this is a flag on the user rather than a
+    /// separate identity table.
+    pub fn has_google(&self) -> bool {
+        self.vendor
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case(GOOGLE_VENDOR))
+    }
+}
+
+/// `users.vendor` value for accounts with Google sign-in.
+pub const GOOGLE_VENDOR: &str = "Google";
 
 #[derive(Insertable)]
 #[diesel(table_name = crate::schema::users)]
@@ -26,6 +49,7 @@ pub struct NewUser {
     pub profile_picture: Option<String>,
     pub vendor: Option<String>,
     pub mqtt_secret: String,
+    pub password_hash: Option<String>,
 }
 
 impl NewUser {
@@ -42,6 +66,16 @@ impl NewUser {
             profile_picture,
             vendor,
             mqtt_secret: Uuid::new_v4().to_string(),
+            password_hash: None,
+        }
+    }
+
+    /// An email + password account. `email` must already be normalized and
+    /// `password_hash` produced by `password::hash_password`.
+    pub fn with_password(name: String, email: String, password_hash: String) -> Self {
+        Self {
+            password_hash: Some(password_hash),
+            ..Self::new(name, email, None, None)
         }
     }
 }

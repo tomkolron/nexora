@@ -27,6 +27,8 @@ pub fn init_env() {
         unsafe {
             std::env::set_var("SESSION_SECRET_KEY", TEST_SECRET);
             std::env::set_var("FRONTEND_URL", "http://localhost:3000");
+            std::env::set_var("GOOGLE_CLIENT_ID", "test-client-id");
+            std::env::set_var("REDIRECT_URI", "http://localhost:8080/auth/google/callback");
             // Closed port: sidecar calls fail fast instead of hanging.
             std::env::set_var("INTEGRATION_RUNNER_URL", "http://127.0.0.1:9");
             std::env::set_var(
@@ -45,6 +47,8 @@ pub struct TestUser {
 
 pub struct Ctx {
     pub pool: DbPool,
+    /// Shared with the app so tests can plant link intents / completions.
+    pub links: actix_web::web::Data<nexora::users::google_link::GoogleLinks>,
     pub mqtt: AsyncClient,
     // Kept alive so publishes queue instead of failing; never polled, so
     // nothing reaches a broker.
@@ -73,6 +77,7 @@ impl Ctx {
             AsyncClient::new(MqttOptions::new("nexora-test", "127.0.0.1", 1), 10_000);
         Ctx {
             pool,
+            links: actix_web::web::Data::new(nexora::users::google_link::GoogleLinks::new()),
             mqtt,
             _eventloop: eventloop,
             db_path,
@@ -132,6 +137,12 @@ macro_rules! app {
                 .app_data(actix_web::web::Data::new(
                     nexora::auth_codes::PendingCodes::new(),
                 ))
+                .app_data(actix_web::web::Data::new(
+                    nexora::login_throttle::LoginThrottle::new(),
+                ))
+                .app_data($ctx.links.clone())
+                // No per-IP governor here: tests share one peer address.
+                .service(actix_web::web::scope("/auth").configure(nexora::web::configure_auth))
                 .configure(nexora::web::configure_api),
         )
         .await

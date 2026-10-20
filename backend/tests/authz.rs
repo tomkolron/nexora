@@ -286,6 +286,39 @@ static ROUTES: &[Route] = &[
     ),
     r!("GET", "/users/me", "/users/me", Authed),
     r!(
+        "PUT",
+        "/users/me",
+        "/users/me",
+        Authed,
+        || json!({"name": "renamed"})
+    ),
+    r!(
+        "POST",
+        "/users/me/password",
+        "/users/me/password",
+        Authed,
+        || json!({"new_password": "correct horse battery"})
+    ),
+    r!(
+        "POST",
+        "/users/me/sessions/revoke",
+        "/users/me/sessions/revoke",
+        Authed
+    ),
+    r!(
+        "POST",
+        "/users/me/google/link",
+        "/users/me/google/link",
+        AuthedOwnerSkipped("test users already have Google; see email_auth.rs")
+    ),
+    r!(
+        "POST",
+        "/users/me/google/link/complete",
+        "/users/me/google/link/complete",
+        AuthedOwnerSkipped("needs a completion from the Google callback; see email_auth.rs"),
+        || json!({"code": "link-nope"})
+    ),
+    r!(
         "POST",
         "/devices/led",
         "/devices/led",
