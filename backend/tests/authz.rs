@@ -446,6 +446,13 @@ static ROUTES: &[Route] = &[
     ),
     r!(
         "POST",
+        "/devices/{id}/restart",
+        "/devices/{device}/restart",
+        Authed
+    ),
+    r!("GET", "/home-health", "/home-health", Authed),
+    r!(
+        "POST",
         "/devices/{id}/ota/build",
         "/devices/{device}/ota/build",
         AuthedOwnerSkipped("compiles firmware"),

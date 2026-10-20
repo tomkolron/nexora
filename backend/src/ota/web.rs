@@ -210,7 +210,7 @@ fn build_config_json(
 /// Components that belong to `device_id`, honouring multi-device room assignment:
 /// a component pinned via `deviceId` builds only into that device; unassigned ones
 /// build into the room's default (oldest) device.
-fn device_components(
+pub(crate) fn device_components(
     conn: &mut diesel::SqliteConnection,
     device: &ManagedDevice,
     device_id: &str,

@@ -15,6 +15,7 @@ use crate::commands::{
 };
 use crate::db::{DbPool, build_pool, run_migrations};
 use crate::devices::ingest::Incoming;
+use crate::health::{health_overview_api, restart_device_api};
 use crate::devices::{
     control_led_api, get_readings_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api,
 };
@@ -117,7 +118,8 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                 Ok(Event::Incoming(Packet::Publish(msg))) => {
                     // Parse and queue only — the DB work happens on the ingest
                     // thread so a slow write can never stall the keepalive.
-                    if let Some(m) = Incoming::parse(&msg.topic, &msg.payload) {
+                    if let Some(mut m) = Incoming::parse(&msg.topic, &msg.payload) {
+                        m.retained = msg.retain;
                         if let Some(report) = ScanReport::parse(&m) {
                             presence.push(report);
                         } else {
@@ -155,6 +157,9 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
 
     // Start background integration polling (every 30 s)
     crate::integrations::start_polling(pool.clone());
+
+    // Home health: ping quiet devices, detect outages, diagnose (every minute).
+    crate::health::start(pool.clone(), mqtt_client.clone());
 
     let mqtt_data = web::Data::new(mqtt_client);
 
@@ -265,6 +270,9 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
             web::post().to(decommission_device_api),
         )
         .route("/devices/{id}/readings", web::get().to(get_readings_api))
+        .route("/devices/{id}/restart", web::post().to(restart_device_api))
+        // Home health
+        .route("/home-health", web::get().to(health_overview_api))
         // OTA
         .route(
             "/devices/{id}/ota/build",

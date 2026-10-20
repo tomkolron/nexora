@@ -4,6 +4,7 @@ pub mod backup;
 pub mod commands;
 pub mod crypto;
 pub mod db;
+pub mod health;
 pub mod devices;
 pub mod integrations;
 pub mod login_throttle;

@@ -39,6 +39,9 @@ pub struct Incoming {
     pub device_id: String,
     pub suffix: String,
     pub payload: String,
+    /// Delivered from the broker's retained store (on (re)subscribe) rather
+    /// than published just now. Set by the event loop; parse() leaves it false.
+    pub retained: bool,
 }
 
 impl Incoming {
@@ -53,6 +56,7 @@ impl Incoming {
             device_id: parts[3].to_string(),
             suffix: parts[4].to_string(),
             payload: std::str::from_utf8(payload).unwrap_or("").trim().to_string(),
+            retained: false,
         })
     }
 }
@@ -182,13 +186,24 @@ pub fn write_batch(
     charted: &mut ChartedTopics,
 ) -> QueryResult<Vec<(String, String)>> {
     conn.immediate_transaction(|conn| {
+        let now = chrono::Utc::now().naive_utc();
         let mut online = Vec::new();
+        let mut seen = HashSet::new();
         for m in batch {
-            if let Err(e) = write_one(conn, m, charted) {
+            if let Err(e) = write_one(conn, m, charted, now) {
                 log::error!("[ingest] {}/{}: {e}", m.device_id, m.suffix);
             }
             if m.suffix == "status" && m.payload == "online" {
                 online.push((m.user_id.clone(), m.device_id.clone()));
+            }
+            if !m.retained && crate::health::db::is_from_device(&m.suffix, &m.payload) {
+                seen.insert((m.user_id.as_str(), m.device_id.as_str()));
+            }
+        }
+        // Once per device per batch, not per message.
+        for (user_id, device_id) in seen {
+            if let Err(e) = crate::health::db::touch_seen(conn, user_id, device_id, now) {
+                log::error!("[ingest] {device_id} last-seen: {e}");
             }
         }
         Ok(online)
@@ -199,9 +214,14 @@ fn write_one(
     conn: &mut SqliteConnection,
     m: &Incoming,
     charted: &mut ChartedTopics,
+    now: chrono::NaiveDateTime,
 ) -> QueryResult<()> {
     // OTA reports (fw / ota/status) feed device_firmware + ota_events.
     if crate::ota::db::record_report(conn, &m.user_id, &m.device_id, &m.suffix, &m.payload)? {
+        return Ok(());
+    }
+    // Connection status and the health heartbeat feed device_health.
+    if crate::health::db::observe(conn, m, now)? {
         return Ok(());
     }
     if m.suffix == "log" {
@@ -211,11 +231,14 @@ fn write_one(
     // ota/cmd and ota/state are the backend's own messages and debug is the
     // app asking the device for its system info (we subscribe to home/#), not
     // device state — storing ota/cmd would sync a download token to clients.
+    // ping and restart are likewise requests *to* the device.
     if m.suffix == "status"
         || m.suffix == "pong"
         || m.suffix == "ota/cmd"
         || m.suffix == "ota/state"
         || m.suffix == "debug"
+        || m.suffix == "restart"
+        || m.suffix == "ping"
         || m.suffix.starts_with("bridge/")
         // presence/cfg is the backend's own retained scanner setting.
         || m.suffix.starts_with("presence/")
@@ -379,11 +402,14 @@ mod tests {
             &[
                 msg("status", "online"),
                 msg("pong", "1"),
+                msg("ping", "1"),
                 msg("bridge/res", "{}"),
                 msg("log", "hi"),
                 msg("ota/cmd", r#"{"url":"https://x/firmware/b/binary?token=t"}"#),
                 msg("ota/state", r#"{"phase":"building"}"#),
                 msg("debug", "1"),
+                msg("restart", "1"),
+                msg("health", r#"{"rssi":-60,"uptime":5}"#),
             ],
             &mut charted,
         )

@@ -190,6 +190,49 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    device_health (user_id, device_id) {
+        user_id -> Text,
+        device_id -> Text,
+        status -> Text,
+        status_changed_at -> Timestamp,
+        last_seen_at -> Nullable<Timestamp>,
+        rssi -> Nullable<Integer>,
+        uptime_s -> Nullable<BigInt>,
+        free_heap -> Nullable<Integer>,
+        min_free_heap -> Nullable<Integer>,
+        reset_reason -> Nullable<Text>,
+        heartbeat_at -> Nullable<Timestamp>,
+    }
+}
+
+diesel::table! {
+    device_events (id) {
+        id -> Integer,
+        user_id -> Text,
+        device_id -> Text,
+        kind -> Text,
+        detail -> Nullable<Text>,
+        created_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    health_issues (id) {
+        id -> Text,
+        user_id -> Text,
+        subject_kind -> Text,
+        subject_id -> Text,
+        code -> Text,
+        severity -> Text,
+        title -> Text,
+        detail -> Text,
+        first_seen_at -> Timestamp,
+        last_seen_at -> Timestamp,
+        resolved_at -> Nullable<Timestamp>,
+    }
+}
+
 diesel::joinable!(integrations -> users (user_id));
 diesel::joinable!(integration_devices -> integrations (integration_id));
 diesel::joinable!(integration_devices -> templates (room_id));
@@ -255,10 +298,13 @@ diesel::allow_tables_to_appear_in_same_query!(
     automation_settings,
     automations,
     commands,
+    device_events,
     device_firmware,
+    device_health,
     device_sketch,
     device_states,
     firmware_builds,
+    health_issues,
     integration_devices,
     integrations,
     lan_neighbors,

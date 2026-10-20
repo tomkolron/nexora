@@ -362,6 +362,7 @@ pub fn delete_device_dependents(
         .bind::<diesel::sql_types::Text, _>(user_id)
         .execute(conn)?;
     }
+    crate::health::db::delete_device(conn, user_id, id)?;
     Ok(())
 }
 

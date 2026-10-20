@@ -44,6 +44,11 @@ static constexpr uint16_t MQTT_FAIL_BLE_THRESHOLD = 5;
 // also re-enable BLE.
 static constexpr uint32_t WIFI_DOWN_BLE_THRESHOLD_MS = 60000;
 
+// How often the health heartbeat is published while connected. The backend
+// pings a device it hasn't heard from in 90 s, so this also keeps it from
+// having to.
+static constexpr uint32_t NEXORA_HEALTH_INTERVAL_MS = 60000;
+
 // PubSubClient takes a plain C callback, so route through a single instance.
 // One NexoraDevice per sketch (the normal case).
 static NexoraDevice* s_self = nullptr;
@@ -438,6 +443,10 @@ void NexoraDevice::loop() {
     _lastSensorMs = now;
     readSensors();
   }
+  if (_client.connected() && now - _lastHealthMs >= NEXORA_HEALTH_INTERVAL_MS) {
+    _lastHealthMs = now;
+    publishHealth();
+  }
 }
 
 void NexoraDevice::startBleFallback() {
@@ -527,7 +536,12 @@ void NexoraDevice::reconnect() {
 
   Serial.printf("[nexora] MQTT connecting to %s:%u as device=%s user=%s...\n",
                 _broker.c_str(), _mqttPort, _deviceId.c_str(), _userId.c_str());
-  if (_client.connect(_deviceId.c_str(), _userId.c_str(), _mqttSecret.c_str())) {
+  // Last will: if the connection drops without a clean disconnect (power cut,
+  // crash, Wi-Fi gone) the broker publishes a retained "offline" for us, so
+  // the backend sees the outage right away instead of after a ping timeout.
+  String willTopic = topic("status");
+  if (_client.connect(_deviceId.c_str(), _userId.c_str(), _mqttSecret.c_str(),
+                      willTopic.c_str(), 0, true, "offline")) {
     Serial.println("connected");
     _mqttFailCount = 0;
     if (_bleFallbackActive && _bleProv) {
@@ -543,6 +557,8 @@ void NexoraDevice::reconnect() {
     republishStates();
     // The debug panel's first line: what's running and why it last restarted.
     publishSystemInfo();
+    publishHealth();
+    _lastHealthMs = millis();
   } else {
     Serial.printf("failed rc=%d\n", _client.state());
     _mqttFailCount++;
@@ -649,6 +665,17 @@ void NexoraDevice::publishSystemInfo() {
   publishLog(line);
 }
 
+void NexoraDevice::publishHealth() {
+  if (!_client.connected()) return;
+  char json[160];
+  snprintf(json, sizeof(json),
+           "{\"rssi\":%d,\"uptime\":%lu,\"heap\":%u,\"min_heap\":%u,\"reset\":\"%s\"}",
+           (int)WiFi.RSSI(), (unsigned long)(millis() / 1000),
+           (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
+           resetReasonName(esp_reset_reason()));
+  _client.publish(topic("health").c_str(), json, false);
+}
+
 // ── Inbound messages ──────────────────────────────────────────────────────────
 
 void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int length) {
@@ -663,6 +690,16 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
   if (suffix == "ping") { _client.publish(topic("pong").c_str(), "1", false); return; }
   if (suffix == "ota/cmd") { if (_ota) _ota->handleCommand(msg); return; }
   if (suffix == "debug") { publishSystemInfo(); return; }
+  if (suffix == "restart") {
+    // From the devices page. Not retained, so a reconnect can't replay it.
+    // A warm restart comes back to the saved state, so flush a pending save.
+    Serial.println("[nexora] restart requested");
+    publishLog("restarting on request");
+    persistStates();
+    delay(200);
+    ESP.restart();
+    return;
+  }
   if (suffix == "bridge/req") { if (_bridge) _bridge->onRequest(msg); return; }
   if (suffix == "presence/cfg") { if (_presence) _presence->configure(msg); return; }
   if (suffix == "nvs_clear") {

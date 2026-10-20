@@ -16,6 +16,7 @@ import {
   useGetUser,
 } from '@/lib/api';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
+import { DeviceIssues, DeviceVitals, healthBorder, useDeviceHealth } from '@/components/DeviceHealth';
 import { useMqtt } from '@/hooks/useMqtt';
 import { DEVICE_STATUS_COLOR, DEVICE_STATUS_LABEL, activeOta, deviceStatus, otaStateTopic, type DeviceStatus } from '@/lib/otaState';
 import { useLocalDevices } from '@/hooks/useLocalDevices';
@@ -73,6 +74,7 @@ export default function DevicesPage() {
   const [confirmLoading, setConfirmLoading] = useState(false);
 
   const isWide = useIsWide(560);
+  const { overview: health, byId: healthById, refresh: refreshHealth } = useDeviceHealth();
 
   const load = async () => {
     try {
@@ -301,6 +303,8 @@ export default function DevicesPage() {
             </button>
           </div>
 
+          <DeviceIssues issues={health?.issues ?? []} onChanged={refreshHealth} />
+
           {loading ? (
             <div style={{ color: '#6f7787' }}>Loading…</div>
           ) : loadError && devices.length === 0 ? (
@@ -323,8 +327,9 @@ export default function DevicesPage() {
               {devices.map(d => {
                 const status = deviceStatus(isOnline(d.id), user ? activeOta(messages[otaStateTopic(user.id, d.id)]) : null);
                 const rName = roomName(d.template_id);
+                const h = healthById.get(d.id);
                 return (
-                  <div key={d.id} style={{ background: '#15171d', border: '2px solid #2c313c', borderRadius: 14, padding: '14px 16px 13px' }}>
+                  <div key={d.id} style={{ background: '#15171d', border: `2px solid ${healthBorder(h) ?? '#2c313c'}`, borderRadius: 14, padding: '14px 16px 13px' }}>
                     {/* Name row */}
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
                       {onlineDot(status)}
@@ -351,6 +356,7 @@ export default function DevicesPage() {
                     </div>
                     {/* UUID */}
                     <div style={{ fontSize: 10, color: '#3a4150', fontFamily: 'monospace', marginBottom: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={d.id}>{d.id}</div>
+                    <DeviceVitals d={h} online={status === 'online'} />
                     {/* Action buttons on their own row */}
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       <button onClick={() => router.push(`/devices/view?id=${d.id}`)} style={btnStyle('purple')}>Open</button>
