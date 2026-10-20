@@ -381,11 +381,15 @@ export default function DeviceWidget({ component, state, getState, connected, on
             maxHeight: '90dvh', overflowY: 'auto',
           } : {
             bottom: 0, left: 0, right: 0,
-            borderRadius: '18px 18px 0 0',
-            maxHeight: '85dvh', overflowY: 'auto',
+            borderRadius: '22px 22px 0 0', borderBottom: 'none',
+            padding: '8px 16px calc(20px + env(safe-area-inset-bottom, 0px))',
+            maxHeight: '94dvh', overflowY: 'auto',
           }),
         }}
       >
+        {layout !== 'wide' && (
+          <div style={{ width: 40, height: 5, borderRadius: 999, background: '#373d49', margin: '6px auto 14px' }} />
+        )}
         {header}
         {body}
       </div>

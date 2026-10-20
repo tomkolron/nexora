@@ -15,6 +15,7 @@ import {
 } from '../lib/automations';
 import AutomationBuilder, { BuilderPreset } from './AutomationBuilder';
 import { Button, C, Note, Switch, useWide } from './AutomationUI';
+import { EditIcon, IconButton, TrashIcon } from './IconButton';
 import PresencePanel from './PresencePanel';
 
 type Tab = 'rules' | 'people';
@@ -102,9 +103,9 @@ export default function AutomationsView() {
         <div style={{ fontSize: 12, fontWeight: 700, color: s.color }}>{s.text}</div>
         <div style={{ display: 'flex', gap: 8, marginTop: 'auto' }}>
           <Button small onClick={() => test(a)}>{tested === a.id ? 'Sent ✓' : 'Test now'}</Button>
-          <Button small onClick={() => setBuilder({ open: true, editing: a })}>Edit</Button>
+          <IconButton icon={EditIcon} label="Edit automation" onClick={() => setBuilder({ open: true, editing: a })} />
           <div style={{ flex: 1 }} />
-          <Button small kind="danger" onClick={() => remove(a)}>Delete</Button>
+          <IconButton icon={TrashIcon} label="Delete automation" tone="danger" onClick={() => remove(a)} />
         </div>
       </div>
     );

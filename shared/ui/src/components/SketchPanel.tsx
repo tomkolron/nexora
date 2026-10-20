@@ -7,6 +7,11 @@
 // The device page fills two slots: `railTop` (firmware status + Build & Update)
 // and `belowEditor` (build/device logs, which need the full width).
 //
+// On phones the rail would eat half the screen, so the layout changes: firmware
+// status + Build on top, a Code | Log switch with Save and a "More" sheet for
+// the rest, the editor sized to the screen, and a key row for the symbols a
+// phone keyboard hides (plus Tab, undo and redo).
+//
 // This is deliberately isolated from the device page's high-frequency re-renders
 // (MQTT ticks, status polls): those would otherwise reset the controlled
 // CodeMirror document mid-keystroke and make the editor feel un-editable. All
@@ -15,6 +20,10 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import dynamic from 'next/dynamic';
+import type { EditorView } from '@codemirror/view';
+import { redo, undo } from '@codemirror/commands';
+import { MoreHorizontal, Redo2, Undo2 } from 'lucide-react';
+import { Sheet } from './AutomationUI';
 import {
   BoardInfo, getSketch, saveSketch, mergeSketchPreview, setSketchSettings,
 } from '@/lib/api';
@@ -36,6 +45,35 @@ function railBtn(active: boolean, activeColor = '#5ed0c5'): CSSProperties {
 }
 
 const divider: CSSProperties = { height: 1, background: '#21242c', margin: '2px 0' };
+
+// What a phone keyboard buries on its second and third pages.
+const KEYS = ['{', '}', '(', ')', ';', '=', '<', '>', '[', ']', '"', "'", '/', '&', '|', '!', '+', '-', '*', '#', ':', ',', '.', '_'];
+
+/** On-screen key row for the editor on phones. Keeps the editor's focus. */
+function KeyRow({ view }: { view: EditorView | null }) {
+  const keep = (e: React.PointerEvent | React.MouseEvent) => e.preventDefault();
+  const insert = (text: string) => {
+    if (!view) return;
+    view.dispatch(view.state.replaceSelection(text));
+    view.focus();
+  };
+  const key: CSSProperties = {
+    minWidth: 38, height: 38, flexShrink: 0, borderRadius: 9, border: '2px solid #2c313c',
+    background: '#1b1e26', color: '#e8eaf0', fontSize: 15, fontWeight: 700,
+    fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", cursor: 'pointer', padding: '0 8px',
+    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+  };
+  return (
+    <div style={{ display: 'flex', gap: 6, overflowX: 'auto', padding: '8px 2px 2px', scrollbarWidth: 'none' }}>
+      <button type="button" aria-label="Undo" onPointerDown={keep} onMouseDown={keep} onClick={() => view && undo(view)} style={key}><Undo2 size={16} aria-hidden /></button>
+      <button type="button" aria-label="Redo" onPointerDown={keep} onMouseDown={keep} onClick={() => view && redo(view)} style={key}><Redo2 size={16} aria-hidden /></button>
+      <button type="button" aria-label="Indent" onPointerDown={keep} onMouseDown={keep} onClick={() => insert('  ')} style={{ ...key, fontSize: 12 }}>Tab</button>
+      {KEYS.map(k => (
+        <button key={k} type="button" onPointerDown={keep} onMouseDown={keep} onClick={() => insert(k)} style={key}>{k}</button>
+      ))}
+    </div>
+  );
+}
 
 export interface SketchPanelProps {
   deviceId: string;
@@ -71,6 +109,8 @@ export default function SketchPanel({
   const [copied, setCopied] = useState(false);
   const [vim, setVim] = useState(false);
   const [railOpen, setRailOpen] = useState(true);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [view, setView] = useState<EditorView | null>(null);
 
   const dirty = source !== saved;
 
@@ -164,16 +204,119 @@ export default function SketchPanel({
     fontSize: 13, padding: '8px 10px', lineHeight: 1, flexShrink: 0,
   };
 
+  const errLine = err && <div style={{ marginBottom: 10, color: '#ef7a6e', fontSize: 12.5, fontWeight: 600 }}>{err}</div>;
+  const syncBanner = syncAvailable && mode === 'managed' && (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 10, padding: '10px 14px', borderRadius: 10, background: 'rgba(167,139,250,0.10)', border: '2px solid #3a3358' }}>
+      <span style={{ fontSize: 12.5, color: '#cdc4f0' }}>Components changed since this file was last synced. Sync inserts the new code without touching your edits.</span>
+      <button onClick={doSync} disabled={syncing} style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 9, padding: '7px 14px', fontSize: 12.5, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}>{syncing ? 'Syncing…' : 'Sync now'}</button>
+    </div>
+  );
+  const modeChip = (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+      <span style={{
+        fontSize: 10, fontWeight: 800, letterSpacing: 0.3, textTransform: 'uppercase',
+        padding: '3px 7px', borderRadius: 6,
+        background: mode === 'custom' ? 'rgba(251,191,36,0.14)' : 'rgba(94,208,197,0.13)',
+        color: mode === 'custom' ? '#fbbf24' : '#5ed0c5',
+      }}>{mode}</span>
+      {dirty && <span style={{ fontSize: 11, color: '#fbbf24', fontWeight: 700 }}>● unsaved</span>}
+    </div>
+  );
+  const boardPicker = boards.length > 0 && (
+    <label style={{ display: 'block', marginTop: 2 }}>
+      <span style={{ display: 'block', fontSize: 10.5, color: '#6f7787', fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.3, marginBottom: 4 }}>Board</span>
+      <select
+        value={board}
+        onChange={e => changeBoard(e.target.value)}
+        style={{ width: '100%', background: '#1b1e26', border: '2px solid #2c313c', color: '#c6cad4', borderRadius: 10, padding: '8px 10px', fontSize: isWide ? 12.5 : 15, fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer' }}
+      >
+        {boards.map(b => <option key={b.id} value={b.id}>{b.label}</option>)}
+      </select>
+    </label>
+  );
+
+  if (!isWide) {
+    const seg = (active: boolean): CSSProperties => ({
+      padding: '8px 16px', borderRadius: 9, border: 'none', cursor: 'pointer', fontFamily: 'inherit',
+      fontSize: 13.5, fontWeight: 800, background: active ? '#2c313c' : 'transparent', color: active ? '#fff' : '#8a919d',
+    });
+    const big: CSSProperties = { ...railBtn(false), padding: '13px 14px', fontSize: 14.5 };
+    return (
+      <div>
+        {errLine}
+        {syncBanner}
+        {railTop && (
+          <div style={{ padding: 12, borderRadius: 12, border: '2px solid #21242c', background: '#131720', marginBottom: 10 }}>{railTop}</div>
+        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+          {onToggleDebug && (
+            <div role="tablist" style={{ display: 'flex', padding: 3, borderRadius: 12, background: '#1b1e26', border: '2px solid #2c313c' }}>
+              <button role="tab" aria-selected={!showDebug} onClick={() => showDebug && onToggleDebug()} style={seg(!showDebug)}>Code</button>
+              <button role="tab" aria-selected={!!showDebug} onClick={() => !showDebug && onToggleDebug()} style={seg(!!showDebug)}>Log</button>
+            </div>
+          )}
+          <div style={{ flex: 1 }} />
+          <button
+            onClick={doSave}
+            disabled={!dirty || saving}
+            style={{
+              background: dirty && !saving ? '#a78bfa' : '#2a2e38', color: dirty && !saving ? '#16181f' : '#6f7787',
+              border: 'none', borderRadius: 10, padding: '10px 16px', fontSize: 13.5, fontWeight: 800,
+              cursor: dirty && !saving ? 'pointer' : 'default', fontFamily: 'inherit',
+            }}
+          >{saving ? 'Saving…' : dirty ? 'Save' : 'Saved'}</button>
+          <button onClick={() => setMoreOpen(true)} aria-label="More editor actions" style={{ ...chevron, padding: '8px 9px', display: 'inline-flex' }}>
+            <MoreHorizontal size={18} aria-hidden />
+          </button>
+        </div>
+
+        {!showDebug && (loading ? (
+          <div style={{ padding: 40, textAlign: 'center', color: '#6f7787', fontSize: 13, border: '2px solid #21242c', borderRadius: 12 }}>Loading source…</div>
+        ) : (
+          <>
+            <div style={{ border: '2px solid #21242c', borderRadius: 12, overflow: 'hidden' }}>
+              <SketchEditor
+                value={source}
+                onChange={setSource}
+                vimMode={vim}
+                readOnly={readOnly}
+                fontSize={14}
+                height="max(240px, calc(100dvh - 430px))"
+                onView={setView}
+              />
+            </div>
+            {!readOnly && <KeyRow view={view} />}
+          </>
+        ))}
+        {belowEditor}
+
+        <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title="Editor" maxWidth={420}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {modeChip}
+            {mode === 'managed' && (
+              <button onClick={() => { doSync(); setMoreOpen(false); }} disabled={syncing} style={big}>
+                {syncing ? 'Syncing…' : 'Sync components'}
+              </button>
+            )}
+            <button onClick={doCopy} style={{ ...big, ...(copied ? railBtn(true) : {}), padding: '13px 14px', fontSize: 14.5 }}>{copied ? 'Copied' : 'Copy the whole file'}</button>
+            {boardPicker}
+            <button onClick={toggleVim} style={{ ...railBtn(vim, '#a78bfa'), padding: '13px 14px', fontSize: 14.5 }}>Vim keys {vim ? 'on' : 'off'}</button>
+            <div style={{ fontSize: 12, color: '#6f7787', lineHeight: 1.5 }}>
+              {mode === 'managed'
+                ? 'Tinted lines are auto-generated. Edit anything — adding a component inserts its code without touching your edits.'
+                : 'Custom mode: you own the whole file. Adding components no longer inserts code automatically.'}
+            </div>
+          </div>
+        </Sheet>
+      </div>
+    );
+  }
+
   return (
     <div>
-      {err && <div style={{ marginBottom: 10, color: '#ef7a6e', fontSize: 12.5, fontWeight: 600 }}>{err}</div>}
+      {errLine}
 
-      {syncAvailable && mode === 'managed' && (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 10, padding: '10px 14px', borderRadius: 10, background: 'rgba(167,139,250,0.10)', border: '2px solid #3a3358' }}>
-          <span style={{ fontSize: 12.5, color: '#cdc4f0' }}>Components changed since this file was last synced. Sync inserts the new code without touching your edits.</span>
-          <button onClick={doSync} disabled={syncing} style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 9, padding: '7px 14px', fontSize: 12.5, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}>{syncing ? 'Syncing…' : 'Sync now'}</button>
-        </div>
-      )}
+      {syncBanner}
 
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
         {/* ── Main panel: the editor ─────────────────────────────────────── */}
@@ -214,15 +357,7 @@ export default function SketchPanel({
               </>
             )}
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <span style={{
-                fontSize: 10, fontWeight: 800, letterSpacing: 0.3, textTransform: 'uppercase',
-                padding: '3px 7px', borderRadius: 6,
-                background: mode === 'custom' ? 'rgba(251,191,36,0.14)' : 'rgba(94,208,197,0.13)',
-                color: mode === 'custom' ? '#fbbf24' : '#5ed0c5',
-              }}>{mode}</span>
-              {dirty && <span style={{ fontSize: 11, color: '#fbbf24', fontWeight: 700 }}>● unsaved</span>}
-            </div>
+            {modeChip}
 
             <button
               onClick={doSave}
@@ -243,18 +378,7 @@ export default function SketchPanel({
 
             <button onClick={doCopy} style={railBtn(copied)}>{copied ? 'Copied' : 'Copy'}</button>
 
-            {boards.length > 0 && (
-              <label style={{ display: 'block', marginTop: 2 }}>
-                <span style={{ display: 'block', fontSize: 10.5, color: '#6f7787', fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.3, marginBottom: 4 }}>Board</span>
-                <select
-                  value={board}
-                  onChange={e => changeBoard(e.target.value)}
-                  style={{ width: '100%', background: '#1b1e26', border: '2px solid #2c313c', color: '#c6cad4', borderRadius: 10, padding: '8px 10px', fontSize: 12.5, fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer' }}
-                >
-                  {boards.map(b => <option key={b.id} value={b.id}>{b.label}</option>)}
-                </select>
-              </label>
-            )}
+            {boardPicker}
 
             <div style={divider} />
 

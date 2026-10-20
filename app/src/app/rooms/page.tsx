@@ -14,6 +14,7 @@ import {
   createTemplate, deleteTemplate, listDevices, listTemplates, Template, updateDevice,
 } from '@/lib/api';
 import { apiErrorMessage } from '@nexora/ui/lib/apiError';
+import { EditIcon, IconButton, TrashIcon } from '@nexora/ui/components/IconButton';
 
 export default function RoomsPage() {
   const [rooms, setRooms] = useState<Template[]>([]);
@@ -128,7 +129,7 @@ export default function RoomsPage() {
           background: '#15171d', border: '2px solid #2c313c', borderRadius: 14,
           display: 'flex', flexDirection: 'column', overflow: 'hidden',
         }}>
-          <div style={{ padding: '14px 16px 10px', flex: 1 }}>
+          <NextLink href={`/rooms/view?id=${r.id}`} style={{ padding: '14px 16px 10px', flex: 1, textDecoration: 'none' }}>
             <p style={{ fontWeight: 800, fontSize: 15, color: '#ffffff', margin: '0 0 4px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {r.name}
             </p>
@@ -137,22 +138,11 @@ export default function RoomsPage() {
                 ? `${deviceCounts[r.id]} device${deviceCounts[r.id] === 1 ? '' : 's'}`
                 : 'No devices yet'}
             </p>
-          </div>
-          <div style={{ padding: '0 12px 12px', display: 'flex', gap: 8 }}>
-            <NextLink href={`/rooms/view?id=${r.id}`} style={{
-              flex: 1, padding: '8px 0', textAlign: 'center', borderRadius: 8,
-              background: '#a78bfa', color: '#0e0f13', fontSize: 13, fontWeight: 700,
-              textDecoration: 'none',
-            }}>
-              Open
-            </NextLink>
-            <button onClick={() => { setDeletingRoom(r); onDeleteOpen(); }} style={{
-              padding: '8px 12px', borderRadius: 8, background: 'transparent',
-              border: '2px solid #2c313c', color: '#9aa1ad', fontSize: 13,
-              fontWeight: 700, cursor: 'pointer',
-            }}>
-              Delete
-            </button>
+          </NextLink>
+          <div style={{ padding: '0 12px 12px', display: 'flex', gap: 6 }}>
+            <IconButton icon={EditIcon} label={`Edit ${r.name}`} tone="accent" href={`/rooms/view?id=${r.id}`} />
+            <div style={{ flex: 1 }} />
+            <IconButton icon={TrashIcon} label={`Delete ${r.name}`} tone="danger" onClick={() => { setDeletingRoom(r); onDeleteOpen(); }} />
           </div>
         </div>
       ))}

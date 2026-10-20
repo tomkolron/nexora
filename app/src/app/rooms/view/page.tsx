@@ -20,7 +20,7 @@ import {
   updateComponent, updateDevice, updateTemplate, useGetUser,
 } from '@/lib/api';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
-import SideDrawer, { HamburgerIcon } from '@/components/SideDrawer';
+import { Advanced, EditIcon, IconButton, TrashIcon, UnplugIcon } from '@nexora/ui/components/IconButton';
 import { useMqtt } from '@/hooks/useMqtt';
 import { useDeviceTransport } from '@/lib/transport';
 import { AC_CMD_SUFFIX, acCommandPayload, acStateEntries, readAcState } from '@/lib/ac';
@@ -172,15 +172,6 @@ function GripIcon() {
   );
 }
 
-function GearIcon() {
-  return (
-    <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="#9aa1ad" strokeWidth={2} strokeLinecap="round">
-      <line x1="4" y1="9" x2="20" y2="9" /><circle cx="15" cy="9" r="2.3" fill="#1b1e26" />
-      <line x1="4" y1="15" x2="20" y2="15" /><circle cx="9" cy="15" r="2.3" fill="#1b1e26" />
-    </svg>
-  );
-}
-
 function TypeGlyph({ type, stroke, size }: { type: ComponentType; stroke: string; size: number }) {
   const p = { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke, strokeWidth: 2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
   switch (type) {
@@ -283,8 +274,8 @@ function PhoneRow({ c, color, tileOn, deviceName, onGear, onRemove, onPersist }:
           {deviceName && <DeviceChip name={deviceName} />}
         </span>
       </div>
-      <button onClick={onGear} onPointerDown={stop} aria-label="Edit component" style={smallBtnStyle(32)}><GearIcon /></button>
-      <button onClick={onRemove} onPointerDown={stop} aria-label="Remove" style={{ ...smallBtnStyle(32), color: '#8a919d', fontSize: 14 }}>✕</button>
+      <IconButton icon={EditIcon} label="Edit component" size={32} onClick={onGear} stopPropagation />
+      <IconButton icon={TrashIcon} label="Remove component" tone="danger" size={32} onClick={onRemove} stopPropagation />
     </Reorder.Item>
   );
 }
@@ -373,7 +364,6 @@ function RoomPageContent() {
   const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
   const [intOrder, setIntOrder] = useState<string[]>([]);
   const [intDragId, setIntDragId] = useState<string | null>(null);
-  const [navDrawerOpen, setNavDrawerOpen] = useState(false);
   const intDragRef = useRef<string | null>(null);
   const intOrderRef = useRef<string[]>([]);
   const intDragChanged = useRef(false);
@@ -1016,7 +1006,7 @@ function RoomPageContent() {
     ) : (
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
         <span style={{ fontSize: isWide ? 20 : 19, fontWeight: 800, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{data.template.name}</span>
-        <button onClick={() => setEditingName(true)} style={{ background: 'transparent', border: 'none', color: '#7b8290', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit', flexShrink: 0 }}>Rename</button>
+        <IconButton icon={EditIcon} label="Rename room" size={30} onClick={() => setEditingName(true)} />
       </div>
     )
   );
@@ -1096,8 +1086,8 @@ function RoomPageContent() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
           <span style={{ display: 'flex', flexShrink: 0 }} aria-hidden><GripIcon /></span>
           <span style={{ flex: 1 }} />
-          <button onClick={() => setEditingId(c.id)} onMouseDown={e => e.stopPropagation()} aria-label="Edit component" style={smallBtnStyle(30)}><GearIcon /></button>
-          <button onClick={() => handleDeleteComponent(c.id)} onMouseDown={e => e.stopPropagation()} aria-label="Remove" style={{ ...smallBtnStyle(30), color: '#8a919d', fontSize: 14 }}>✕</button>
+          <IconButton icon={EditIcon} label="Edit component" size={30} onClick={() => setEditingId(c.id)} stopPropagation />
+          <IconButton icon={TrashIcon} label="Remove component" tone="danger" size={30} onClick={() => handleDeleteComponent(c.id)} stopPropagation />
         </div>
         <div style={{
           display: 'flex', alignItems: 'center', gap: 12, marginTop: 13,
@@ -1140,7 +1130,7 @@ function RoomPageContent() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
           <span style={{ flex: 1 }} />
           <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.08em', color: '#e3b341', background: 'rgba(227,179,65,0.13)', borderRadius: 5, padding: '2px 7px' }}>PENDING</span>
-          <button onClick={() => handleDeleteComponent(c.id)} aria-label="Remove" style={{ ...smallBtnStyle(30), color: '#8a919d', fontSize: 14 }}>✕</button>
+          <IconButton icon={TrashIcon} label="Remove component" tone="danger" size={30} onClick={() => handleDeleteComponent(c.id)} />
         </div>
         <div style={{
           display: 'flex', alignItems: 'center', gap: 12, marginTop: 13,
@@ -1172,7 +1162,7 @@ function RoomPageContent() {
           <span><TypeBadge type={c.component_type} color={color} /></span>
         </div>
         <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.08em', color: '#e3b341', background: 'rgba(227,179,65,0.13)', borderRadius: 5, padding: '2px 7px' }}>PENDING</span>
-        <button onClick={() => handleDeleteComponent(c.id)} aria-label="Remove" style={{ ...smallBtnStyle(32), color: '#8a919d', fontSize: 14 }}>✕</button>
+        <IconButton icon={TrashIcon} label="Remove component" tone="danger" size={32} onClick={() => handleDeleteComponent(c.id)} />
       </div>
     );
   };
@@ -1229,12 +1219,7 @@ function RoomPageContent() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 10 }}>
           <span style={{ display: 'flex', flexShrink: 0 }} aria-hidden><GripIcon /></span>
           <span style={{ flex: 1, fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', color: '#565e6c' }}>INTEGRATION</span>
-          <button
-            onClick={() => handleDetach(dev)}
-            onMouseDown={e => e.stopPropagation()}
-            aria-label="Detach from room"
-            style={{ ...smallBtnStyle(30), color: '#8a919d', fontSize: 12, fontWeight: 700, padding: '0 10px', width: 'auto' }}
-          >Detach</button>
+          <IconButton icon={UnplugIcon} label="Detach from room" size={30} onClick={() => handleDetach(dev)} stopPropagation />
         </div>
         <IntegrationDeviceTile dev={dev} effectiveState={effectiveState} onCommand={intCmd(dev)} />
       </div>
@@ -1259,7 +1244,7 @@ function RoomPageContent() {
           <span style={{ flexShrink: 0, display: 'flex' }} aria-hidden><GripIcon /></span>
           <span style={{ flex: 1, fontSize: 14, fontWeight: 800, color: '#f4f5f8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{dev.name}</span>
           <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.06em', color: '#565e6c', flexShrink: 0 }}>{dev.device_type.toUpperCase()}</span>
-          <button onClick={() => handleDetach(dev)} onPointerDown={stop} style={{ ...smallBtnStyle(32), color: '#8a919d', fontSize: 11, fontWeight: 700, padding: '0 8px', width: 'auto' }}>Detach</button>
+          <IconButton icon={UnplugIcon} label="Detach from room" size={32} onClick={() => handleDetach(dev)} stopPropagation />
         </div>
         {/* Stop pointer events on controls so slider drags don't trigger row reorder */}
         <div onPointerDown={stop} style={{ padding: '0 11px 11px' }}>
@@ -1292,7 +1277,7 @@ function RoomPageContent() {
   ) : (
     <>
       <div style={{ fontSize: 12, color: '#7b8290', marginBottom: 12 }}>
-        Drag a row to reorder · tap the gear to edit it.
+        Drag a row to reorder · tap the pencil to edit it.
       </div>
       <Reorder.Group
         axis="y"
@@ -1403,13 +1388,15 @@ function RoomPageContent() {
                   {multiDevice && index === 0 && (
                     <span title="Components without an explicit device build into this device" style={{ color: '#a78bfa', background: 'rgba(167,139,250,0.14)', borderRadius: 999, padding: '4px 9px', fontSize: 11, fontWeight: 800 }}>DEFAULT TARGET</span>
                   )}
-                  <button
+                  <IconButton
+                    icon={EditIcon}
+                    label={`Edit ${d.name}`}
+                    tone="accent"
                     onClick={() => {
                       if (hasPendingChanges && !confirm('You have unsaved changes. Leave without applying?')) return;
-                      router.push(`/devices/view?id=${d.id}`);
+                      router.push(`/devices/view?id=${d.id}&edit=1`);
                     }}
-                    style={{ background: 'transparent', border: '2px solid #3a4150', borderRadius: 10, padding: '7px 13px', color: '#c4b5fd', fontSize: 12.5, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}
-                  >Open device →</button>
+                  />
                 </div>
               </div>
             );
@@ -1443,15 +1430,6 @@ function RoomPageContent() {
         {nameBlock}
         {onlinePill}
         <div style={{ flex: 1 }} />
-        {!isWide && (
-          <button
-            onClick={() => setNavDrawerOpen(true)}
-            aria-label="More pages"
-            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px 6px', color: '#9aa1ad', display: 'flex', alignItems: 'center', flexShrink: 0 }}
-          >
-            <HamburgerIcon />
-          </button>
-        )}
         {isWide && (
           <button onClick={() => {
             if (hasPendingChanges && !confirm('You have unsaved changes. Leave without applying?')) return;
@@ -1507,7 +1485,6 @@ function RoomPageContent() {
 
       {!isWide && <MobileTabBar />}
 
-      <SideDrawer open={navDrawerOpen} onClose={() => setNavDrawerOpen(false)} />
 
       <Modal isOpen={isDeviceOpen} onClose={onDeviceClose}>
         <ModalOverlay />
@@ -1578,11 +1555,13 @@ function RoomPageContent() {
           <>
             <div onClick={() => setEditingId(null)} style={{ position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(8,9,12,0.64)' }} />
             <div style={{
-              position: 'fixed', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', zIndex: 61,
-              width: 344, maxWidth: 'calc(100% - 32px)', maxHeight: '92dvh', overflowY: 'auto',
-              background: '#15171d', border: '2px solid #2c313c', borderRadius: 18, padding: 20,
-              boxShadow: '0 26px 70px rgba(0,0,0,0.6)',
+              position: 'fixed', zIndex: 61, overflowY: 'auto',
+              background: '#15171d', border: '2px solid #2c313c',
+              ...(isWide
+                ? { top: '50%', left: '50%', transform: 'translate(-50%, -50%)', width: 360, maxWidth: 'calc(100% - 32px)', maxHeight: '92dvh', borderRadius: 18, padding: 20, boxShadow: '0 26px 70px rgba(0,0,0,0.6)' }
+                : { left: 0, right: 0, bottom: 0, maxHeight: '94dvh', borderBottom: 'none', borderRadius: '22px 22px 0 0', padding: '8px 16px calc(18px + env(safe-area-inset-bottom, 0px))' }),
             }}>
+              {!isWide && <div style={{ width: 40, height: 5, borderRadius: 999, background: '#373d49', margin: '6px auto 14px' }} />}
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18 }}>
                 <span style={{ width: 44, height: 44, borderRadius: 12, background: editDraft.color, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                   <TypeGlyph type={editDraft.type} stroke="#16181f" size={22} />
@@ -1618,21 +1597,6 @@ function RoomPageContent() {
                 <option value="ac">Air Conditioner</option>
                 <option value="tv">Television</option>
               </select>
-
-              {/* Device assignment — only relevant when the room has several devices */}
-              {multiDevice && (
-                <>
-                  <label style={labelStyle}>DEVICE</label>
-                  <select
-                    value={editDraft.deviceId}
-                    onChange={e => setEditDraft(d => ({ ...d, deviceId: e.target.value }))}
-                    style={{ ...fieldStyle, marginBottom: 16, cursor: 'pointer' }}
-                  >
-                    <option value="">Default ({roomDevices[0]?.name ?? 'first device'})</option>
-                    {roomDevices.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-                  </select>
-                </>
-              )}
 
               {/* Sensor type — above pin so protocol can hide the pin row */}
               {(editDraft.type === 'sensor' || editDraft.type === 'gauge') && (
@@ -1705,22 +1669,6 @@ function RoomPageContent() {
                       placeholder="e.g. 10" style={{ ...fieldStyle }} />
                   </div>
                 </div>
-              )}
-
-              {editDraft.type === 'toggle' && (
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, color: '#c6cad4', fontSize: 13, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={editDraft.activeLow}
-                    onChange={e => setEditDraft(d => ({ ...d, activeLow: e.target.checked }))} />
-                  Active-low (ON drives the pin LOW)
-                </label>
-              )}
-
-              {supportsStartup(editDraft.type) && (
-                <StartupScheduleEditor
-                  type={editDraft.type}
-                  value={editDraft.startup}
-                  onChange={s => setEditDraft(d => ({ ...d, startup: s }))}
-                />
               )}
 
               {/* SHTC3 I²C config */}
@@ -1804,33 +1752,66 @@ function RoomPageContent() {
                 </>
               )}
 
-              {editDraft.type === 'gauge' && (
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, color: '#c6cad4', fontSize: 13, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={editDraft.trackHistory} onChange={e => setEditDraft(d => ({ ...d, trackHistory: e.target.checked }))} />
-                  Track values over time (history chart in dashboard)
-                </label>
-              )}
-
-              <label style={labelStyle}>ACCENT COLOR</label>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
-                {ACCENT_PALETTE.map(clr => {
-                  const selected = editDraft.color === clr;
-                  return (
-                    <button
-                      key={clr}
-                      onClick={() => setEditDraft(d => ({ ...d, color: clr }))}
-                      aria-label={clr}
-                      style={{
-                        width: 44, height: 44, borderRadius: '50%', background: 'transparent', cursor: 'pointer', padding: 0,
-                        border: `2px solid ${selected ? '#fff' : 'transparent'}`,
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      }}
+              <Advanced summary={[
+                multiDevice && (editDraft.deviceId ? roomDevices.find(d => d.id === editDraft.deviceId)?.name : 'Default device'),
+                editDraft.type === 'toggle' && editDraft.activeLow && 'Active-low',
+                'Colour',
+              ].filter(Boolean).join(' · ')}>
+                {/* Device assignment — only relevant when the room has several devices */}
+                {multiDevice && (
+                  <>
+                    <label style={labelStyle}>DEVICE</label>
+                    <select
+                      value={editDraft.deviceId}
+                      onChange={e => setEditDraft(d => ({ ...d, deviceId: e.target.value }))}
+                      style={{ ...fieldStyle, marginBottom: 16, cursor: 'pointer' }}
                     >
-                      <span style={{ width: 30, height: 30, borderRadius: '50%', background: clr, display: 'block' }} />
-                    </button>
-                  );
-                })}
-              </div>
+                      <option value="">Default ({roomDevices[0]?.name ?? 'first device'})</option>
+                      {roomDevices.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                    </select>
+                  </>
+                )}
+                {editDraft.type === 'toggle' && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, color: '#c6cad4', fontSize: 13, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={editDraft.activeLow}
+                      onChange={e => setEditDraft(d => ({ ...d, activeLow: e.target.checked }))} />
+                    Active-low (ON drives the pin LOW)
+                  </label>
+                )}
+                {supportsStartup(editDraft.type) && (
+                  <StartupScheduleEditor
+                    type={editDraft.type}
+                    value={editDraft.startup}
+                    onChange={s => setEditDraft(d => ({ ...d, startup: s }))}
+                  />
+                )}
+                {editDraft.type === 'gauge' && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, color: '#c6cad4', fontSize: 13, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={editDraft.trackHistory} onChange={e => setEditDraft(d => ({ ...d, trackHistory: e.target.checked }))} />
+                    Track values over time (history chart in dashboard)
+                  </label>
+                )}
+                <label style={labelStyle}>ACCENT COLOR</label>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+                  {ACCENT_PALETTE.map(clr => {
+                    const selected = editDraft.color === clr;
+                    return (
+                      <button
+                        key={clr}
+                        onClick={() => setEditDraft(d => ({ ...d, color: clr }))}
+                        aria-label={clr}
+                        style={{
+                          width: 44, height: 44, borderRadius: '50%', background: 'transparent', cursor: 'pointer', padding: 0,
+                          border: `2px solid ${selected ? '#fff' : 'transparent'}`,
+                          display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        }}
+                      >
+                        <span style={{ width: 30, height: 30, borderRadius: '50%', background: clr, display: 'block' }} />
+                      </button>
+                    );
+                  })}
+                </div>
+              </Advanced>
 
             </div>
           </>

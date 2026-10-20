@@ -193,16 +193,34 @@ const theme = extendTheme({
         }),
       },
     },
+    // On phones every modal is a bottom sheet: full width, rising from the
+    // bottom edge with a grab handle, as tall as its content up to the screen.
     Modal: {
       baseStyle: () => ({
+        dialogContainer: {
+          alignItems: { base: 'flex-end', md: 'center' },
+        },
         dialog: {
           bg: '#15171d',
           border: '2px solid #2c313c',
           boxShadow: 'none',
+          my: { base: 0, md: '3.75rem' },
+          mx: { base: 0, md: 4 },
+          borderRadius: { base: '22px 22px 0 0', md: '14px' },
+          borderBottomWidth: { base: 0, md: '2px' },
+          maxH: { base: '94dvh', md: 'calc(100dvh - 7.5rem)' },
+          pb: { base: 'env(safe-area-inset-bottom, 0px)', md: 0 },
+          _before: {
+            content: '""', display: { base: 'block', md: 'none' }, flexShrink: 0,
+            w: '40px', h: '5px', borderRadius: 'full', bg: '#373d49', mx: 'auto', mt: '8px',
+          },
         },
         header: { color: '#ffffff' },
-        body: { color: '#e8eaf0' },
+        body: { color: '#e8eaf0', overflowY: 'auto' },
       }),
+      sizes: {
+        md: { dialog: { maxW: { base: '100%', md: 'md' } } },
+      },
     },
   },
 });
