@@ -15,7 +15,7 @@ use crate::commands::{
 };
 use crate::db::{DbPool, build_pool, run_migrations};
 use crate::devices::ingest::Incoming;
-use crate::health::{health_overview_api, health_summary_api, restart_device_api};
+use crate::health::{health_overview_api, restart_device_api};
 use crate::devices::{
     control_led_api, get_readings_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api,
 };
@@ -273,7 +273,6 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/devices/{id}/restart", web::post().to(restart_device_api))
         // Home health
         .route("/home-health", web::get().to(health_overview_api))
-        .route("/home-health/summary", web::get().to(health_summary_api))
         // OTA
         .route(
             "/devices/{id}/ota/build",

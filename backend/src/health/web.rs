@@ -25,23 +25,6 @@ pub async fn health_overview_api(pool: web::Data<DbPool>, req: HttpRequest) -> H
     }
 }
 
-/// GET /home-health/summary — open issue counts for the nav badge and the
-/// dashboard banner. Cheap: reads what the monitor last recorded.
-pub async fn health_summary_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
-    let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
-    match super::db::summary(conn, &user.id) {
-        Ok(s) => HttpResponse::Ok().json(s),
-        Err(e) => {
-            log::error!("[health] summary for user={}: {e}", user.id);
-            HttpResponse::InternalServerError().finish()
-        }
-    }
-}
-
 /// POST /devices/{id}/restart — asks the device to reboot. Firmware that sends
 /// the health heartbeat handles it; older firmware ignores it.
 pub async fn restart_device_api(

@@ -433,12 +433,11 @@ Attempts are reserved before the Argon2 check, so parallel guesses count.
 | `GET` | `/devices/{id}/ota` | Get OTA status + events |
 | `GET` | `/firmware/{build_id}/binary` | Download firmware artifact |
 
-### Home health
+### Device health
 
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/home-health` | All devices (ESP32 + integrations) with status/vitals, open issues by severity |
-| `GET` | `/home-health/summary` | Open issue counts (nav badge, dashboard banner) |
 | `POST` | `/devices/{id}/restart` | Ask a device to reboot |
 
 ### Commands (Scenes)
@@ -487,7 +486,7 @@ home/{userId}/
     {componentKey}/{field}   # AC sub-fields: power, temp, mode, fan, swing
     status                   # "online" on connect; broker publishes "offline" (last will)
     health                   # Heartbeat JSON every 60 s: rssi, uptime, heap, min_heap, reset
-    restart                  # Reboot request (Home health page)
+    restart                  # Reboot request (devices page)
     ping / pong              # Liveness heartbeat
     fw                       # Firmware version report
     ota/cmd                  # OTA manifest (backend -> device)

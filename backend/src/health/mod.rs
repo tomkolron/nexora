@@ -4,15 +4,15 @@
 //! Ingest feeds observations (status / heartbeat / any message from a device)
 //! into `device_health` and `device_events`. A monitor thread pings devices
 //! that have gone quiet, marks the ones that stopped answering offline, and
-//! re-evaluates every user's home once a minute, so the open issues (and the
-//! badge built on them) are current even when nobody has the app open.
+//! re-evaluates every user's home once a minute, so the open issues on the
+//! devices page are current even when nobody has the app open.
 
 pub mod db;
 pub mod models;
 pub mod rules;
 pub mod web;
 
-pub use web::{health_overview_api, health_summary_api, restart_device_api};
+pub use web::{health_overview_api, restart_device_api};
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration as StdDuration, Instant};
@@ -453,7 +453,7 @@ mod tests {
             ("error", Some(Severity::Critical))
         );
 
-        // The badge reads what the evaluation recorded.
+        // The stored counts match what the evaluation recorded.
         assert_eq!(db::summary(&mut c, "u1").unwrap(), o.summary);
     }
 

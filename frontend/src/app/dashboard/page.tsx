@@ -8,7 +8,6 @@ import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
 import DraggableRoom from '@/components/DraggableRoom';
 import HomeCommands from '@/components/HomeCommands';
-import { HealthBanner } from '@/components/HomeHealth';
 import { useIsWide } from '@/hooks/useIsWide';
 import {
   DeviceDashboard, getDeviceDashboard, getTemplate, listAllIntegrationDevices,
@@ -349,7 +348,6 @@ export default function DashboardPage() {
         <div style={{ minHeight: '100dvh' }}>
           <NavBar />
           <div style={{ padding: 24 }}>
-            <HealthBanner />
             {homeLayout('wide')}
             {rooms.length === 0 && emptyState}
           </div>
@@ -364,7 +362,6 @@ export default function DashboardPage() {
             overflowY: 'auto',
             padding: 'calc(20px + env(safe-area-inset-top, 0px)) 16px calc(18px + env(safe-area-inset-bottom, 0px))',
           }}>
-            <HealthBanner />
             {homeLayout('narrow')}
             {rooms.length === 0 && <div style={{ paddingTop: homeCommands.length ? 0 : 16 }}>{emptyState}</div>}
           </div>

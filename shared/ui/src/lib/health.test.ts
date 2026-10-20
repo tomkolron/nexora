@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { attentionCount, formatUptime, issuesKey, parseUtc, signalBars, timeAgo } from './health';
+import { formatUptime, parseUtc, signalBars, timeAgo } from './health';
 
-describe('home health helpers', () => {
+describe('device health helpers', () => {
   it('buckets signal strength like the backend labels it', () => {
     expect(signalBars(-50)).toBe(4);
     expect(signalBars(-67)).toBe(3);
@@ -31,14 +31,5 @@ describe('home health helpers', () => {
     expect(formatUptime(5400)).toBe('1h 30m');
     expect(formatUptime(93_784)).toBe('1d 2h');
     expect(formatUptime(null)).toBe('—');
-  });
-
-  it('only counts issues worth interrupting for', () => {
-    expect(attentionCount(undefined)).toBe(0);
-    expect(attentionCount({ critical: 1, warning: 2, info: 5 })).toBe(3);
-  });
-
-  it('keys an issue set independently of order', () => {
-    expect(issuesKey([{ id: 'b' }, { id: 'a' }])).toBe(issuesKey([{ id: 'a' }, { id: 'b' }]));
   });
 });

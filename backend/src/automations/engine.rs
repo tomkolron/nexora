@@ -332,6 +332,7 @@ mod tests {
             device_id: "d".into(),
             suffix: suffix.into(),
             payload: payload.into(),
+            retained: false,
         }
     }
 

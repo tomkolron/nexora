@@ -691,9 +691,11 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
   if (suffix == "ota/cmd") { if (_ota) _ota->handleCommand(msg); return; }
   if (suffix == "debug") { publishSystemInfo(); return; }
   if (suffix == "restart") {
-    // From the Home health page. Not retained, so a reconnect can't replay it.
+    // From the devices page. Not retained, so a reconnect can't replay it.
+    // A warm restart comes back to the saved state, so flush a pending save.
     Serial.println("[nexora] restart requested");
     publishLog("restarting on request");
+    persistStates();
     delay(200);
     ESP.restart();
     return;

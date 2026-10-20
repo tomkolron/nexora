@@ -451,7 +451,6 @@ static ROUTES: &[Route] = &[
         Authed
     ),
     r!("GET", "/home-health", "/home-health", Authed),
-    r!("GET", "/home-health/summary", "/home-health/summary", Authed),
     r!(
         "POST",
         "/devices/{id}/ota/build",

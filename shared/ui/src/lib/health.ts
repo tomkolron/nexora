@@ -1,12 +1,11 @@
 'use client';
 
 /**
- * Home health: every device's connectivity and vitals plus the issues the
- * backend diagnosed (backend/src/health). The backend re-evaluates each home
- * every minute, so the summary badge is current even if nobody opened the app.
+ * Device health: every device's connectivity and vitals plus the issues the
+ * backend diagnosed (backend/src/health), shown on the devices page. The
+ * backend re-evaluates each home every minute.
  */
 
-import useSWR from 'swr';
 import { api } from './api';
 
 export type Severity = 'critical' | 'warning' | 'info';
@@ -68,33 +67,10 @@ export const getHealthOverview = async (): Promise<HealthOverview> => {
   return res.data;
 };
 
-export const getHealthSummary = async (): Promise<HealthSummary> => {
-  const res = await api.get('/home-health/summary');
-  return res.data;
-};
-
 /** Ask a device to reboot (firmware with the health heartbeat only). */
 export const restartDevice = async (deviceId: string): Promise<void> => {
   await api.post(`/devices/${deviceId}/restart`);
 };
-
-/** How often the badge refreshes; the backend evaluates once a minute. */
-export const SUMMARY_REFRESH_MS = 60_000;
-
-/** Open-issue counts for the nav badge and dashboard banner. Shared SWR key,
- *  so every component that shows it costs one request. */
-export const useHealthSummary = () => {
-  const { data, mutate } = useSWR<HealthSummary>('/home-health/summary', getHealthSummary, {
-    refreshInterval: SUMMARY_REFRESH_MS,
-    shouldRetryOnError: false,
-    revalidateOnFocus: true,
-  });
-  return { summary: data, refresh: mutate };
-};
-
-/** Issues worth interrupting the user for (info items only show on the page). */
-export const attentionCount = (s: HealthSummary | undefined): number =>
-  s ? s.critical + s.warning : 0;
 
 export const SEVERITY_RANK: Record<Severity, number> = { critical: 2, warning: 1, info: 0 };
 
@@ -172,8 +148,3 @@ export const ACTION_LABEL: Record<HealthAction, string> = {
   open_room: 'Open room',
 };
 
-/** Stable key for a set of issues, so a dismissed banner returns only when
- *  something new appears. */
-export function issuesKey(issues: Pick<HealthIssue, 'id'>[]): string {
-  return issues.map(i => i.id).sort().join(',');
-}

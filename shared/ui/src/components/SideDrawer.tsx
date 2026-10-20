@@ -9,7 +9,6 @@ const NAV_ITEMS = [
   { href: '/rooms', label: 'Rooms' },
   { href: '/devices', label: 'Devices' },
   { href: '/integrations', label: 'Integrations' },
-  { href: '/health', label: 'Home health' },
   { href: '/download', label: 'Download' },
   { href: '/profile', label: 'Profile' },
 ];
@@ -28,7 +27,6 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
   const pathname = usePathname();
   const router = useRouter();
   const [loading, setLoading] = useState(false);
-  const { summary } = useHealthSummary();
 
   const handleSignOut = async () => {
     if (loading) return;
@@ -83,7 +81,7 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
                 href={item.href}
                 onClick={onClose}
                 style={{
-                  display: 'flex', alignItems: 'center', padding: '13px 20px',
+                  display: 'block', padding: '13px 20px',
                   fontSize: 15, fontWeight: active ? 800 : 700,
                   color: active ? '#a78bfa' : '#c6cad4',
                   textDecoration: 'none',
@@ -92,7 +90,6 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
                }}
               >
                 {item.label}
-                {item.href === '/health' && <HealthBadge summary={summary} />}
               </NextLink>
             );
           })}

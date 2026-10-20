@@ -59,8 +59,7 @@ async fn a_weak_device_shows_up_with_its_vitals_and_an_issue() {
     assert_eq!(issue["severity"], "critical");
     assert!(issue["suggestion"].as_str().unwrap().contains("Wi-Fi"));
 
-    let (_, s) = send(&app, "GET", "/home-health/summary", As::Bearer(&a), None).await;
-    assert_eq!(s, json!({"critical": 1, "warning": 0, "info": 0}));
+    assert_eq!(o["summary"], json!({"critical": 1, "warning": 0, "info": 0}));
 
     // Nothing of A's leaks to B.
     let b = ctx.user("bob");
@@ -114,6 +113,7 @@ async fn deleting_a_device_clears_its_issues() {
     )
     .await;
     assert!((200..300).contains(&status));
-    let (_, s) = send(&app, "GET", "/home-health/summary", As::Bearer(&a), None).await;
-    assert_eq!(s, json!({"critical": 0, "warning": 0, "info": 0}));
+    let (_, o) = send(&app, "GET", "/home-health", As::Bearer(&a), None).await;
+    assert_eq!(o["summary"], json!({"critical": 0, "warning": 0, "info": 0}));
+    assert_eq!(o["issues"], json!([]));
 }
