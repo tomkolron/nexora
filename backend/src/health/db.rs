@@ -759,7 +759,7 @@ mod tests {
         let second = sync_issues(&mut c, "u1", &[worse], t(5)).unwrap();
         assert_eq!(
             second[0],
-            (first[0].0.clone(), t(0)),
+            (first[0].0.clone(), t(0), false),
             "same issue, still first seen at t0"
         );
         assert_eq!(
