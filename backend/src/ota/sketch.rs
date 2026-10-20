@@ -204,34 +204,67 @@ fn aux_ac_parts(c: &Value) -> Parts {
     let pass = c.get("auxPassword").and_then(|v| v.as_str()).unwrap_or("");
     let region = c.get("auxRegion").and_then(|v| v.as_str()).unwrap_or("usa");
 
+    // The worker owns the cloud client: it keeps the login fresh while idle,
+    // renews it when the cloud rejects it, retries the newest command for a
+    // short while if the cloud is unreachable, and reports the link state on
+    // `<key>/cloud` ("ok", or "<reason>: <detail>") plus the device log.
     let global = format!(
         "// ── AUX AC: {key} ────────────────────────────────────────────────────────────────
 struct _AuxAcCmd_{key} {{ int power, temp, mode, fan, vswing, hswing; }};
 static NexoraAuxCloud _auxAc_{key}(\"{email}\", \"{pass}\", \"{region}\");
 static QueueHandle_t  _auxAcQ_{key} = nullptr;
-static bool           _auxAcReady_{key} = false;
+
+static void _auxAcReport_{key}() {{
+  static String _last;
+  NexoraAuxResult _r = _auxAc_{key}.result();
+  String _s = _r == NexoraAuxResult::Ok ? String(\"ok\")
+            : String(nexoraAuxResultName(_r)) + \": \" + _auxAc_{key}.lastError();
+  if (_s == _last) return;
+  _last = _s;
+  dev.postState(\"{key}/cloud\", _s);
+  dev.postLog(\"[AuxAC:{key}] cloud \" + _s);
+}}
 
 static void _auxAcWorker_{key}(void*) {{
-  while (WiFi.status() != WL_CONNECTED) {{ vTaskDelay(500 / portTICK_PERIOD_MS); }}
-  for (int _i = 0; _i < 3 && !_auxAcReady_{key}; _i++) {{
-    if (_auxAc_{key}.begin()) {{ _auxAcReady_{key} = true; }}
-    else {{ vTaskDelay(3000 / portTICK_PERIOD_MS); }}
-  }}
-  if (!_auxAcReady_{key}) Serial.println(\"[AuxAC:{key}] unavailable \u{2014} WiFi/creds ok?\");
-  _AuxAcCmd_{key} _cmd;
+  const uint32_t _idleMs = 30000, _retryMs = 5000, _giveUpMs = 120000;
+  bool _wifi = false, _pending = false;
+  uint32_t _pendingSince = 0;
+  _AuxAcCmd_{key} _cmd, _next;
   for (;;) {{
-    if (xQueueReceive(_auxAcQ_{key}, &_cmd, portMAX_DELAY) != pdTRUE) continue;
-    if (!_auxAcReady_{key}) continue;
+    if (WiFi.status() != WL_CONNECTED) {{ _wifi = false; vTaskDelay(500 / portTICK_PERIOD_MS); continue; }}
+    if (!_wifi) {{ _wifi = true; _auxAc_{key}.resetBackoff(); }} // retry at once after a reconnect
+    bool _ok = _auxAc_{key}.ensureSession();                    // logs in / renews when due
+    _auxAcReport_{key}();
+    // Wake on a command, or periodically to keep the session fresh / retry.
+    uint32_t _wait = _pending ? _retryMs : _idleMs;
+    // The queue is one deep and overwritten, so this is always the newest state.
+    if (xQueueReceive(_auxAcQ_{key}, &_next, _wait / portTICK_PERIOD_MS) == pdTRUE) {{
+      _cmd = _next; _pending = true; _pendingSince = millis();
+      _ok = _auxAc_{key}.ensureSession();
+    }}
+    if (!_pending || !_ok) {{
+      if (_pending && millis() - _pendingSince >= _giveUpMs) {{
+        _pending = false;
+        dev.postLog(\"[AuxAC:{key}] command dropped, cloud unavailable: \" + _auxAc_{key}.lastError());
+      }}
+      continue;
+    }}
     bool _vs = (_cmd.vswing == 1 || _cmd.vswing == 3);
     bool _hs = (_cmd.hswing == 2 || _cmd.hswing == 3);
-    _auxAc_{key}.setState(_cmd.power, _cmd.temp / 10.0f,
-                          _cmd.mode, _cmd.fan, _vs, _hs);
+    if (_auxAc_{key}.setState(_cmd.power, _cmd.temp / 10.0f, _cmd.mode, _cmd.fan, _vs, _hs)) {{
+      _pending = false;
+    }} else if (millis() - _pendingSince >= _giveUpMs) {{
+      _pending = false;
+      dev.postLog(\"[AuxAC:{key}] command failed: \" + _auxAc_{key}.lastError());
+    }}
+    _auxAcReport_{key}();
   }}
 }}"
     );
 
     let setup = format!(
-        "  _auxAcQ_{key} = xQueueCreate(8, sizeof(_AuxAcCmd_{key}));
+        "  // One slot, overwritten: each command is the whole AC state, so the newest wins.
+  _auxAcQ_{key} = xQueueCreate(1, sizeof(_AuxAcCmd_{key}));
   xTaskCreate(_auxAcWorker_{key}, \"auxac_{key}\", 16384, NULL, 1, NULL);"
     );
 
@@ -246,7 +279,7 @@ static void _auxAcWorker_{key}(void*) {{
     int _sw   = (s.swing == \"Vertical\" || s.swing == \"Both\") ? 1 : 0;
     int _sh   = (s.swing == \"Horizontal\" || s.swing == \"Both\") ? 2 : 0;
     _AuxAcCmd_{key} _c = {{ s.power == \"ON\" ? 1 : 0, s.temp * 10, _mode, _fan, _sw, _sh }};
-    xQueueSend(_auxAcQ_{key}, &_c, 0);
+    xQueueOverwrite(_auxAcQ_{key}, &_c);
   }});"
     );
 
@@ -949,6 +982,28 @@ mod tests {
         let out = sync(&seed, &generate_regions(&one), is_structural);
         assert!(!out.contains("dev.addDimmer"), "removed component gone");
         assert!(out.contains("dev.addToggle(\"led\", 4"), "kept component stays");
+    }
+
+    #[test]
+    fn aux_ac_worker_keeps_its_cloud_session_alive() {
+        let c = cfg(json!([{
+            "type": "ac", "key": "ac", "acProtocol": "aux_cloud",
+            "auxEmail": "me@example.com", "auxPassword": "pw", "auxRegion": "eu",
+        }]));
+        let out = render(&c);
+        assert!(out.contains("#include \"NexoraAuxCloud.h\""));
+        assert!(out.contains(r#"_auxAc_ac("me@example.com", "pw", "eu")"#));
+        // Not a one-shot begin(): the worker re-establishes the session itself,
+        // wakes up while idle to renew it, and resets the backoff after Wi-Fi returns.
+        assert!(out.contains("_auxAc_ac.ensureSession()"));
+        assert!(out.contains("_auxAc_ac.resetBackoff()"));
+        assert!(!out.contains("portMAX_DELAY"), "worker must not block forever on the queue");
+        // Latest command wins by construction: a one-slot queue that's overwritten.
+        assert!(out.contains("_auxAcQ_ac = xQueueCreate(1, "));
+        assert!(out.contains("xQueueOverwrite(_auxAcQ_ac, &_c);"));
+        // Failures are reported, not swallowed.
+        assert!(out.contains(r#"dev.postState("ac/cloud", _s)"#));
+        assert!(needs_aux_cloud(&c));
     }
 }
 

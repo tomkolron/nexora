@@ -40,6 +40,7 @@ class TuyaPlugin(IntegrationPlugin):
     id = "tuya"
     name = "Tuya / SmartLife"
     description = "SmartLife, Teckin, Gosund, Feit, Treatlife and 400+ Tuya-based brands"
+    requires = ("tuya_iot",)
     credentials_fields = [
         CredentialField("access_id", "Access ID", placeholder="From iot.tuya.com → Cloud → Project"),
         CredentialField("access_secret", "Access Secret", secret=True, placeholder="From iot.tuya.com → Cloud → Project"),

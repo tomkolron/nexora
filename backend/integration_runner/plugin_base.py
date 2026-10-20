@@ -1,3 +1,4 @@
+import importlib.util
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
@@ -25,6 +26,19 @@ class IntegrationPlugin(ABC):
     name: str
     description: str
     credentials_fields: list[CredentialField]
+    # Optional Python modules the plugin imports lazily. When one is missing the
+    # plugin is still listed, but marked unavailable instead of failing on connect.
+    requires: tuple[str, ...] = ()
+
+    def missing_requirements(self) -> list[str]:
+        return [m for m in self.requires if importlib.util.find_spec(m) is None]
+
+    def missing_fields(self, config: dict[str, Any]) -> list[CredentialField]:
+        """Required credential fields that are absent or blank in `config`."""
+        return [
+            f for f in self.credentials_fields
+            if f.required and not str(config.get(f.key) or "").strip()
+        ]
 
     @abstractmethod
     async def validate(self, config: dict[str, str]) -> None:

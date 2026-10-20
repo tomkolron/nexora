@@ -8,6 +8,10 @@ import { getCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link';
 import { storeSessionToken, getSessionToken } from '@/lib/mobileSession';
 import { setupTauriMutations } from '@/lib/localMutations';
 import { useGetUser } from '@/lib/api';
+import { mutate } from 'swr';
+import {
+  GOOGLE_LINK_CODE_PREFIX, GOOGLE_LINK_RESULT_EVENT, SIGNED_IN_EVENT, completeGoogleLink, takeReturnPath,
+} from '@nexora/ui/lib/auth';
 import { useMqtt } from '@/hooks/useMqtt';
 
 // Wire up local-first mutation adapter once at module load.
@@ -62,7 +66,19 @@ export default function TauriInit() {
 
     const syncTimer = window.setInterval(() => runSync('poll'), SYNC_INTERVAL_MS);
 
+    // Email + password sign-in stores the token itself (shared LoginSignup).
+    const onSignedIn = () => runSync('initial');
+    window.addEventListener(SIGNED_IN_EVENT, onSignedIn);
+
     async function handleCode(code: string) {
+      if (code.startsWith(GOOGLE_LINK_CODE_PREFIX)) {
+        // Connect Google (from the profile): finished with this app's own
+        // session, never by signing in.
+        const result = await completeGoogleLink(code);
+        router.replace(takeReturnPath() ?? '/profile');
+        window.dispatchEvent(new CustomEvent(GOOGLE_LINK_RESULT_EVENT, { detail: result }));
+        return;
+      }
       const baseCandidates: string[] = [];
       if (apiBase) baseCandidates.push(apiBase);
       if (apiBase && apiBase.includes('localhost')) {
@@ -93,7 +109,9 @@ export default function TauriInit() {
               console.info('[auth] exchange succeeded via', base);
               // Initial sync in the background — don't block navigation.
               runSync('initial', base);
-              router.replace('/dashboard');
+              // New session (possibly a newly linked Google): refetch the user.
+              mutate('/users/me');
+              router.replace(takeReturnPath() ?? '/dashboard');
               return;
             }
             console.error('[auth] exchange response without token', base);
@@ -137,6 +155,7 @@ export default function TauriInit() {
 
     return () => {
       window.clearInterval(syncTimer);
+      window.removeEventListener(SIGNED_IN_EVENT, onSignedIn);
       runSyncRef.current = null;
       unlistenOAuth.then((fn) => fn());
       unlistenDeepLink.then((fn) => fn());

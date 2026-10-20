@@ -13,11 +13,17 @@ import { useIsWide } from '@/hooks/useIsWide';
 import {
   createTemplate, deleteTemplate, listDevices, listTemplates, Template, updateDevice,
 } from '@/lib/api';
+import { apiErrorMessage } from '@nexora/ui/lib/apiError';
 
 export default function RoomsPage() {
   const [rooms, setRooms] = useState<Template[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [deviceCounts, setDeviceCounts] = useState<Record<string, number>>({});
   const [name, setName] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
+  const [deleting, setDeleting] = useState(false);
   const [deletingRoom, setDeletingRoom] = useState<Template | null>(null);
   const router = useRouter();
   const { isOpen, onOpen, onClose } = useDisclosure();
@@ -25,7 +31,18 @@ export default function RoomsPage() {
 
   const isWide = useIsWide(560);
 
-  const loadRooms = () => listTemplates().then(setRooms);
+  const loadRooms = async () => {
+    try {
+      const [tmpl, devs] = await Promise.all([listTemplates(), listDevices().catch(() => [])]);
+      setRooms(tmpl);
+      const counts: Record<string, number> = {};
+      for (const d of devs) if (d.template_id) counts[d.template_id] = (counts[d.template_id] ?? 0) + 1;
+      setDeviceCounts(counts);
+      setLoadError('');
+    } catch (e) {
+      setLoadError(apiErrorMessage(e, 'Could not load your rooms'));
+    }
+  };
 
   useEffect(() => {
     loadRooms().finally(() => setLoading(false));
@@ -37,11 +54,18 @@ export default function RoomsPage() {
   }, []);
 
   const handleCreate = async () => {
-    if (!name.trim()) return;
-    const template = await createTemplate(name.trim());
-    setName('');
-    onClose();
-    router.push(`/rooms/view?id=${template.id}`);
+    if (!name.trim() || creating) return;
+    setCreating(true); setCreateError('');
+    try {
+      const template = await createTemplate(name.trim());
+      setName('');
+      onClose();
+      router.push(`/rooms/view?id=${template.id}`);
+    } catch (e) {
+      setCreateError(apiErrorMessage(e, 'Could not create the room'));
+    } finally {
+      setCreating(false);
+    }
   };
 
   const handleDelete = async (id: string) => {
@@ -55,19 +79,37 @@ export default function RoomsPage() {
 
   const confirmDelete = async () => {
     if (!deletingRoom) return;
-    await handleDelete(deletingRoom.id);
-    onDeleteClose();
-    setDeletingRoom(null);
+    setDeleting(true);
+    try {
+      await handleDelete(deletingRoom.id);
+      onDeleteClose();
+      setDeletingRoom(null);
+    } catch (e) {
+      alert(apiErrorMessage(e, 'Could not delete the room'));
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const content = loading ? (
     <Text color="#6f7787">Loading…</Text>
+  ) : loadError && rooms.length === 0 ? (
+    <div style={{ padding: '18px 20px', border: '2px solid #3a1e1e', borderRadius: 12, background: '#1b1217' }}>
+      <p style={{ color: '#ef7a6e', margin: '0 0 12px', fontSize: 14 }}>{loadError}</p>
+      <button onClick={() => { setLoading(true); loadRooms().finally(() => setLoading(false)); }} style={{
+        background: '#a78bfa', color: '#0e0f13', border: 'none', borderRadius: 10,
+        padding: '8px 16px', fontSize: 13, fontWeight: 700, cursor: 'pointer',
+      }}>Retry</button>
+    </div>
   ) : rooms.length === 0 ? (
     <div style={{
       padding: '64px 24px', border: '2px dashed #2c313c',
       borderRadius: 12, textAlign: 'center',
     }}>
-      <p style={{ color: '#9aa1ad', margin: '0 0 12px', fontSize: 15 }}>No rooms yet.</p>
+      <p style={{ color: '#9aa1ad', margin: '0 0 6px', fontSize: 15, fontWeight: 700 }}>No rooms yet</p>
+      <p style={{ color: '#6f7787', margin: '0 auto 14px', fontSize: 13, maxWidth: 340 }}>
+        A room groups the lights, sensors and other controls you see on the dashboard.
+      </p>
       <button onClick={onOpen} style={{
         background: '#a78bfa', color: '#0e0f13', border: 'none', borderRadius: 10,
         padding: '10px 20px', fontSize: 14, fontWeight: 700, cursor: 'pointer',
@@ -90,8 +132,10 @@ export default function RoomsPage() {
             <p style={{ fontWeight: 800, fontSize: 15, color: '#ffffff', margin: '0 0 4px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {r.name}
             </p>
-            <p style={{ fontSize: 11, color: '#6f7787', margin: 0, fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {r.id}
+            <p style={{ fontSize: 12, color: '#6f7787', margin: 0 }}>
+              {deviceCounts[r.id]
+                ? `${deviceCounts[r.id]} device${deviceCounts[r.id] === 1 ? '' : 's'}`
+                : 'No devices yet'}
             </p>
           </div>
           <div style={{ padding: '0 12px 12px', display: 'flex', gap: 8 }}>
@@ -122,7 +166,7 @@ export default function RoomsPage() {
           <NavBar />
           <div style={{ padding: 24 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-              <span style={{ fontSize: 20, fontWeight: 800, color: '#ffffff' }}>Rooms</span>
+              <span style={{ fontSize: 22, fontWeight: 800, color: '#ffffff' }}>Rooms</span>
               <button onClick={onOpen} style={{
                 background: '#a78bfa', color: '#0e0f13', border: 'none', borderRadius: 10,
                 padding: '9px 18px', fontSize: 14, fontWeight: 700, cursor: 'pointer',
@@ -141,7 +185,7 @@ export default function RoomsPage() {
             padding: 'calc(24px + env(safe-area-inset-top, 0px)) 16px calc(18px + env(safe-area-inset-bottom, 0px))',
           }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <span style={{ fontSize: 15, fontWeight: 800, color: '#ffffff' }}>Rooms</span>
+              <span style={{ fontSize: 19, fontWeight: 800, color: '#ffffff' }}>Rooms</span>
               <button onClick={onOpen} style={{
                 background: '#a78bfa', color: '#0e0f13', border: 'none', borderRadius: 8,
                 padding: '7px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer',
@@ -172,9 +216,10 @@ export default function RoomsPage() {
                 autoFocus
               />
             </FormControl>
+            {createError && <Text color="#ef7a6e" fontSize="sm" mt={3}>{createError}</Text>}
           </ModalBody>
           <ModalFooter>
-            <Button colorScheme="blue" mr={3} onClick={handleCreate} isDisabled={!name.trim()}>Create</Button>
+            <Button colorScheme="purple" mr={3} onClick={handleCreate} isLoading={creating} isDisabled={!name.trim()}>Create</Button>
             <Button variant="ghost" onClick={onClose}>Cancel</Button>
           </ModalFooter>
         </ModalContent>
@@ -194,7 +239,7 @@ export default function RoomsPage() {
             </p>
           </ModalBody>
           <ModalFooter>
-            <Button colorScheme="red" mr={3} onClick={confirmDelete}>Delete</Button>
+            <Button colorScheme="red" mr={3} onClick={confirmDelete} isLoading={deleting}>Delete</Button>
             <Button variant="ghost" onClick={onDeleteClose}>Cancel</Button>
           </ModalFooter>
         </ModalContent>

@@ -66,9 +66,10 @@ export default function StartupScheduleEditor({
     <div style={sectionStyle}>
       <label style={labelStyle}>WHEN IT POWERS ON</label>
       <p style={helpStyle}>
-        Checked once at boot, in order — the first window that contains the
-        current time wins. Baked into the firmware, so it works with the network
-        down.
+        Checked when the power comes back, in order — the first window that
+        contains the current time wins. Baked into the firmware, so it works
+        with the network down. A restart that keeps the power on, like a
+        firmware update, leaves the output as it was.
       </p>
 
       {value.rules.map((rule, i) => {

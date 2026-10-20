@@ -1,5 +1,5 @@
 'use client';
-import { Suspense, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import {
   Box, Button, Checkbox, FormControl, FormLabel, HStack, Input,
   Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter,
@@ -12,15 +12,14 @@ import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
 import { parseComponentColor } from '@/components/DeviceWidget';
 import {
-  BoardInfo, ComponentType, IntegrationDevice, ManagedDevice, TemplateComponent, TemplateWithComponents,
+  ComponentType, IntegrationDevice, ManagedDevice, TemplateComponent, TemplateWithComponents,
   User, assignIntegrationDeviceRoom, buildFirmware, createComponent, createDevice, deleteComponent,
-  getDeviceDashboard, getTemplate, listBoards, listDevices, listRoomIntegrationDevices,
+  getDeviceDashboard, getTemplate, listDevices, listRoomIntegrationDevices,
   reorderIntegrationDevices, resolveComponentDevice,
   sendIntegrationDeviceCommand, sortRoomDevices, triggerOta,
   updateComponent, updateDevice, updateTemplate, useGetUser,
 } from '@/lib/api';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
-import SketchPanel from '@/components/SketchPanel';
 import SideDrawer, { HamburgerIcon } from '@/components/SideDrawer';
 import { useMqtt } from '@/hooks/useMqtt';
 import { useDeviceTransport } from '@/lib/transport';
@@ -33,17 +32,6 @@ import { useIsWide } from '@/hooks/useIsWide';
 
 function slugify(s: string) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'component';
-}
-
-// Shared toolbar-button style for the code editor controls.
-function pill(active: boolean, activeColor = '#5ed0c5'): CSSProperties {
-  return {
-    background: active ? '#1c2e2b' : '#1b1e26',
-    border: `2px solid ${active ? activeColor : '#2c313c'}`,
-    color: active ? activeColor : '#9aa1ad',
-    borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 700,
-    cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap',
-  };
 }
 
 type GaugePreset = 'percentage' | 'temperature' | 'range';
@@ -354,9 +342,6 @@ function buildComponentUpdate(draft: EditDraftState, original: TemplateComponent
   };
 }
 
-/** How often an open debug panel asks the device for its system info. */
-const DEBUG_POLL_MS = 30_000;
-
 function RoomPageContent() {
   const searchParams = useSearchParams();
   const id = searchParams.get('id') ?? '';
@@ -372,8 +357,10 @@ function RoomPageContent() {
   }, []);
 
   const tabParam = searchParams.get('tab');
-  const tab: 'layout' | 'devices' | 'code' = tabParam === 'code' ? 'code' : tabParam === 'devices' ? 'devices' : 'layout';
-  const setTab = (t: 'layout' | 'devices' | 'code') =>
+  // `tab=code` is an old link from when firmware code lived here; it now
+  // lives on each device's page, which the Devices tab links to.
+  const tab: 'layout' | 'devices' = tabParam === 'devices' || tabParam === 'code' ? 'devices' : 'layout';
+  const setTab = (t: 'layout' | 'devices') =>
     router.push(`/rooms/view?id=${id}&tab=${t === 'layout' ? 'edit' : t}`, { scroll: false });
 
   const [data, setData] = useState<TemplateWithComponents | null>(null);
@@ -425,8 +412,6 @@ function RoomPageContent() {
 
   const isWide = useIsWide(560);
 
-  const [debugLogs, setDebugLogs] = useState<string[]>([]);
-  const [showDebug, setShowDebug] = useState(false);
   const { isOpen: isCompOpen, onOpen: onCompOpen, onClose: onCompClose } = useDisclosure();
   const { isOpen: isDeviceOpen, onOpen: onDeviceOpen, onClose: onDeviceClose } = useDisclosure();
   // ── OTA: one run per device, so multi-device rooms build & deploy in parallel ──
@@ -470,15 +455,13 @@ function RoomPageContent() {
   const runOta = async (targets?: ManagedDevice[]) => {
     const devs = targets ?? roomDevices;
     if (devs.length === 0 || otaBusy) return;
-    // Persist any unsaved editor changes for the device being edited so the
-    // server compiles exactly what's on screen.
-    if (codeDevice && sketchSaveRef.current && devs.some(d => d.id === codeDevice.id)) {
-      await sketchSaveRef.current();
-    }
     await Promise.all(devs.map(async dev => {
       setRun(dev.id, { status: 'building' });
       try {
-        const { build_id } = await buildFirmware(dev.id, {});
+        // The backend pushes the update itself once the build succeeds, so it
+        // still happens if this page is closed mid-build. Offline devices get
+        // it automatically when they next come online.
+        const { build_id } = await buildFirmware(dev.id, { deploy: statusOf(dev.id) === 'online' });
         setRun(dev.id, { status: 'building', buildId: build_id });
         // Build result arrives via MQTT: home/{userId}/builds/{buildId}
       } catch (e) {
@@ -496,8 +479,10 @@ function RoomPageContent() {
       const msg = messages[`home/${user.id}/builds/${run.buildId}`];
       if (!msg) continue;
       try {
-        const result = JSON.parse(msg) as { status: string; build_id?: string; error?: string; log?: string };
-        if (result.status === 'success' && result.build_id) {
+        const result = JSON.parse(msg) as { status: string; build_id?: string; error?: string; log?: string; deployed?: boolean };
+        if (result.status === 'success' && result.deployed) {
+          setRun(devId, { status: 'deploying', deployedAt: Date.now() });
+        } else if (result.status === 'success' && result.build_id) {
           // Offline devices can't receive the OTA push — showing "updating"
           // for a device that will never come back is misleading, so stop at
           // the build result instead of spinning on a deploy that can't happen.
@@ -767,40 +752,6 @@ function RoomPageContent() {
   const controlEnabledFor = (devId: string | undefined) =>
     Boolean(devId) && (FORCE_CONNECTED || localDevices.has(devId!) || (connected && statusOf(devId!) === 'online'));
 
-  // Which device the ESP32-code tab shows (defaults to the room default device).
-  const [codeDeviceId, setCodeDeviceId] = useState('');
-  const codeDevice = roomDevices.find(d => d.id === codeDeviceId) ?? device;
-
-  // ── Editable firmware source ──────────────────────────────────────────────────
-  // All editor state lives in <SketchPanel> so the room page's frequent MQTT/tick
-  // re-renders can't reset the editor. We only keep the board list (fetched once)
-  // and a ref to the panel's save fn (so Build can persist edits first).
-  const [boards, setBoards] = useState<BoardInfo[]>([]);
-  const sketchSaveRef = useRef<null | (() => Promise<void>)>(null);
-  useEffect(() => { listBoards().then(r => setBoards(r.boards)).catch(() => {}); }, []);
-
-  // Append incoming log messages to the debug panel (keep last 100). Keyed on
-  // the arrival time, not the text, so a repeated message still shows up.
-  const logTopic = user && codeDevice ? `home/${user.id}/devices/${codeDevice.id}/log` : '';
-  const logTs = logTopic ? timestamps[logTopic] : undefined;
-  useEffect(() => {
-    if (!logTopic || !logTs) return;
-    const msg = messages[logTopic];
-    if (!msg) return;
-    const at = new Date(logTs).toLocaleTimeString();
-    setDebugLogs(prev => [...prev.slice(-99), `${at}  ${msg}`]);
-  }, [logTs]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // While the panel is open, ask the device for its system info (firmware,
-  // uptime, heap, WiFi, last reset) now and every 30 s; it answers on /log.
-  useEffect(() => {
-    if (!showDebug || !user || !codeDevice || !connected) return;
-    const ask = () => publish(`home/${user.id}/devices/${codeDevice.id}/debug`, '1');
-    ask();
-    const timer = setInterval(ask, DEBUG_POLL_MS);
-    return () => clearInterval(timer);
-  }, [showDebug, user?.id, codeDevice?.id, connected]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const roomDeviceIds = roomDevices.map(d => d.id).join(',');
   useEffect(() => {
     if (!user || !connected || roomDevices.length === 0) return;
@@ -1026,19 +977,6 @@ function RoomPageContent() {
   const componentsForDevice = (devId: string) =>
     orderedComponents.filter(c => deviceFor(c)?.id === devId);
 
-  // Live OTA state, straight from the selected device's MQTT topics (already subscribed).
-  const fwVersion = user && codeDevice ? messages[`home/${user.id}/devices/${codeDevice.id}/fw`] : undefined;
-  const otaStatusRaw = user && codeDevice ? messages[`home/${user.id}/devices/${codeDevice.id}/ota/status`] : undefined;
-  let otaPhase = '';
-  let otaTargetVersion = '';
-  if (otaStatusRaw) {
-    try {
-      const o = JSON.parse(otaStatusRaw) as { phase?: string; version?: string };
-      otaPhase = o.phase ?? '';
-      otaTargetVersion = o.version ?? '';
-    } catch { /* ignore malformed */ }
-  }
-
   // ── Chrome pieces ─────────────────────────────────────────────────────────
   const isUpdating = Object.values(runs).some(r => r.status === 'deploying');
   const onlineText = multiDevice
@@ -1085,7 +1023,7 @@ function RoomPageContent() {
 
   const tabBar = (
     <div style={{ display: 'flex', gap: 26, padding: isWide ? '0 22px' : '0 16px', borderBottom: '2px solid #21242c' }}>
-      {([['layout', 'Edit layout'], ['devices', 'Devices'], ['code', 'ESP32 code']] as const).map(([key, label]) => {
+      {([['layout', 'Edit layout'], ['devices', 'Devices']] as const).map(([key, label]) => {
         const active = tab === key;
         return (
           <button
@@ -1130,7 +1068,7 @@ function RoomPageContent() {
 
   const deviceCardStyle: React.CSSProperties = {
     background: '#15171d', border: '2px solid #2c313c', borderRadius: 14,
-    padding: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14,
+    padding: 16, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 14,
   };
 
   // ── Desktop grid card ───────────────────────────────────────────────────────
@@ -1407,153 +1345,38 @@ function RoomPageContent() {
     </>
   );
 
-  const codeRun = codeDevice ? runs[codeDevice.id] : undefined;
-  // What the client knows about the device without asking it — the top of the
-  // debug panel, shown even when the device itself is silent.
-  const codeStatus = codeDevice ? deviceStatusOf(codeDevice.id) : 'offline';
-  const codePong = user && codeDevice ? timestamps[`home/${user.id}/devices/${codeDevice.id}/pong`] : undefined;
-  const debugSummary: Array<[string, string]> = codeDevice ? [
-    ['device', `${codeDevice.name} (${codeDevice.id})`],
-    ['status', `${codeStatus}${codePong ? ` · last seen ${Math.round((Date.now() - codePong) / 1000)} s ago` : ' · never seen this session'}`],
-    ['firmware', `${fwVersion ?? 'unknown'}${otaPhase ? ` · last OTA: ${otaPhase}${otaTargetVersion ? ` → ${otaTargetVersion}` : ''}` : ''}`],
-    ['broker', connected ? 'connected' : 'disconnected'],
-  ] : [];
-  const codeTab = !codeDevice ? (
-    <div style={{ padding: 40, border: '2px dashed #2c313c', borderRadius: 12, textAlign: 'center' }}>
-      <div style={{ color: '#c6cad4', fontSize: 15, fontWeight: 800, marginBottom: 6 }}>No device to build for</div>
-      <div style={{ color: '#7b8290', fontSize: 13, marginBottom: 16 }}>Assign an ESP32 device to this room to generate and deploy its firmware.</div>
-      <button onClick={() => setTab('devices')} style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 11, padding: '10px 16px', fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit' }}>Go to devices</button>
-    </div>
-  ) : (
-    <div>
-      {/* Device selector — pick which device's firmware/sketch to inspect */}
-      {multiDevice && (
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
-          {roomDevices.map(d => {
-            const active = d.id === codeDevice.id;
-            const run = runs[d.id];
-            return (
-              <button
-                key={d.id}
-                onClick={() => setCodeDeviceId(d.id)}
-                style={{
-                  display: 'inline-flex', alignItems: 'center', gap: 7,
-                  background: active ? 'rgba(167,139,250,0.13)' : '#1b1e26',
-                  border: `2px solid ${active ? '#a78bfa' : '#2c313c'}`,
-                  color: active ? '#f4f1fd' : '#c6cad4', borderRadius: 10, padding: '8px 13px',
-                  fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
-                }}
-              >
-                <span style={{
-                  width: 7, height: 7, borderRadius: '50%',
-                  background: DEVICE_STATUS_COLOR[deviceStatusOf(d.id)],
-                }} />
-                {d.name}
-                {run && (
-                  <span style={{ fontSize: 10.5, fontWeight: 800, color: run.status === 'error' ? '#ef7a6e' : (run.status === 'done' || run.status === 'built') ? '#6bd089' : '#fbbf24' }}>
-                    {run.status === 'building' ? 'BUILDING' : run.status === 'deploying' ? 'UPDATING' : run.status === 'built' ? 'BUILT' : run.status === 'done' ? 'DONE' : 'FAILED'}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      <SketchPanel
-        key={codeDevice.id}
-        deviceId={codeDevice.id}
-        boards={boards}
-        readOnly={otaBusy}
-        isWide={isWide}
-        saveRef={sketchSaveRef}
-        showDebug={showDebug}
-        onToggleDebug={() => setShowDebug(v => !v)}
-        railTop={
-          <div>
-            <div style={{ fontSize: 12.5, fontWeight: 800, color: '#f4f5f8' }}>
-              Firmware{multiDevice ? ` · ${codeDevice.name}` : ''}
-            </div>
-            <div style={{ fontSize: 11.5, color: '#8a919d', marginTop: 3 }}>
-              Running: <span style={{ color: '#c6cad4', fontWeight: 700 }}>{fwVersion ?? '—'}</span>
-            </div>
-            {otaPhase && (
-              <div style={{ fontSize: 11.5, marginTop: 2, color: otaPhase === 'failed' ? '#ef7a6e' : '#5ed0c5', fontWeight: 700 }}>
-                OTA: {otaPhase}{otaTargetVersion ? ` → ${otaTargetVersion}` : ''}
-              </div>
-            )}
-            <button
-              onClick={() => runOta()}
-              disabled={otaBusy}
-              style={{
-                background: otaBusy ? '#2a2e38' : '#a78bfa',
-                color: otaBusy ? '#6f7787' : '#16181f',
-                border: 'none', borderRadius: 10, padding: '10px 12px', marginTop: 9,
-                fontSize: 13, fontWeight: 800, cursor: otaBusy ? 'not-allowed' : 'pointer',
-                fontFamily: 'inherit', width: '100%',
-              }}
-            >
-              {otaBusy
-                ? (isUpdating ? 'Updating…' : 'Building…')
-                : (multiDevice ? `Build & Update all (${roomDevices.length})` : 'Build & Update')}
-            </button>
-          </div>
-        }
-        belowEditor={
-          <>
-            {codeRun?.log && codeRun.status === 'error' && (
-              <pre style={{
-                marginTop: 10, padding: '10px 12px', borderRadius: 8,
-                background: '#0b0c10', border: '1px solid #2c313c',
-                fontSize: 11, lineHeight: 1.5, color: '#9aa1ad',
-                maxHeight: 220, overflowY: 'auto', whiteSpace: 'pre-wrap',
-                wordBreak: 'break-all', fontFamily: "ui-monospace,'SF Mono',Menlo,monospace",
-              }}>{codeRun.log}</pre>
-            )}
-            {showDebug && (
-              <div style={{ background: '#0b0c10', border: '2px solid #1c2e2b', borderRadius: 12, padding: '12px 16px', marginTop: 10, maxHeight: 200, overflowY: 'auto', fontFamily: "ui-monospace,'SF Mono',Menlo,monospace", fontSize: 11, lineHeight: 1.6 }}>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 6 }}>
-                  <button onClick={() => setDebugLogs([])} style={pill(false)}>Clear</button>
-                </div>
-                <div style={{ color: '#9aa1ad', marginBottom: 8 }}>
-                  {debugSummary.map(([k, v]) => (
-                    <div key={k}><span style={{ color: '#6f7787' }}>{k}</span>  {v}</div>
-                  ))}
-                </div>
-                {debugLogs.length === 0
-                  ? <span style={{ color: '#6f7787' }}>
-                      {codeStatus === 'offline'
-                        ? 'The device is offline, so it cannot report.'
-                        : 'Waiting for the device… Firmware built before system reporting was added stays silent here until it is updated once.'}
-                    </span>
-                  : debugLogs.map((m, i) => <div key={i} style={{ color: '#5ed0c5' }}>{m}</div>)
-                }
-              </div>
-            )}
-          </>
-        }
-      />
-    </div>
-  );
-
   const unassignedDevices = allDevices.filter(d => !d.template_id);
   const devicesTab = (
     <div style={{ maxWidth: 820 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 16 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
         <div>
           <div style={{ fontSize: isWide ? 18 : 16, fontWeight: 800, color: '#fff' }}>Assigned devices</div>
-          <div style={{ fontSize: 13, color: '#7b8290', marginTop: 3 }}>ESP32 devices attached to this room.</div>
+          <div style={{ fontSize: 13, color: '#7b8290', marginTop: 3 }}>ESP32 devices in this room. Open one to see its status, firmware code and updates.</div>
         </div>
-        <button
-          onClick={onDeviceOpen}
-          style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 11, padding: '10px 16px', fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}
-        >+ Add device</button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          {roomDevices.length > 0 && (
+            <button
+              onClick={() => runOta()}
+              disabled={otaBusy || isApplying}
+              title="Rebuild every device's firmware in this room and update the ones that are online"
+              style={{
+                background: 'transparent', border: '2px solid #3a4150', borderRadius: 11, padding: '8px 14px',
+                color: otaBusy || isApplying ? '#6f7787' : '#c4b5fd', fontSize: 13, fontWeight: 800,
+                cursor: otaBusy || isApplying ? 'not-allowed' : 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap',
+              }}
+            >{otaBusy ? 'Updating…' : roomDevices.length > 1 ? `Update all (${roomDevices.length})` : 'Build & Update'}</button>
+          )}
+          <button
+            onClick={onDeviceOpen}
+            style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 11, padding: '10px 16px', fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}
+          >+ Add device</button>
+        </div>
       </div>
 
       {roomDevices.length === 0 ? (
         <div style={{ border: '2px dashed #2c313c', borderRadius: 14, padding: '34px 18px', textAlign: 'center' }}>
           <div style={{ color: '#c6cad4', fontSize: 15, fontWeight: 800, marginBottom: 6 }}>No ESP32 devices assigned</div>
-          <div style={{ color: '#7b8290', fontSize: 13, marginBottom: 16 }}>Add a new device or assign an existing unassigned device to generate ESP32 code for this room.</div>
+          <div style={{ color: '#7b8290', fontSize: 13, marginBottom: 16 }}>Add a new device or assign an unassigned one — the room’s components are built into its firmware.</div>
           <button onClick={onDeviceOpen} style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 11, padding: '10px 16px', fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit' }}>Add device</button>
         </div>
       ) : (
@@ -1563,7 +1386,7 @@ function RoomPageContent() {
             const status = deviceStatusOf(d.id);
             return (
               <div key={d.id} style={deviceCardStyle}>
-                <div style={{ minWidth: 0 }}>
+                <div style={{ minWidth: 0, flex: '1 1 220px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                     <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: DEVICE_STATUS_COLOR[status] }} />
                     <span style={{ color: '#fff', fontSize: 15, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.name}</span>
@@ -1576,9 +1399,18 @@ function RoomPageContent() {
                     {compCount} component{compCount === 1 ? '' : 's'} in firmware
                   </div>
                 </div>
-                {multiDevice && index === 0 && (
-                  <span title="Components without an explicit device build into this device" style={{ color: '#a78bfa', background: 'rgba(167,139,250,0.14)', borderRadius: 999, padding: '4px 9px', fontSize: 11, fontWeight: 800, flexShrink: 0 }}>DEFAULT TARGET</span>
-                )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                  {multiDevice && index === 0 && (
+                    <span title="Components without an explicit device build into this device" style={{ color: '#a78bfa', background: 'rgba(167,139,250,0.14)', borderRadius: 999, padding: '4px 9px', fontSize: 11, fontWeight: 800 }}>DEFAULT TARGET</span>
+                  )}
+                  <button
+                    onClick={() => {
+                      if (hasPendingChanges && !confirm('You have unsaved changes. Leave without applying?')) return;
+                      router.push(`/devices/view?id=${d.id}`);
+                    }}
+                    style={{ background: 'transparent', border: '2px solid #3a4150', borderRadius: 10, padding: '7px 13px', color: '#c4b5fd', fontSize: 12.5, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}
+                  >Open device →</button>
+                </div>
               </div>
             );
           })}
@@ -1664,13 +1496,13 @@ function RoomPageContent() {
 
       {/* Content */}
       {isWide ? (
-        <div style={{ padding: 22 }}>{tab === 'layout' ? layoutTab : tab === 'devices' ? devicesTab : codeTab}</div>
+        <div style={{ padding: 22 }}>{tab === 'layout' ? layoutTab : devicesTab}</div>
       ) : (
         <div style={{
           flex: 1,
           overflowY: 'auto',
           padding: 'calc(16px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px))',
-        }}>{tab === 'layout' ? layoutTab : tab === 'devices' ? devicesTab : codeTab}</div>
+        }}>{tab === 'layout' ? layoutTab : devicesTab}</div>
       )}
 
       {!isWide && <MobileTabBar />}

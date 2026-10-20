@@ -66,6 +66,11 @@ pub struct BuildBody {
     pub wifi_ssid: Option<String>,
     pub wifi_pass: Option<String>,
     pub version: Option<String>,
+    /// Push the build over the air as soon as it compiles. Done here rather
+    /// than by the client so the update still happens if the page that asked
+    /// for it is closed or navigated away from mid-build.
+    #[serde(default)]
+    pub deploy: bool,
 }
 
 fn build_config_json(
@@ -380,6 +385,7 @@ pub async fn build_firmware_api(
     let dev_id = device_id.clone();
     let bid = build_id.clone();
     let uid = user_id.clone();
+    let deploy = body.deploy;
 
     tokio::spawn(async move {
         let topic = format!("home/{uid}/builds/{bid}");
@@ -453,6 +459,7 @@ pub async fn build_firmware_api(
 
         let artifact_str = artifact.to_string_lossy().to_string();
 
+        let mut deployed = false;
         if let Ok(mut c) = pool_bg.get() {
             db::finish_build(
                 &mut c,
@@ -464,7 +471,18 @@ pub async fn build_firmware_api(
                 Some(&logs),
             )
             .ok();
-            state::publish(&mut c, &mqtt_bg, &uid, &dev_id).await;
+            if deploy {
+                match db::get_build(&mut c, &bid).ok().flatten() {
+                    Some(build) => match deploy_build(&mut c, &mqtt_bg, &uid, &dev_id, &build).await {
+                        Ok(_) => deployed = true,
+                        Err(e) => log::error!("[ota] deploy after build failed device={dev_id}: {e}"),
+                    },
+                    None => log::error!("[ota] build {bid} vanished before deploy"),
+                }
+            }
+            if !deployed {
+                state::publish(&mut c, &mqtt_bg, &uid, &dev_id).await;
+            }
         }
 
         let payload = json!({
@@ -473,6 +491,7 @@ pub async fn build_firmware_api(
             "version": version,
             "sha256": sha,
             "size": size,
+            "deployed": deployed,
         })
         .to_string();
         mqtt_bg
@@ -745,9 +764,9 @@ pub async fn trigger_ota_api(
     if build.device_id != device_id || build.user_id != user.id {
         return HttpResponse::Forbidden().finish();
     }
-    let (Some(sha), Some(size)) = (build.sha256.clone(), build.size) else {
+    if build.sha256.is_none() || build.size.is_none() {
         return HttpResponse::BadRequest().json(json!({"error": "build has no artifact"}));
-    };
+    }
     let artifact_on_disk = build
         .artifact_path
         .as_deref()
@@ -758,6 +777,27 @@ pub async fn trigger_ota_api(
             .json(json!({"error": "build artifact no longer on disk — rebuild first"}));
     }
 
+    match deploy_build(conn, mqtt.get_ref(), &user.id, &device_id, &build).await {
+        Ok(url) => HttpResponse::Ok().json(json!({"ok": true, "version": build.version, "url": url})),
+        Err(e) => {
+            log::error!("MQTT publish failed: {e}");
+            HttpResponse::InternalServerError().json(json!({"error": "publish failed"}))
+        }
+    }
+}
+
+/// Sends `build` (a successful build with its artifact on disk) to the device
+/// over the air and records it as the device's target. Returns the download URL.
+async fn deploy_build(
+    conn: &mut diesel::SqliteConnection,
+    mqtt: &AsyncClient,
+    user_id: &str,
+    device_id: &str,
+    build: &super::models::FirmwareBuild,
+) -> Result<String, String> {
+    let (Some(sha), Some(size)) = (build.sha256.clone(), build.size) else {
+        return Err("build has no artifact".into());
+    };
     let url = format!(
         "{}/firmware/{}/binary?token={}",
         firmware_base_url().trim_end_matches('/'),
@@ -769,36 +809,14 @@ pub async fn trigger_ota_api(
         "build_id": build.id, "version": build.version, "url": url,
         "sha256": sha, "size": size, "signature": "", "expires": expires,
     });
-    let topic = format!("home/{}/devices/{}/ota/cmd", user.id, device_id);
-
-    match mqtt
-        .publish(
-            &topic,
-            QoS::AtLeastOnce,
-            false,
-            manifest.to_string().as_bytes(),
-        )
+    let topic = format!("home/{user_id}/devices/{device_id}/ota/cmd");
+    mqtt.publish(&topic, QoS::AtLeastOnce, false, manifest.to_string().as_bytes())
         .await
-    {
-        Ok(_) => {
-            db::set_target(conn, &device_id, &build.version).ok();
-            db::insert_event(
-                conn,
-                &device_id,
-                &user.id,
-                &build.version,
-                "triggered",
-                Some(&url),
-            )
-            .ok();
-            state::publish(conn, mqtt.get_ref(), &user.id, &device_id).await;
-            HttpResponse::Ok().json(json!({"ok": true, "version": build.version, "url": url}))
-        }
-        Err(e) => {
-            log::error!("MQTT publish failed: {e}");
-            HttpResponse::InternalServerError().json(json!({"error": "publish failed"}))
-        }
-    }
+        .map_err(|e| e.to_string())?;
+    db::set_target(conn, device_id, &build.version).ok();
+    db::insert_event(conn, device_id, user_id, &build.version, "triggered", Some(&url)).ok();
+    state::publish(conn, mqtt, user_id, device_id).await;
+    Ok(url)
 }
 
 // ── Status ─────────────────────────────────────────────────────────────────────

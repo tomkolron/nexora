@@ -14,6 +14,9 @@
 #include "NexoraSchedule.h"
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
+#include <vector>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 namespace nexora {
 
@@ -70,6 +73,13 @@ public:
   // whenever the app's debug panel asks for it (a "debug" message).
   void publishSystemInfo();
 
+  // Thread-safe variants of publishState()/publishLog() for code running on
+  // its own FreeRTOS task (e.g. a cloud-AC worker): PubSubClient may only be
+  // touched from loop(), so these queue the message and loop() sends it once
+  // the broker is connected. Bounded — the oldest entries go when it's full.
+  void postState(const String& key, const String& value, bool retain = true);
+  void postLog(const String& msg);
+
   PubSubClient& mqtt() { return _client; }
   const DeviceOptions& options() const { return _opts; }
 
@@ -97,6 +107,18 @@ public:
   // True once a command for `key` has arrived from MQTT, LAN or a button.
   bool userCommanded(const String& key) const;
 
+  // True when `key` was put back to its pre-restart state at boot. Such a
+  // component is held against the startup schedule, like a user command: a
+  // firmware update or a crash is not a power cut, and must not change what
+  // the output is doing.
+  bool restoredAtBoot(const String& key) const;
+
+  // Write any not-yet-saved component state to NVS now. State is saved a
+  // moment after each change (NEXORA_STATE_PERSIST_DELAY_MS) to spare the flash
+  // during a dimmer drag; anything that restarts the device on purpose — OTA,
+  // re-provisioning — calls this first so the debounce window is not lost.
+  void persistStates();
+
   // Enable HTTP-over-MQTT bridge mode. Call before begin().
   // The device will forward HTTP requests arriving on bridge/req to local LAN
   // devices and publish the response back on bridge/res.
@@ -120,10 +142,17 @@ private:
   bool actuate(const Component& c, size_t idx, const String& value);
   int  indexOf(const String& key) const; // -1 when unknown
   void republishStates();
+  // Drive components back to the state saved in NVS and hold them against the
+  // startup schedule. Warm resets only — see begin().
+  void restoreStates();
+  // The one writer of _lastState: records the change and schedules a save.
+  void setLastState(size_t idx, const String& value);
 
   void echoAc(const Component& c, const AcState& s);
   void readSensors();
   float readSensor(const Component& c);
+
+  void flushOutbox();         // sends what postState()/postLog() queued
 
   void setLed(bool on);
   void updateStatusLed();
@@ -151,13 +180,25 @@ private:
   NexoraLan*       _lan = nullptr;
   NexoraSchedule*  _schedule = nullptr;
   NexoraPresence*  _presence = nullptr; // idle until the backend sends presence/cfg
+  struct Outgoing { String key; String value; bool retain; bool log; };
+  std::vector<Outgoing> _outbox;            // guarded by _outboxLock
+  SemaphoreHandle_t _outboxLock = nullptr;
   PhysicalButton   _buttons[NEXORA_MAX_COMPONENTS];
   size_t           _buttonCount = 0;
   // Parallel to _components. _lastState is the value last driven onto the
   // hardware — republished on every MQTT (re)connect so the dashboard reflects
-  // states applied while the broker was unreachable, e.g. by a startup rule.
+  // states applied while the broker was unreachable, e.g. by a startup rule —
+  // and saved to NVS so the next boot can drive it again (restoreStates()).
   String           _lastState[NEXORA_MAX_COMPONENTS];
   bool             _userCommanded[NEXORA_MAX_COMPONENTS] = {};
+  bool             _restored[NEXORA_MAX_COMPONENTS] = {};
+  // NVS persistence of _lastState: a change marks it dirty, loop() writes it
+  // once things have been quiet for NEXORA_STATE_PERSIST_DELAY_MS. _savedStates
+  // is what NVS holds, so a change that lands back where it started (or a boot
+  // restore) costs no flash write.
+  bool             _statesDirty = false;
+  uint32_t         _statesDirtyMs = 0;
+  String           _savedStates;
   // Resolved credentials — NVS values (from BLE provisioning) take priority over
   // compiled-in opts; all populated in begin() before startWifi() is called.
   String           _wifiSsid;

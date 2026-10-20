@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useRef, type MutableRefObject } from 'react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { rememberLocalFirstUserId, setupIndexedDbMutations, syncIndexedDbNow } from '@/lib/indexedDbMutations';
 import { useGetUser } from '@/lib/api';
+import { takeReturnPath } from '@nexora/ui/lib/auth';
 import { useMqtt } from '@/hooks/useMqtt';
 
 const SYNC_INTERVAL_MS = 15_000;
@@ -15,9 +16,19 @@ export default function WebLocalFirstInit() {
   const { user } = useGetUser();
   const runSyncRef = useRef<(() => void) | null>(null);
 
+  const router = useRouter();
+
   useEffect(() => {
     if (user?.id) rememberLocalFirstUserId(user.id);
   }, [user?.id]);
+
+  // Google sign-in always lands on /dashboard; continue to wherever the
+  // sign-in was started from (e.g. Profile → "Sign in again").
+  useEffect(() => {
+    if (!user || pathname !== '/dashboard') return;
+    const next = takeReturnPath();
+    if (next) router.replace(next);
+  }, [user, pathname, router]);
 
   useEffect(() => {
     let syncing = false;
