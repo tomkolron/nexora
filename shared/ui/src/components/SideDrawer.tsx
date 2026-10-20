@@ -2,13 +2,16 @@
 import { useState } from 'react';
 import NextLink from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { clearSessionToken, isNative } from '@/lib/mobileSession';
+import { isNative } from '@/lib/mobileSession';
+import { signOut } from '../lib/auth';
 
 const NAV_ITEMS = [
+  { href: '/automations', label: 'Automations' },
   { href: '/rooms', label: 'Rooms' },
   { href: '/devices', label: 'Devices' },
   { href: '/integrations', label: 'Integrations' },
   { href: '/download', label: 'Download' },
+  { href: '/profile', label: 'Profile' },
 ];
 
 // The native app has no download page (it is the download); it has Settings
@@ -17,8 +20,6 @@ const NATIVE_NAV_ITEMS = [
   ...NAV_ITEMS.filter(item => item.href !== '/download'),
   { href: '/settings', label: 'Settings' },
 ];
-
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
 
 export function HamburgerIcon({ color = '#9aa1ad' }: { color?: string }) {
   return (
@@ -40,12 +41,7 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
     setLoading(true);
     try {
       onClose();
-      if (isNative()) {
-        await clearSessionToken();
-        router.replace('/login');
-      } else {
-        window.location.href = `${API_BASE_URL}/auth/signout`;
-      }
+      await signOut(router);
     } finally {
       setLoading(false);
     }

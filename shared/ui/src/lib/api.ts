@@ -13,8 +13,12 @@ export const api = axios.create({
   withCredentials: true,
 });
 
-// On native, inject the stored Bearer token instead of relying on cookies
+// On native, inject the stored Bearer token instead of relying on cookies.
+// Native requests also go without credentials: otherwise the webview would
+// store the session cookie sign-in responses set, which native sign-out
+// can't clear (it's httpOnly).
 api.interceptors.request.use(async (config: import('axios').InternalAxiosRequestConfig) => {
+  config.withCredentials = !isNative();
   if (isNative()) {
     const token = await getSessionToken();
     if (token) config.headers.Authorization = `Bearer ${token}`;
@@ -36,6 +40,10 @@ export type User = {
   mqtt_port: number;
   mqtt_tls: boolean;
   mqtt_url?: string;
+  /** Naive UTC timestamp (no zone suffix) of account creation. */
+  created_at: string;
+  /** How this account can sign in. */
+  auth_methods: { google: boolean; password: boolean };
 };
 
 export const useGetUser = () => {
@@ -50,7 +58,8 @@ export const useGetUser = () => {
           // trailingSlash: true (Next static export) means the URL can be
           // '/login/' as well as '/login' — compare loosely or this reloads
           // to '/login' while already there, forever.
-          if (typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') !== '/login') {
+          const path = typeof window !== 'undefined' ? window.location.pathname.replace(/\/+$/, '') : '';
+          if (typeof window !== 'undefined' && path !== '/login' && path !== '/signup') {
             window.location.replace('/login');
           }
         }
@@ -237,12 +246,11 @@ export const getDeviceReadings = async (deviceId: string, topic: string, since: 
 
 // ── Integrations ──────────────────────────────────────────────────────────────
 
+/** As listed by the backend — credentials are never sent back to the client. */
 export type Integration = {
   id: string;
-  user_id: string;
   kind: string;
   name: string;
-  config: string;
   status: 'pending' | 'connected' | 'error';
   error: string | null;
   created_at: string;
@@ -263,6 +271,9 @@ export type IntegrationPlugin = {
   id: string;
   name: string;
   description: string;
+  /** False when the integration runner lacks this plugin's library; it can't be connected. */
+  available?: boolean;
+  unavailable_reason?: string | null;
   credentials_fields: {
     key: string;
     label: string;
@@ -282,9 +293,11 @@ export const listIntegrations = async (): Promise<Integration[]> => {
   return res.data;
 };
 
+/** Credentials are validated before saving; devices are discovered right away,
+ *  and `status`/`error` say whether that first discovery worked. */
 export const createIntegration = async (body: {
   kind: string; name: string; config: Record<string, string>;
-}): Promise<{ id: string }> => {
+}): Promise<{ id: string; status: Integration['status']; error: string | null; device_count: number }> => {
   const res = await api.post('/integrations', body);
   return res.data;
 };
@@ -345,11 +358,12 @@ export type FirmwareBuild = {
 };
 
 /** Generate the firmware from the device's component config and compile it.
+ *  With `deploy`, the backend pushes it over the air as soon as it compiles.
  *  wifi_ssid/wifi_pass may be omitted when bleProv is true — the device will
  *  enter BLE provisioning mode on first boot to receive credentials wirelessly. */
 export const buildFirmware = async (
   deviceId: string,
-  input: { wifi_ssid?: string; wifi_pass?: string; version?: string },
+  input: { wifi_ssid?: string; wifi_pass?: string; version?: string; deploy?: boolean },
 ): Promise<FirmwareBuild> => {
   const res = await api.post(`/devices/${deviceId}/ota/build`, input);
   return res.data;

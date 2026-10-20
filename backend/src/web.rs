@@ -4,11 +4,18 @@ use actix_web::{App, HttpResponse, HttpServer, http, web};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, TlsConfiguration, Transport};
 
 use crate::auth_codes::PendingCodes;
+use crate::automations::{
+    create_automation_api, create_person_api, delete_automation_api, delete_person_api,
+    get_settings_api, list_automations_api, list_neighbors_api, list_people_api, put_settings_api,
+    run_automation_api, set_automation_enabled_api, update_automation_api, update_person_api,
+};
+use crate::automations::engine::ScanReport;
 use crate::commands::{
     create_command_api, delete_command_api, list_commands_api, update_command_api,
 };
 use crate::db::{DbPool, build_pool, run_migrations};
 use crate::devices::ingest::Incoming;
+use crate::health::{health_overview_api, restart_device_api};
 use crate::devices::{
     control_led_api, get_readings_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api,
 };
@@ -30,7 +37,12 @@ use crate::templates::{
     update_device_api, update_template_api,
 };
 use crate::sync::web::{changes_api, push_api, snapshot_api};
-use crate::users::{exchange_code, get_user_api, google_auth_callback, google_auth_start, signout};
+use crate::login_throttle::LoginThrottle;
+use crate::users::google_link::GoogleLinks;
+use crate::users::{
+    change_password, complete_google_link, exchange_code, get_user_api, google_auth_callback, google_auth_start,
+    google_link_intent, login, revoke_sessions, signout, signup, update_profile,
+};
 
 async fn health(pool: web::Data<DbPool>) -> HttpResponse {
     // Verify DB connectivity: try to get a connection from the pool.
@@ -58,6 +70,8 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     }
 
     let pending_codes = web::Data::new(PendingCodes::new());
+    let login_throttle = web::Data::new(LoginThrottle::new());
+    let google_links = web::Data::new(GoogleLinks::new());
 
     // Rate limit: max ~10 requests/minute per client IP on auth endpoints.
     let auth_governor = GovernorConfigBuilder::default()
@@ -92,6 +106,8 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     let (mqtt_client, mut eventloop) = AsyncClient::new(mqtt_options, 10);
     let subscriber = mqtt_client.clone();
     let ingest = crate::devices::ingest::start(mqtt_client.clone());
+    // Timers + presence rules; scan reports are routed to it, not to ingest.
+    let presence = crate::automations::engine::start(pool.clone(), mqtt_client.clone());
 
     tokio::spawn(async move {
         loop {
@@ -102,8 +118,13 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
                 Ok(Event::Incoming(Packet::Publish(msg))) => {
                     // Parse and queue only — the DB work happens on the ingest
                     // thread so a slow write can never stall the keepalive.
-                    if let Some(m) = Incoming::parse(&msg.topic, &msg.payload) {
-                        ingest.push(m);
+                    if let Some(mut m) = Incoming::parse(&msg.topic, &msg.payload) {
+                        m.retained = msg.retain;
+                        if let Some(report) = ScanReport::parse(&m) {
+                            presence.push(report);
+                        } else {
+                            ingest.push(m);
+                        }
                     }
                 }
                 Ok(_) => {}
@@ -136,6 +157,9 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
 
     // Start background integration polling (every 30 s)
     crate::integrations::start_polling(pool.clone());
+
+    // Home health: ping quiet devices, detect outages, diagnose (every minute).
+    crate::health::start(pool.clone(), mqtt_client.clone());
 
     let mqtt_data = web::Data::new(mqtt_client);
 
@@ -171,22 +195,33 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .app_data(web::Data::new(pool.clone()))
             .app_data(mqtt_data.clone())
             .app_data(pending_codes.clone())
+            .app_data(login_throttle.clone())
+            .app_data(google_links.clone())
             .app_data(web::PayloadConfig::new(16 * 1024 * 1024)) // firmware uploads (~1MB)
-            // Auth — rate-limited (OAuth initiation and callback only)
+            // Auth — rate-limited per client IP (OAuth and password sign-in).
             .service(
                 web::scope("/auth")
                     .wrap(Governor::new(&auth_governor))
-                    .route("/google", web::get().to(google_auth_start))
-                    .route("/google/login", web::get().to(google_auth_start))
-                    .route("/google/signup", web::get().to(google_auth_start))
-                    .route("/google/callback", web::get().to(google_auth_callback))
-                    .route("/signout", web::get().to(signout)),
+                    .configure(configure_auth),
             )
             .configure(configure_api)
     })
     .bind((host, port))?
     .run()
     .await
+}
+
+/// Routes of the `/auth` scope. `start_server` wraps them in the per-IP rate
+/// limiter; password guessing is additionally throttled per account
+/// (`LoginThrottle`).
+pub fn configure_auth(cfg: &mut web::ServiceConfig) {
+    cfg.route("/google", web::get().to(google_auth_start))
+        .route("/google/login", web::get().to(google_auth_start))
+        .route("/google/signup", web::get().to(google_auth_start))
+        .route("/google/callback", web::get().to(google_auth_callback))
+        .route("/signup", web::post().to(signup))
+        .route("/login", web::post().to(login))
+        .route("/signout", web::get().to(signout));
 }
 
 /// Every API route except the rate-limited `/auth` scope, which needs the
@@ -201,6 +236,14 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/exchange", web::get().to(exchange_code))
         // Users
         .route("/users/me", web::get().to(get_user_api))
+        .route("/users/me", web::put().to(update_profile))
+        .route("/users/me/password", web::post().to(change_password))
+        .route("/users/me/sessions/revoke", web::post().to(revoke_sessions))
+        .route("/users/me/google/link", web::post().to(google_link_intent))
+        .route(
+            "/users/me/google/link/complete",
+            web::post().to(complete_google_link),
+        )
         .route("/devices/led", web::post().to(control_led_api))
         // Templates
         .route("/templates", web::get().to(list_templates_api))
@@ -227,6 +270,9 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
             web::post().to(decommission_device_api),
         )
         .route("/devices/{id}/readings", web::get().to(get_readings_api))
+        .route("/devices/{id}/restart", web::post().to(restart_device_api))
+        // Home health
+        .route("/home-health", web::get().to(health_overview_api))
         // OTA
         .route(
             "/devices/{id}/ota/build",
@@ -259,6 +305,22 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/commands", web::post().to(create_command_api))
         .route("/commands/{id}", web::put().to(update_command_api))
         .route("/commands/{id}", web::delete().to(delete_command_api))
+        // Automations (timers + presence rules). /automations/settings is
+        // registered before /automations/{id} so it isn't taken for an id.
+        .route("/automations", web::get().to(list_automations_api))
+        .route("/automations", web::post().to(create_automation_api))
+        .route("/automations/settings", web::get().to(get_settings_api))
+        .route("/automations/settings", web::put().to(put_settings_api))
+        .route("/automations/{id}", web::put().to(update_automation_api))
+        .route("/automations/{id}", web::delete().to(delete_automation_api))
+        .route("/automations/{id}/enabled", web::put().to(set_automation_enabled_api))
+        .route("/automations/{id}/run", web::post().to(run_automation_api))
+        // Presence (people whose phones drive arrive / leave rules)
+        .route("/presence/people", web::get().to(list_people_api))
+        .route("/presence/people", web::post().to(create_person_api))
+        .route("/presence/people/{id}", web::put().to(update_person_api))
+        .route("/presence/people/{id}", web::delete().to(delete_person_api))
+        .route("/presence/neighbors", web::get().to(list_neighbors_api))
         // Integrations
         .route("/integrations/plugins", web::get().to(list_plugins_api))
         .route(

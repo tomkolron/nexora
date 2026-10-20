@@ -1,0 +1,265 @@
+'use client';
+
+// A device's firmware: editable sketch (with "Sync components"), Build & Update
+// over the air, and the live device log. Lives on the device page — it used to
+// be the room page's "ESP32 code" tab, which mixed per-device code into the
+// room's layout editor.
+
+import { useEffect, useRef, useState } from 'react';
+import {
+  BoardInfo, ManagedDevice, User, buildFirmware, listBoards, triggerOta,
+} from '@/lib/api';
+import { activeOta, otaStateTopic } from '@/lib/otaState';
+import { apiErrorMessage } from '../lib/apiError';
+import SketchPanel from './SketchPanel';
+
+const DEBUG_POLL_MS = 30_000;
+
+type OtaRun = {
+  // 'built' = compiled successfully but the device is offline, so deploy was
+  // skipped rather than showing a misleading "updating" spinner forever.
+  status: 'building' | 'deploying' | 'built' | 'done' | 'error';
+  buildId?: string;
+  error?: string;
+  log?: string;
+  deployedAt?: number;
+};
+
+export interface DeviceFirmwarePanelProps {
+  user: User;
+  device: ManagedDevice;
+  online: boolean;
+  messages: Record<string, string>;
+  timestamps: Record<string, number>;
+  connected: boolean;
+  publish: (topic: string, message: string) => void;
+  isWide: boolean;
+}
+
+export default function DeviceFirmwarePanel({
+  user, device, online, messages, timestamps, connected, publish, isWide,
+}: DeviceFirmwarePanelProps) {
+  const base = `home/${user.id}/devices/${device.id}`;
+
+  const [boards, setBoards] = useState<BoardInfo[]>([]);
+  useEffect(() => { listBoards().then(r => setBoards(r.boards)).catch(() => {}); }, []);
+  // Set by <SketchPanel> so Build can persist unsaved edits before compiling.
+  const sketchSaveRef = useRef<null | (() => Promise<void>)>(null);
+
+  // ── OTA ──────────────────────────────────────────────────────────────────
+  const [ownRun, setOwnRun] = useState<OtaRun | null>(null);
+  // A build/update started elsewhere (another client, or the server's
+  // auto-update) shows here too, from the backend's retained ota/state.
+  const server = activeOta(messages[otaStateTopic(user.id, device.id)]);
+  const ownFinished = ownRun?.status === 'done' || ownRun?.status === 'error';
+  const run: OtaRun | null = ownRun && !(ownFinished && server) ? ownRun : server ? { status: server.phase } : null;
+  const otaBusy = run?.status === 'building' || run?.status === 'deploying';
+
+  const runOta = async () => {
+    if (otaBusy) return;
+    if (sketchSaveRef.current) {
+      try { await sketchSaveRef.current(); } catch { /* SketchPanel shows its own save error */ }
+    }
+    setOwnRun({ status: 'building' });
+    try {
+      // The backend deploys on success, so leaving this tab or page mid-build
+      // doesn't drop the update. An offline device gets it when it reconnects.
+      const { build_id } = await buildFirmware(device.id, { deploy: online });
+      // Build result arrives via MQTT: home/{userId}/builds/{buildId}
+      setOwnRun({ status: 'building', buildId: build_id });
+    } catch (e) {
+      setOwnRun({ status: 'error', error: apiErrorMessage(e, 'Build failed') });
+    }
+  };
+
+  const buildMsg = ownRun?.buildId ? messages[`home/${user.id}/builds/${ownRun.buildId}`] : undefined;
+  useEffect(() => {
+    if (!buildMsg || ownRun?.status !== 'building' || !ownRun.buildId) return;
+    try {
+      const result = JSON.parse(buildMsg) as { status: string; build_id?: string; error?: string; log?: string; deployed?: boolean };
+      if (result.status === 'success' && result.deployed) {
+        setOwnRun({ status: 'deploying', deployedAt: Date.now() });
+      } else if (result.status === 'success' && result.build_id) {
+        if (!online) {
+          setOwnRun({ status: 'built' });
+        } else {
+          setOwnRun({ status: 'deploying', deployedAt: Date.now() });
+          triggerOta(device.id, result.build_id).catch(e =>
+            setOwnRun({ status: 'error', error: apiErrorMessage(e, 'Deploy failed') }));
+        }
+      } else if (result.status === 'failed') {
+        setOwnRun({
+          status: 'error',
+          error: result.error || 'Build failed',
+          log: result.log ? result.log.split('\n').slice(-50).join('\n') : undefined,
+        });
+      }
+    } catch { /* ignore malformed */ }
+  }, [buildMsg]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The device answering a ping after its OTA reboot means the update landed.
+  const pongTs = timestamps[`${base}/pong`];
+  useEffect(() => {
+    if (ownRun?.status === 'deploying' && ownRun.deployedAt && pongTs && pongTs > ownRun.deployedAt) {
+      setOwnRun({ status: 'done' });
+    }
+  }, [pongTs]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // "Done" and "built" are transient confirmations; errors stay until dismissed.
+  useEffect(() => {
+    if (ownRun?.status !== 'done' && ownRun?.status !== 'built') return;
+    const t = setTimeout(() => setOwnRun(r => (r?.status === 'done' || r?.status === 'built') ? null : r), 6000);
+    return () => clearTimeout(t);
+  }, [ownRun?.status]);
+
+  // ── Firmware status + device log ─────────────────────────────────────────
+  const fwVersion = messages[`${base}/fw`];
+  let otaPhase = '';
+  let otaTargetVersion = '';
+  const otaStatusRaw = messages[`${base}/ota/status`];
+  if (otaStatusRaw) {
+    try {
+      const o = JSON.parse(otaStatusRaw) as { phase?: string; version?: string };
+      otaPhase = o.phase ?? '';
+      otaTargetVersion = o.version ?? '';
+    } catch { /* ignore malformed */ }
+  }
+
+  const [showDebug, setShowDebug] = useState(false);
+  const [debugLogs, setDebugLogs] = useState<string[]>([]);
+  // Keyed on the arrival time, not the text, so a repeated message still shows up.
+  const logTs = timestamps[`${base}/log`];
+  useEffect(() => {
+    const msg = messages[`${base}/log`];
+    if (!logTs || !msg) return;
+    const at = new Date(logTs).toLocaleTimeString();
+    setDebugLogs(prev => [...prev.slice(-99), `${at}  ${msg}`]);
+  }, [logTs]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // While the log is open, ask the device for its system info (firmware,
+  // uptime, heap, WiFi, last reset) now and every 30 s; it answers on /log.
+  useEffect(() => {
+    if (!showDebug || !connected) return;
+    const ask = () => publish(`${base}/debug`, '1');
+    ask();
+    const timer = setInterval(ask, DEBUG_POLL_MS);
+    return () => clearInterval(timer);
+  }, [showDebug, base, connected]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const debugSummary: Array<[string, string]> = [
+    ['device', `${device.name} (${device.id})`],
+    ['status', `${online ? 'online' : 'offline'}${pongTs ? ` · last seen ${Math.round((Date.now() - pongTs) / 1000)} s ago` : ' · never seen this session'}`],
+    ['firmware', `${fwVersion ?? 'unknown'}${otaPhase ? ` · last OTA: ${otaPhase}${otaTargetVersion ? ` → ${otaTargetVersion}` : ''}` : ''}`],
+    ['broker', connected ? 'connected' : 'disconnected'],
+  ];
+
+  const mono = "ui-monospace,'SF Mono',Menlo,monospace";
+
+  return (
+    <div>
+      {run && (
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: 9, marginBottom: 12,
+          padding: '9px 12px', borderRadius: 10,
+          background: run.status === 'error' ? 'rgba(239,122,110,0.07)' : 'rgba(94,208,197,0.06)',
+          border: `1px solid ${run.status === 'error' ? '#3a1e1e' : '#1c2e2b'}`,
+        }}>
+          {otaBusy && (
+            <span style={{ width: 12, height: 12, border: '2px solid #4a5268', borderTopColor: '#a78bfa', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.8s linear infinite', flexShrink: 0 }} />
+          )}
+          <span style={{
+            fontSize: 12.5, fontWeight: 700, minWidth: 0,
+            color: run.status === 'error' ? '#ef7a6e' : (run.status === 'done' || run.status === 'built') ? '#6bd089' : '#c6cad4',
+          }}>
+            {run.status === 'building'  ? 'Building firmware…' :
+             run.status === 'deploying' ? 'Device updating…' :
+             run.status === 'built'     ? '✓ Build succeeded — device is offline, so it was not deployed' :
+             run.status === 'done'      ? '✓ Updated' :
+             `Build failed: ${run.error ?? 'unknown error'}`}
+          </span>
+          {run.status === 'error' && (
+            <button
+              onClick={() => setOwnRun(null)}
+              aria-label="Dismiss"
+              style={{ marginLeft: 'auto', background: 'none', border: 'none', color: '#8a919d', cursor: 'pointer', fontSize: 14, padding: '0 4px' }}
+            >✕</button>
+          )}
+        </div>
+      )}
+
+      <SketchPanel
+        key={device.id}
+        deviceId={device.id}
+        boards={boards}
+        readOnly={otaBusy}
+        isWide={isWide}
+        saveRef={sketchSaveRef}
+        showDebug={showDebug}
+        onToggleDebug={() => setShowDebug(v => !v)}
+        railTop={
+          <div>
+            <div style={{ fontSize: 12.5, fontWeight: 800, color: '#f4f5f8' }}>Firmware</div>
+            <div style={{ fontSize: 11.5, color: '#8a919d', marginTop: 3 }}>
+              Running: <span style={{ color: '#c6cad4', fontWeight: 700 }}>{fwVersion ?? '—'}</span>
+            </div>
+            {otaPhase && (
+              <div style={{ fontSize: 11.5, marginTop: 2, color: otaPhase === 'failed' ? '#ef7a6e' : '#5ed0c5', fontWeight: 700 }}>
+                OTA: {otaPhase}{otaTargetVersion ? ` → ${otaTargetVersion}` : ''}
+              </div>
+            )}
+            <button
+              onClick={runOta}
+              disabled={otaBusy}
+              title={online ? undefined : 'The device is offline — the build will be kept and deployed on the next update'}
+              style={{
+                background: otaBusy ? '#2a2e38' : '#a78bfa',
+                color: otaBusy ? '#6f7787' : '#16181f',
+                border: 'none', borderRadius: 10, padding: '10px 12px', marginTop: 9,
+                fontSize: 13, fontWeight: 800, cursor: otaBusy ? 'not-allowed' : 'pointer',
+                fontFamily: 'inherit', width: '100%',
+              }}
+            >
+              {otaBusy ? (run?.status === 'deploying' ? 'Updating…' : 'Building…') : 'Build & Update'}
+            </button>
+          </div>
+        }
+        belowEditor={
+          <>
+            {run?.log && run.status === 'error' && (
+              <pre style={{
+                marginTop: 10, padding: '10px 12px', borderRadius: 8,
+                background: '#0b0c10', border: '1px solid #2c313c',
+                fontSize: 11, lineHeight: 1.5, color: '#9aa1ad',
+                maxHeight: 220, overflowY: 'auto', whiteSpace: 'pre-wrap',
+                wordBreak: 'break-all', fontFamily: mono,
+              }}>{run.log}</pre>
+            )}
+            {showDebug && (
+              <div style={{ background: '#0b0c10', border: '2px solid #1c2e2b', borderRadius: 12, padding: '12px 16px', marginTop: 10, maxHeight: 200, overflowY: 'auto', fontFamily: mono, fontSize: 11, lineHeight: 1.6 }}>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 6 }}>
+                  <button
+                    onClick={() => setDebugLogs([])}
+                    style={{ background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 999, padding: '3px 10px', color: '#9aa1ad', fontSize: 11, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
+                  >Clear</button>
+                </div>
+                <div style={{ color: '#9aa1ad', marginBottom: 8 }}>
+                  {debugSummary.map(([k, v]) => (
+                    <div key={k}><span style={{ color: '#6f7787' }}>{k}</span>  {v}</div>
+                  ))}
+                </div>
+                {debugLogs.length === 0
+                  ? <span style={{ color: '#6f7787' }}>
+                      {online
+                        ? 'Waiting for the device… Firmware built before system reporting was added stays silent here until it is updated once.'
+                        : 'The device is offline, so it cannot report.'}
+                    </span>
+                  : debugLogs.map((m, i) => <div key={i} style={{ color: '#5ed0c5' }}>{m}</div>)
+                }
+              </div>
+            )}
+          </>
+        }
+      />
+    </div>
+  );
+}

@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Box, Button, FormControl, FormLabel, Input, Modal, ModalBody,
   ModalCloseButton, ModalContent, ModalFooter, ModalHeader,
@@ -16,6 +17,7 @@ import {
   useGetUser,
 } from '@/lib/api';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
+import { DeviceIssues, DeviceVitals, healthBorder, useDeviceHealth } from '@/components/DeviceHealth';
 import { useMqtt } from '@/hooks/useMqtt';
 import { DEVICE_STATUS_COLOR, DEVICE_STATUS_LABEL, activeOta, deviceStatus, otaStateTopic, type DeviceStatus } from '@/lib/otaState';
 import { PONG_TIMEOUT_MS, PING_INTERVAL_MS, FORCE_CONNECTED } from '@/lib/deviceConstants';
@@ -36,6 +38,8 @@ export default function DevicesPage() {
   const [intDevices, setIntDevices] = useState<IntegrationDevice[]>([]);
   const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const router = useRouter();
 
   // Create modal
   const { isOpen: isCreateOpen, onOpen: onCreateOpen, onClose: onCreateClose } = useDisclosure();
@@ -68,14 +72,20 @@ export default function DevicesPage() {
   const [confirmLoading, setConfirmLoading] = useState(false);
 
   const isWide = useIsWide();
+  const { overview: health, byId: healthById, refresh: refreshHealth } = useDeviceHealth();
 
   const load = async () => {
-    const [devs, tmpl, intDevs] = await Promise.all([
-      listDevices(), listTemplates(), listAllIntegrationDevices().catch(() => [] as IntegrationDevice[]),
-    ]);
-    setDevices(devs);
-    setRooms(tmpl);
-    setIntDevices(intDevs);
+    try {
+      const [devs, tmpl, intDevs] = await Promise.all([
+        listDevices(), listTemplates(), listAllIntegrationDevices().catch(() => [] as IntegrationDevice[]),
+      ]);
+      setDevices(devs);
+      setRooms(tmpl);
+      setIntDevices(intDevs);
+      setLoadError('');
+    } catch (e) {
+      setLoadError((e as Error).message || 'Could not load devices');
+    }
   };
 
   useEffect(() => { load().finally(() => setLoading(false)); }, []);
@@ -290,11 +300,21 @@ export default function DevicesPage() {
             </button>
           </div>
 
+          <DeviceIssues issues={health?.issues ?? []} onChanged={refreshHealth} />
+
           {loading ? (
             <div style={{ color: '#6f7787' }}>Loading…</div>
+          ) : loadError && devices.length === 0 ? (
+            <div style={{ padding: '18px 20px', border: '2px solid #3a1e1e', borderRadius: 12, background: '#1b1217' }}>
+              <p style={{ color: '#ef7a6e', margin: '0 0 12px', fontSize: 14 }}>{loadError}</p>
+              <button onClick={() => { setLoading(true); load().finally(() => setLoading(false)); }} style={btnStyle('purple')}>Retry</button>
+            </div>
           ) : devices.length === 0 ? (
             <div style={{ padding: '64px 24px', border: '2px dashed #2c313c', borderRadius: 12, textAlign: 'center' }}>
-              <p style={{ color: '#9aa1ad', margin: '0 0 12px', fontSize: 15 }}>No devices yet.</p>
+              <p style={{ color: '#9aa1ad', margin: '0 0 6px', fontSize: 15, fontWeight: 700 }}>No devices yet</p>
+              <p style={{ color: '#6f7787', margin: '0 auto 14px', fontSize: 13, maxWidth: 360 }}>
+                Add an ESP32, then set up its Wi‑Fi over Bluetooth. Smart-home brands like Hue or Govee are added from Integrations.
+              </p>
               <button onClick={onCreateOpen} style={{ background: '#a78bfa', color: '#0e0f13', border: 'none', borderRadius: 10, padding: '10px 20px', fontSize: 14, fontWeight: 700, cursor: 'pointer' }}>
                 Add your first device
               </button>
@@ -304,12 +324,16 @@ export default function DevicesPage() {
               {devices.map(d => {
                 const status = deviceStatus(isOnline(d.id), user ? activeOta(messages[otaStateTopic(user.id, d.id)]) : null);
                 const rName = roomName(d.template_id);
+                const h = healthById.get(d.id);
                 return (
-                  <div key={d.id} style={{ background: '#15171d', border: '2px solid #2c313c', borderRadius: 14, padding: '14px 16px 13px' }}>
+                  <div key={d.id} style={{ background: '#15171d', border: `2px solid ${healthBorder(h) ?? '#2c313c'}`, borderRadius: 14, padding: '14px 16px 13px' }}>
                     {/* Name row */}
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
                       {onlineDot(status)}
-                      <span style={{ fontSize: 15, fontWeight: 800, color: '#f4f5f8' }}>{d.name}</span>
+                      <button
+                        onClick={() => router.push(`/devices/view?id=${d.id}`)}
+                        style={{ background: 'none', border: 'none', padding: 0, fontSize: 15, fontWeight: 800, color: '#f4f5f8', cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                      >{d.name}</button>
                       <div style={{
                         marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 5,
                         padding: '2px 8px', borderRadius: 999, fontSize: 10, fontWeight: 800, letterSpacing: '0.06em',
@@ -329,14 +353,16 @@ export default function DevicesPage() {
                     </div>
                     {/* UUID */}
                     <div style={{ fontSize: 10, color: '#3a4150', fontFamily: 'monospace', marginBottom: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={d.id}>{d.id}</div>
+                    <DeviceVitals d={h} online={status === 'online'} />
                     {/* Action buttons on their own row */}
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button onClick={() => router.push(`/devices/view?id=${d.id}`)} style={btnStyle('purple')}>Open</button>
                       <button onClick={() => openEdit(d)} style={btnStyle('neutral')}>Edit</button>
-                      <button onClick={() => { setProvDevice(d); onProvOpen(); }} style={btnStyle('purple')}>Sync</button>
+                      <button onClick={() => { setProvDevice(d); onProvOpen(); }} title="Send Wi‑Fi and account credentials over Bluetooth" style={btnStyle('neutral')}>Wi‑Fi setup</button>
                       {d.template_id && (
                         <button onClick={() => handleDecommission(d)} style={btnStyle('yellow')}>Decommission</button>
                       )}
-                      <button onClick={() => handleDelete(d)} style={btnStyle('red')}>✕</button>
+                      <button onClick={() => handleDelete(d)} aria-label={`Delete ${d.name}`} title="Delete" style={btnStyle('red')}>✕</button>
                     </div>
                   </div>
                 );
@@ -374,10 +400,17 @@ export default function DevicesPage() {
                         value={dev.room_id ?? ''}
                         onChange={async e => {
                           const roomId = e.target.value || null;
-                          await assignIntegrationDeviceRoom(dev.integration_id, dev.external_id, roomId);
+                          const prevRoom = dev.room_id;
                           setIntDevices(prev => prev.map(d =>
                             d.id === dev.id ? { ...d, room_id: roomId } : d
                           ));
+                          try {
+                            await assignIntegrationDeviceRoom(dev.integration_id, dev.external_id, roomId);
+                          } catch {
+                            setIntDevices(prev => prev.map(d =>
+                              d.id === dev.id ? { ...d, room_id: prevRoom } : d
+                            ));
+                          }
                         }}
                         style={{
                           flex: 1, background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 8,
@@ -526,7 +559,7 @@ export default function DevicesPage() {
       <Modal isOpen={isProvOpen} onClose={onProvClose}>
         <ModalOverlay />
         <ModalContent>
-          <ModalHeader>Sync Device{provDevice ? ` — ${provDevice.name}` : ''}</ModalHeader>
+          <ModalHeader>Wi‑Fi setup{provDevice ? ` — ${provDevice.name}` : ''}</ModalHeader>
           <ModalCloseButton />
           <ModalBody>
             <Box fontSize="sm" color="#8a919d" mb={3}>
@@ -567,7 +600,7 @@ export default function DevicesPage() {
             )}
             {provPhase === 'done' && (
               <Box>
-                <Box fontSize="sm" color="green.300" fontWeight="medium" mb={2}>✓ Synced!</Box>
+                <Box fontSize="sm" color="green.300" fontWeight="medium" mb={2}>✓ Wi‑Fi sent!</Box>
                 <Box fontSize="sm" color="#8a919d" mb={3}>
                   Credentials sent to <Box as="span" color="white">{provDeviceName}</Box>.
                   The device will restart and connect within a few seconds.
@@ -582,7 +615,7 @@ export default function DevicesPage() {
                   <Box fontSize="sm" color="green.300">✓ Firmware deployed — device will update on next boot.</Box>
                 )}
                 {provFwStatus === 'error' && (
-                  <Box fontSize="sm" color="#ef7a6e">Firmware build failed. Use Build &amp; Update in the room view to retry.</Box>
+                  <Box fontSize="sm" color="#ef7a6e">Firmware build failed. Open the device and use Build &amp; Update on its Code tab to retry.</Box>
                 )}
               </Box>
             )}
@@ -592,11 +625,11 @@ export default function DevicesPage() {
           </ModalBody>
           <ModalFooter>
             {provPhase === 'connected' && (
-              <Button colorScheme="purple" mr={3} onClick={provSend} isDisabled={!provSsid.trim()}>Sync</Button>
+              <Button colorScheme="purple" mr={3} onClick={provSend} isDisabled={!provSsid.trim()}>Send to device</Button>
             )}
             {provPhase === 'done' && (
               <Button colorScheme="purple" mr={3} onClick={() => { setProvPhase('idle'); setProvGatt(null); setProvDeviceName(''); }}>
-                Sync another
+                Set up another
               </Button>
             )}
             {provPhase === 'error' && (

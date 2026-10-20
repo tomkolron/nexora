@@ -38,7 +38,7 @@ Nexora is an IoT smart-home platform that lets users configure, deploy firmware 
 | Mobile | Capacitor 8 (Android + iOS) |
 | Firmware | Arduino / C++17, PlatformIO, custom NexoraDevice library |
 | BLE Provisioning | Web Bluetooth / Capacitor BLE |
-| Auth | Google OAuth 2.0, HMAC-SHA256 session tokens |
+| Auth | Google OAuth 2.0, email + password (Argon2id), HMAC-SHA256 session tokens |
 | Encryption | AES-256-GCM (integration credentials at rest) |
 | Deployment | Docker Compose, Nginx reverse proxy, GitLab CI/CD |
 
@@ -169,13 +169,16 @@ module/
 
 | Module | Responsibility |
 |---|---|
-| `users` | Google OAuth flow, user creation/lookup, profile serving |
+| `users` | Google OAuth flow, email + password sign-up/sign-in (`account.rs`, `password.rs`), user creation/lookup, profile |
 | `devices` | MQTT broker auth (Mosquitto go-auth callbacks), device state persistence, sensor reading storage with auto-pruning (5000 rows per topic) |
 | `templates` | Room and component CRUD, managed device assignment, grid layout persistence |
 | `commands` | Scene commands -- named sets of component-to-state mappings |
+| `automations` | Server-side timers (one-shot / weekly) and presence rules (arrive / leave via LAN scans); background runner. See `docs/automations.md` |
+| `health` | Home health: per-device connectivity/vitals (`device_health`), connection history (`device_events`, 30-day / 1000-per-device retention), diagnosed issues (`health_issues`). A monitor thread pings quiet devices, marks unresponsive ones offline and re-evaluates every home each minute |
 | `ota` | Firmware build pipeline: sketch generation from component config, PlatformIO compilation, artifact storage, OTA push over MQTT, progress tracking |
 | `integrations` | Third-party integration CRUD, credential encryption, delegates to Python sidecar for device discovery and command execution |
-| `tokens` | HMAC-SHA256 token creation and verification (7-day TTL) |
+| `tokens` | HMAC-SHA256 session, firmware-download and device tokens (sessions: 7-day TTL, revocable via `users.session_version`) |
+| `login_throttle` | In-memory lockout / backoff after failed password checks (per email+network, per email, per device, per user) |
 | `crypto` | AES-256-GCM encrypt/decrypt for integration credentials |
 | `auth_codes` | In-memory one-time code store for mobile OAuth (60-second TTL) |
 
@@ -199,7 +202,8 @@ The backend subscribes to `home/#` and processes every incoming message:
 | `home/{uid}/devices/{did}/ota/status` | Record OTA progress/result in `device_firmware` + `ota_events` |
 | `home/{uid}/devices/{did}/log` | Debug log (not persisted) |
 | `home/{uid}/devices/{did}/status` = "online" | Auto-trigger pending OTA if any |
-| `home/{uid}/devices/{did}/pong` | Ignored (frontend liveness) |
+| `home/{uid}/devices/{did}/pong` | Ignored (frontend liveness); refreshes last-seen |
+| `home/{uid}/devices/{did}/status`, `/health` | Connection events + vitals in `device_health` / `device_events` |
 | `home/{uid}/devices/{did}/bridge/*` | Ignored (bridge traffic) |
 | Everything else | Upsert to `device_states`; if numeric, also insert to `sensor_readings` |
 
@@ -229,6 +233,8 @@ All pages use `'use client'` -- the app is fully client-side rendered. There is 
 | `/commands` | Scene command CRUD |
 | `/integrations` | Third-party integration setup and device management |
 | `/provision` | Standalone BLE provisioning flow |
+| `/login`, `/signup` | Google or email + password sign-in / sign-up (shared `LoginSignup`) |
+| `/profile` | Name, email, avatar, sign-in methods, add/change password, sign out (everywhere) — `shared/ui/src/screens/ProfileScreen.tsx` |
 
 ### Mobile Architecture
 
@@ -329,7 +335,7 @@ users
 
 | Table | Purpose | Key Fields |
 |---|---|---|
-| `users` | User accounts | id, email, vendor, mqtt_secret, home_commands_position |
+| `users` | User accounts | id, email (unique), vendor (`Google` = Google sign-in linked), password_hash (Argon2id, nullable), session_version, mqtt_secret, home_commands_position |
 | `templates` | Rooms | id, user_id, name, position |
 | `template_components` | Room components | id, template_id, component_type, topic_suffix, config (JSON), grid layout |
 | `managed_devices` | ESP32 devices | id, user_id, template_id (nullable), name |
@@ -350,16 +356,41 @@ users
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/auth/google` | Initiate Google OAuth (state=web or mobile) |
+| `GET` | `/auth/google` | Initiate Google OAuth (state=web, tauri, mobile or desktop:<port>; `?link=` connects Google to the signed-in account) |
 | `GET` | `/auth/google/callback` | OAuth callback (set cookie or mobile redirect) |
+| `POST` | `/auth/signup` | Email + password sign-up `{email, password, name?}` → `{token, user}` + session cookie |
+| `POST` | `/auth/login` | Email + password sign-in `{email, password}` → `{token, user}` + session cookie |
 | `GET` | `/auth/signout` | Clear session, redirect to /login |
-| `GET` | `/auth/exchange` | Exchange one-time code for session token (mobile) |
+| `GET` | `/exchange` | Exchange one-time code for session token (mobile) |
+
+All `/auth/*` routes share the per-IP rate limit. Password errors are generic
+(`401 invalid_credentials` for wrong password, unknown email, or a Google-only
+account). Five failures in 15 minutes lock that *email + client network*
+(IPv4 /24, IPv6 /48) for 15 minutes (`429 locked_out`, also for unknown
+emails). Past 50 failures per email across all networks, attempts for that
+email are spaced out (1 s doubling to 30 s, one at a time); a network with no
+recent failures for that email bypasses the spacing until its first failure, at
+most 15 times per email per 15 minutes (so rotating through fresh networks, e.g.
+a proxy pool, doesn't buy unbounded guesses). Devices that signed in before send a signed device
+token (`nexora_device` cookie on web, `device_token` in the body from the app;
+bound to the email and the account's `session_version`, so a password change or
+"sign out of all devices" withdraws it) and skip the per-email slowdown.
+Residual trade-off: under a sustained distributed attack that keeps spending the
+bypass budget, an owner on a brand-new device without a device token may have to
+wait for the backoff (up to ~30 s between attempts, with `Retry-After`); devices
+that signed in before are unaffected.
+Attempts are reserved before the Argon2 check, so parallel guesses count.
 
 ### Users
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/users/me` | Get authenticated user profile + MQTT credentials |
+| `GET` | `/users/me` | Get authenticated user profile + MQTT credentials + `auth_methods {google, password}` |
+| `PUT` | `/users/me` | Change display name `{name}` |
+| `POST` | `/users/me/password` | Set or change password `{current_password?, new_password}`; revokes other sessions, returns a new `{token}` |
+| `POST` | `/users/me/sessions/revoke` | Sign out every session, including this one |
+| `POST` | `/users/me/google/link` | Single-use link intent `{link}` (10 min) for `/auth/google/login?link=…` |
+| `POST` | `/users/me/google/link/complete` | Native apps finish a link with the completion code from the callback `{code}` |
 
 ### Rooms (Templates)
 
@@ -402,6 +433,13 @@ users
 | `GET` | `/devices/{id}/ota` | Get OTA status + events |
 | `GET` | `/firmware/{build_id}/binary` | Download firmware artifact |
 
+### Device health
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/home-health` | All devices (ESP32 + integrations) with status/vitals, open issues by severity |
+| `POST` | `/devices/{id}/restart` | Ask a device to reboot |
+
 ### Commands (Scenes)
 
 | Method | Path | Purpose |
@@ -415,9 +453,9 @@ users
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/integrations/plugins` | List available plugin types |
+| `GET` | `/integrations/plugins` | List available plugin types (with `available` / `unavailable_reason`) |
 | `GET` | `/integrations` | List user's integrations |
-| `POST` | `/integrations` | Create integration |
+| `POST` | `/integrations` | Validate credentials, create, and discover devices (returns `status` / `error` / `device_count`) |
 | `DELETE` | `/integrations/{id}` | Delete integration |
 | `GET` | `/integrations/{id}/devices` | List integration devices |
 | `POST` | `/integrations/{id}/sync` | Force-sync devices |
@@ -446,7 +484,9 @@ home/{userId}/
     {componentKey}_cmd       # Command (app publishes, device subscribes)
     {componentKey}/ac_cmd    # Consolidated AC command (JSON)
     {componentKey}/{field}   # AC sub-fields: power, temp, mode, fan, swing
-    status                   # "online" on connect (LWT)
+    status                   # "online" on connect; broker publishes "offline" (last will)
+    health                   # Heartbeat JSON every 60 s: rssi, uptime, heap, min_heap, reset
+    restart                  # Reboot request (devices page)
     ping / pong              # Liveness heartbeat
     fw                       # Firmware version report
     ota/cmd                  # OTA manifest (backend -> device)
@@ -527,6 +567,15 @@ Every 30 seconds (background Tokio task):
 8. Redirects to /dashboard
 ```
 
+### Authentication (Email + password)
+
+```
+1. POST /auth/login {email, password} (or /auth/signup)
+2. Per-email lockout check, Argon2id verify on the blocking pool
+3. Response: {token} + HttpOnly session_token cookie
+4. Web uses the cookie; the Tauri app stores the token (plugin-store) and sends it as Bearer
+```
+
 ### Authentication (Mobile)
 
 ```
@@ -546,9 +595,36 @@ Every 30 seconds (background Tokio task):
 ### Authentication
 
 - **Web**: HttpOnly, Secure, SameSite=None cookie with HMAC-SHA256 signed token
-- **Mobile**: Bearer token in Authorization header
-- **Token payload**: `{user_id, exp}` with 7-day expiration
-- No session revocation mechanism (stateless tokens)
+- **Mobile / desktop app**: Bearer token in Authorization header. When a Bearer header is present the cookie is ignored; native requests are sent without credentials
+- **Token payload**: `{user_id, exp, iat, sv}` with 7-day expiration. `sv` must equal the
+  user's `session_version`; a password change or "sign out of all devices" bumps it,
+  revoking every older token. Tokens without `sv`/`iat` (issued before these existed)
+  count as version 0 and as not freshly signed in.
+- **Passwords**: Argon2id (m=19 MiB, t=2, p=1), random salt, PHC string in `users.password_hash`.
+  Min 10 / max 128 characters, block-list of common passwords, not the email; no composition
+  rules. Unknown emails verify against a dummy hash so timing doesn't reveal accounts.
+  Hashing runs on the blocking pool.
+
+### Account linking
+
+- One account per email (case-insensitive).
+- Email sign-up never attaches to an existing account (Google or password); it answers
+  with a generic "couldn't create an account" message. Without email verification sign-up
+  can't fully hide that an address is registered; the per-IP rate limit bounds probing.
+- Google sign-in never attaches to an existing password account, because that account's
+  email was never verified (an attacker could pre-register a victim's address). The callback
+  refuses with `auth_error=account_exists`; the owner signs in with the password and uses
+  **Profile → Connect Google**. That creates a single-use server-side intent whose id travels
+  in the OAuth state. The callback consumes it and requires a Google account whose
+  *verified* email matches. On web, the same browser must also present the intent user's
+  session cookie. In the native apps, the callback only returns a single-use completion code,
+  which the app redeems with its own Bearer token (`/users/me/google/link/complete`). So a
+  victim who is sent someone else's link URL can't attach their Google identity to that
+  account.
+- Google identities with an unverified email never create or enter an account.
+- A Google user can add a password from the profile only within 15 minutes of signing in
+  (`iat`), so a stolen older session can't plant a permanent credential.
+- No email sending exists yet, so there is no email verification or password reset by email.
 
 ### Authorization
 
@@ -571,7 +647,8 @@ Every 30 seconds (background Tokio task):
 ### Rate Limiting
 
 - Auth endpoints: 10 requests/minute per IP, burst of 5 (actix-governor)
-- `/auth/exchange` exempt (protected by unguessable UUID)
+- Password checks: lockout per email + network (5 failures / 15 min), backoff per email after 50 (known devices exempt) (`login_throttle`)
+- `/exchange` exempt (protected by unguessable UUID)
 
 ### Network Security
 

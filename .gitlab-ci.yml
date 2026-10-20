@@ -285,6 +285,19 @@ integration-runner:test:
         - backend/integration_runner/**/*
         - .gitlab-ci.yml
 
+# Host-side unit tests for firmware logic that doesn't need a board
+# (firmware/test/: the AUX cloud client's backoff + session-recovery rules).
+firmware:host-test:
+  stage: test
+  image: gcc:13
+  script:
+    - firmware/test/run_host_tests.sh
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - changes:
+        - firmware/**/*
+        - .gitlab-ci.yml
+
 # ── Deploy ────────────────────────────────────────────────────────────────────
 # Runs only on main. Requires these CI/CD variables (Settings → CI/CD → Variables):
 #

@@ -72,3 +72,27 @@ export function acStateEntries(keyPrefix: string, payload: string): Record<strin
     return {};
   }
 }
+
+// ── Cloud link status ─────────────────────────────────────────────────────────
+// Cloud-controlled ACs (AUX) report their link on `<topic_suffix>/cloud`: "ok",
+// or "<reason>: <detail>" (reasons from the firmware's nexoraAuxResultName).
+
+const CLOUD_ISSUES: Record<string, string> = {
+  not_ready: 'Connecting to the AC cloud…',
+  session_expired: 'Cloud login expired — reconnecting…',
+  bad_credentials: 'Cloud account rejected the email or password',
+  rate_limited: 'Cloud is rate-limiting — retrying',
+  device_error: 'AC is offline or rejected the command',
+  network_error: "Can't reach the AC cloud",
+  server_error: 'AC cloud error',
+};
+
+/**
+ * A short, user-facing description of a cloud AC's link problem, or null when
+ * it's fine (or the AC isn't cloud-controlled and never reports a status).
+ */
+export function acCloudIssue(status: string | undefined): string | null {
+  if (!status || status === 'ok') return null;
+  const reason = status.split(':', 1)[0].trim();
+  return CLOUD_ISSUES[reason] ?? CLOUD_ISSUES.server_error;
+}
