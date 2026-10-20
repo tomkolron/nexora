@@ -50,6 +50,12 @@ Base: `home/{userId}/devices/{deviceId}`
 The AC whole-state JSON matches `frontend/src/lib/ac.ts` exactly (one IR frame =
 one beep).
 
+Cloud-controlled AUX ACs (`acProtocol: aux_cloud`) also publish a retained
+`<key>/cloud` topic: `ok`, or `<reason>: <detail>` (e.g.
+`bad_credentials: login rejected (status -1006)`). The worker renews the AUX
+login every 6 h, re-logs in and retries once when the cloud rejects the session,
+and backs off on repeated failures — see `NexoraAuxCloud.h`.
+
 ## Building locally (Phase 0)
 
 With [PlatformIO](https://platformio.org/). Two environments are defined:

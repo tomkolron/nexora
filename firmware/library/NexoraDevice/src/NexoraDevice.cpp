@@ -150,6 +150,9 @@ NexoraDevice::NexoraDevice(const DeviceOptions& opts)
   if (_opts.sensorIntervalMs == 0)  _opts.sensorIntervalMs = 15000;
   if (_opts.reconnectDelayMs == 0)  _opts.reconnectDelayMs = 2000;
   if (_opts.clockPersistMs   == 0)  _opts.clockPersistMs = 600000;
+  // Here rather than in begin(): worker tasks are created (and may post) before
+  // begin() runs. Creating a mutex before the scheduler starts is fine.
+  _outboxLock = xSemaphoreCreateMutex();
 }
 
 // ── Bridge ────────────────────────────────────────────────────────────────────
@@ -424,6 +427,7 @@ void NexoraDevice::loop() {
 
   if (!_client.connected()) reconnect();
   _client.loop();
+  flushOutbox();
   if (_bridge) _bridge->loop();
   if (_lan) _lan->loop();
 
@@ -578,6 +582,39 @@ void NexoraDevice::subscribeAll() {
 void NexoraDevice::publishLog(const String& msg) {
   Serial.printf("[log] %s\n", msg.c_str());
   if (_client.connected()) _client.publish(topic("log").c_str(), msg.c_str(), false);
+}
+
+// Cross-task publishing. Entries are capped so a task posting while the broker
+// is unreachable can't eat the heap; the newest state matters most.
+static const size_t OUTBOX_MAX = 16;
+
+void NexoraDevice::postState(const String& key, const String& value, bool retain) {
+  if (!_outboxLock) return;
+  xSemaphoreTake(_outboxLock, portMAX_DELAY);
+  if (_outbox.size() >= OUTBOX_MAX) _outbox.erase(_outbox.begin());
+  _outbox.push_back({ key, value, retain, false });
+  xSemaphoreGive(_outboxLock);
+}
+
+void NexoraDevice::postLog(const String& msg) {
+  Serial.printf("[log] %s\n", msg.c_str());
+  if (!_outboxLock) return;
+  xSemaphoreTake(_outboxLock, portMAX_DELAY);
+  if (_outbox.size() >= OUTBOX_MAX) _outbox.erase(_outbox.begin());
+  _outbox.push_back({ String(), msg, false, true });
+  xSemaphoreGive(_outboxLock);
+}
+
+void NexoraDevice::flushOutbox() {
+  if (!_outboxLock || !_client.connected()) return; // keep them for after reconnect
+  std::vector<Outgoing> batch;
+  xSemaphoreTake(_outboxLock, portMAX_DELAY);
+  batch.swap(_outbox);
+  xSemaphoreGive(_outboxLock);
+  for (const Outgoing& o : batch) {
+    if (o.log) _client.publish(topic("log").c_str(), o.value.c_str(), false);
+    else       publishState(o.key, o.value, o.retain);
+  }
 }
 
 static const char* resetReasonName(esp_reset_reason_t r) {

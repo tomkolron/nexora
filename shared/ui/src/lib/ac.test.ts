@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { acCommandPayload, acStateEntries, readAcState } from './ac';
+import { acCloudIssue, acCommandPayload, acStateEntries, readAcState } from './ac';
 
 describe('AC command protocol', () => {
   it('reads the unit state with defaults for unknown fields', () => {
@@ -27,5 +27,13 @@ describe('AC command protocol', () => {
   it('ignores partial and malformed payloads instead of throwing', () => {
     expect(acStateEntries('ac', '{"temp": 18}')).toEqual({ 'ac/temp': '18' });
     expect(acStateEntries('ac', 'not json')).toEqual({});
+  });
+
+  it('describes a cloud link problem and stays quiet when the link is fine', () => {
+    expect(acCloudIssue(undefined)).toBeNull();
+    expect(acCloudIssue('ok')).toBeNull();
+    expect(acCloudIssue('bad_credentials: login rejected (status -1006)')).toMatch(/password/);
+    expect(acCloudIssue('network_error: sdkcontrol: connection refused')).toMatch(/reach/);
+    expect(acCloudIssue('something_new: ???')).toBe('AC cloud error');
   });
 });
