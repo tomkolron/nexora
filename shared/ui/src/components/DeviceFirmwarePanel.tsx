@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   BoardInfo, ManagedDevice, User, buildFirmware, listBoards, triggerOta,
 } from '@/lib/api';
-import { activeOta, otaStateTopic } from '@/lib/otaState';
+import { activeOta, otaProgress, otaStateTopic } from '@/lib/otaState';
 import { apiErrorMessage } from '../lib/apiError';
 import SketchPanel from './SketchPanel';
 
@@ -54,6 +54,17 @@ export default function DeviceFirmwarePanel({
   const ownFinished = ownRun?.status === 'done' || ownRun?.status === 'error';
   const run: OtaRun | null = ownRun && !(ownFinished && server) ? ownRun : server ? { status: server.phase } : null;
   const otaBusy = run?.status === 'building' || run?.status === 'deploying';
+
+  // Tick every second while busy, for the elapsed time.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!otaBusy) return;
+    const t = setInterval(() => setTick(n => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [otaBusy]);
+  const progress = otaBusy
+    ? otaProgress(server ?? { phase: run?.status === 'building' ? 'building' : 'deploying' })
+    : null;
 
   const runOta = async () => {
     if (otaBusy) return;
@@ -167,23 +178,38 @@ export default function DeviceFirmwarePanel({
 
   return (
     <div>
-      {run && (
+      {progress && (
+        <div style={{
+          marginBottom: 12, padding: '12px 14px', borderRadius: 12,
+          background: 'rgba(167,139,250,0.07)', border: '2px solid #2f2b45',
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+            <span style={{ width: 12, height: 12, border: '2px solid #4a5268', borderTopColor: '#a78bfa', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.8s linear infinite', flexShrink: 0 }} />
+            <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 800, color: '#f4f5f8' }}>{progress.label}</span>
+          </div>
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: '#9aa1ad', fontVariantNumeric: 'tabular-nums', margin: '4px 0 0 21px' }}>{progress.detail}</div>
+          <div style={{ height: 6, borderRadius: 999, background: '#252936', marginTop: 10, overflow: 'hidden' }}>
+            <div style={{ height: '100%', width: `${Math.round(progress.fraction * 100)}%`, background: '#a78bfa', borderRadius: 999, transition: 'width 0.8s ease' }} />
+          </div>
+          <div style={{ fontSize: 12, color: '#8a919d', marginTop: 9, lineHeight: 1.45 }}>
+            You can leave this page or close the app — the build runs on the server and the device installs the update by itself.
+            {!online && ' The device is offline right now; it gets the update when it reconnects.'}
+          </div>
+        </div>
+      )}
+
+      {run && !otaBusy && (
         <div style={{
           display: 'flex', alignItems: 'center', gap: 9, marginBottom: 12,
           padding: '9px 12px', borderRadius: 10,
           background: run.status === 'error' ? 'rgba(239,122,110,0.07)' : 'rgba(94,208,197,0.06)',
           border: `1px solid ${run.status === 'error' ? '#3a1e1e' : '#1c2e2b'}`,
         }}>
-          {otaBusy && (
-            <span style={{ width: 12, height: 12, border: '2px solid #4a5268', borderTopColor: '#a78bfa', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.8s linear infinite', flexShrink: 0 }} />
-          )}
           <span style={{
             fontSize: 12.5, fontWeight: 700, minWidth: 0,
             color: run.status === 'error' ? '#ef7a6e' : (run.status === 'done' || run.status === 'built') ? '#6bd089' : '#c6cad4',
           }}>
-            {run.status === 'building'  ? 'Building firmware…' :
-             run.status === 'deploying' ? 'Device updating…' :
-             run.status === 'built'     ? '✓ Build succeeded — device is offline, so it was not deployed' :
+            {run.status === 'built'     ? '✓ Build succeeded — device is offline, so it was not deployed' :
              run.status === 'done'      ? '✓ Updated' :
              `Build failed: ${run.error ?? 'unknown error'}`}
           </span>

@@ -94,6 +94,12 @@ say) — the backend doesn't care what the reporter is.
 
 - **Arrive:** one sighting of a registered MAC flips its person to home. The
   flip is a compare-and-set, so concurrent processes report it once.
+- **Between sweeps** the scanner keeps listening: a phone joining the Wi-Fi
+  announces itself with ARP (gratuitous ARP, then ARP for the gateway), and a
+  host the last sweep didn't see is reported at once on the same
+  `presence/scan` topic. A report only ever adds sightings, so a partial one
+  can't make anyone leave. Arrive rules then run the moment the report lands
+  (measured locally: the light command goes out ~15 ms after the report).
 - **Leave:** a person counts as gone only after their phone has been missing for
   the **leaving delay** (default 10 min, 5–30 in the UI) *and* the scanner has
   reported within the last 4 minutes. If the scanner goes offline (or the home
@@ -101,26 +107,51 @@ say) — the backend doesn't care what the reporter is.
 - A phone that's already on the LAN when it's registered starts as home, so
   registering doesn't fire an arrival.
 
-The People tab also lists every address a scanner saw in the last 30 minutes,
-flagging randomised ("private") ones as "likely a phone", so users can pick
-rather than type a MAC.
+### Adding a phone, and keeping up with its address
+
+- **This phone (app).** The app reads its own IPv4 on the Wi-Fi
+  (`lan_local_ip`, a connected-but-unused UDP socket) and asks
+  `POST /presence/locate {ip}` which MAC the scanners saw there in the last
+  3 minutes. If none yet, the server asks the scanners to sweep now
+  (`presence/now`, not retained, at most every 8 s per user) and the app polls
+  for up to 30 s. Android and iOS don't give apps their MAC, and it's a
+  per-network private one anyway, so the IP is the link.
+- **Re-learning.** If the user keeps "keep it up to date from this phone" on,
+  the app remembers which person it is and, whenever it opens or comes back to
+  the foreground on a Wi-Fi, calls `POST /presence/people/{id}/this-phone {ip}`.
+  If the MAC at that IP changed (rotation, forgotten network, reset), the
+  person follows it, unless that MAC belongs to someone else's phone.
+- **Manual.** Under "Another phone, or type the address", every address seen in
+  the last 30 minutes, flagging randomised ("private") ones as "likely a
+  phone", or a typed MAC.
+
+### Watcher status and firmware
+
+`presence_scanners` keeps each scanner's last report; settings return it as
+`scanners`. The People tab shows each picked watcher as *Watching* (reported in
+the last 5 min), *Quiet* (reported before, not lately: offline?) or *Pending*
+(never reported: firmware from before Wi-Fi watching). For a pending watcher the
+app offers "Build & update" when it's picked (after 15 s, enough for current
+firmware to answer) and when the first phone is added. Nothing is built or
+installed until the user approves it.
 
 ### Limits
 
 - **Private MAC addresses.** iOS 14+ and Android 10+ use a random MAC per Wi-Fi
-  network. It is stable for that network, so it works — the user must register
-  the address shown *for the home network* (iPhone: Settings → Wi-Fi → ⓘ →
-  Wi-Fi Address; Android: network details → Device MAC). Turning on iOS
-  "Rotate Wi-Fi address" / Android "randomise per connection", or resetting
-  network settings, changes it and the phone must be registered again.
+  network. It is stable for that network, so it works. When it changes (iOS
+  "Rotate Wi-Fi address", Android per-connection randomisation, reset network
+  settings), a phone set up from the app re-learns it the next time the app is
+  opened at home; one typed in by hand must be edited. Until then, arrivals
+  for that phone are missed.
 - **Sleeping phones.** Some phones (iPhones especially, in deep sleep) skip ARP
   replies for minutes. The leaving delay absorbs that; a phone dark for longer
   than the delay will produce a false "left" and then an "arrived". Raise the
   delay if that happens.
-- **Arrival latency** is up to one sweep (~1–1.5 min) after the phone joins the
-  Wi-Fi, which itself may happen only once the phone is near the house.
+- **Arrival latency** is a second or two after the phone joins the Wi-Fi with
+  current firmware (up to one sweep, ~1 min, with older firmware). Joining
+  itself may happen only once the phone is near the house.
 - **Subnets.** Only the scanner's own /24 is swept (a larger subnet is narrowed
   to the /24 the scanner is in). Guest networks and client isolation hide
   phones from the scanner.
 - The scanner needs firmware built from this version; older devices ignore
-  `presence/cfg`.
+  `presence/cfg` (and `presence/now`) and show as *Pending*.

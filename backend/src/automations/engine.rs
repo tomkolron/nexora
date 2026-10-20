@@ -243,6 +243,7 @@ pub fn apply_scan(conn: &mut SqliteConnection, r: &ScanReport, now: DateTime<Utc
     let ts = now.naive_utc();
     let t = conn.immediate_transaction(|conn| {
         db::touch_last_scan(conn, &r.user_id, ts)?;
+        db::touch_scanner(conn, &r.user_id, &r.reporter_id, ts)?;
         for (mac, ip) in &r.hosts {
             db::upsert_neighbor(conn, &r.user_id, mac, ip, &r.reporter_id, ts)?;
         }
@@ -310,6 +311,35 @@ fn fire_presence(conn: &mut SqliteConnection, user_id: &str, t: &Transition, now
         runs.push(Run { automation_id: row.id, user_id: user_id.to_string(), actions: a.actions });
     }
     Ok(runs)
+}
+
+/// Topic asking a watcher for a sweep right now (not retained). Firmware that
+/// predates it ignores it and the next regular sweep answers instead.
+pub const NOW_SUFFIX: &str = "presence/now";
+
+/// Ask every watcher of this user for an immediate sweep, at most every few
+/// seconds per user however often a client asks.
+pub async fn request_sweep(mqtt: &AsyncClient, user_id: &str, scanners: &[String]) {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::{Duration as StdDuration, Instant};
+    static LAST: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let map = last.get_or_insert_with(HashMap::new);
+        let now = Instant::now();
+        if map.get(user_id).is_some_and(|t| now.duration_since(*t) < StdDuration::from_secs(8)) {
+            return;
+        }
+        map.retain(|_, t| now.duration_since(*t) < StdDuration::from_secs(60));
+        map.insert(user_id.to_string(), now);
+    }
+    for d in scanners {
+        let topic = format!("home/{user_id}/devices/{d}/{NOW_SUFFIX}");
+        if let Err(e) = mqtt.publish(&topic, QoS::AtMostOnce, false, "1").await {
+            log::error!("[presence] publish {topic}: {e}");
+        }
+    }
 }
 
 /// Tell a device to start (`on`) or stop sweeping. Retained, so it applies on

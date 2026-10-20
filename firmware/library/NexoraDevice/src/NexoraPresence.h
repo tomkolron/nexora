@@ -18,6 +18,11 @@
 // over several messages so each fits the MQTT buffer; every message counts as
 // a completed sweep on the backend. An empty `presence/cfg` stops scanning.
 //
+// Between sweeps it keeps listening: a phone joining the Wi-Fi announces
+// itself with ARP, and a host the last sweep didn't see is reported at once
+// (same topic), so "arrive" rules fire within seconds instead of up to a
+// sweep interval later. `presence/now` asks for a sweep right away.
+//
 // Not needed in the sketch: NexoraDevice wires it up and it stays idle until
 // configured. Cost while idle: one subscription and ~1 KB of RAM.
 
@@ -38,6 +43,10 @@ public:
   // Payload of `presence/cfg`: sweep interval in seconds, or empty / "0" to stop.
   void configure(const String& payload);
 
+  // `presence/now`: sweep as soon as possible (rate-limited), e.g. while the
+  // app is looking for the phone it runs on.
+  void sweepNow();
+
   // Drive the sweep. Call from NexoraDevice::loop() while MQTT is connected.
   void loop();
 
@@ -48,6 +57,7 @@ public:
 private:
   void startSweep();
   void publish();
+  void publishFresh(uint32_t now);
 
   NexoraDevice& _dev;
   uint32_t _intervalMs = 0;
@@ -55,6 +65,7 @@ private:
   bool     _sweeping = false;
   bool     _listening = false;  // all requests sent, collecting late replies
   uint32_t _batchSentMs = 0;
+  uint32_t _lastFreshMs = 0;
   // Sweep range, host byte order. [_next, _last] still to probe.
   uint32_t _next = 0;
   uint32_t _last = 0;

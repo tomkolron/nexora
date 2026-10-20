@@ -87,6 +87,7 @@ pub fn run() {
             plugins::lan::lan_stop_discovery,
             plugins::lan::lan_send_command,
             plugins::lan::lan_ping,
+            plugins::lan::lan_local_ip,
             // BLE (desktop only — cfg applied in the module)
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             plugins::ble::ble_scan,

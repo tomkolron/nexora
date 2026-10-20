@@ -16,6 +16,8 @@ pub struct FirmwareBuild {
     pub log: Option<String>,
     pub created_at: NaiveDateTime,
     pub board: Option<String>,
+    pub started_at: Option<NaiveDateTime>,
+    pub finished_at: Option<NaiveDateTime>,
 }
 
 #[derive(Insertable)]

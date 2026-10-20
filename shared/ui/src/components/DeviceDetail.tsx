@@ -94,6 +94,13 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
     }
   };
   useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Opened straight from a link on a fresh start, the local copy may still be
+  // syncing: load again once it has.
+  useEffect(() => {
+    const again = () => { load(); };
+    window.addEventListener('nexora:sync-complete', again);
+    return () => window.removeEventListener('nexora:sync-complete', again);
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Online status (ping → pong) ──────────────────────────────────────────
   const [, setTick] = useState(0);

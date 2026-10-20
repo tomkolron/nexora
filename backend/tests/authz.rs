@@ -320,6 +320,10 @@ fn person_body() -> Value {
     json!({"name": "renamed", "mac": "aa:bb:cc:00:00:0b"})
 }
 
+fn ip_body() -> Value {
+    json!({"ip": "192.168.1.23"})
+}
+
 const SIDECAR: &str = "calls the integration runner";
 
 static ROUTES: &[Route] = &[
@@ -596,6 +600,14 @@ static ROUTES: &[Route] = &[
         Authed
     ),
     r!("GET", "/presence/neighbors", "/presence/neighbors", Authed),
+    r!("POST", "/presence/locate", "/presence/locate", Authed, ip_body),
+    r!(
+        "POST",
+        "/presence/people/{id}/this-phone",
+        "/presence/people/{person}/this-phone",
+        Authed,
+        ip_body
+    ),
     r!(
         "GET",
         "/integrations/plugins",

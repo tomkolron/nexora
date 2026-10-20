@@ -4,7 +4,7 @@ use diesel::sqlite::SqliteConnection;
 use uuid::Uuid;
 
 use super::models::{AutomationRow, Neighbor, NewAutomationRow, Person, SettingsRow};
-use crate::schema::{automation_settings, automations, lan_neighbors, presence_people};
+use crate::schema::{automation_settings, automations, lan_neighbors, managed_devices, presence_people, presence_scanners};
 
 // ── Automations ───────────────────────────────────────────────────────────────
 
@@ -203,6 +203,37 @@ pub fn touch_last_scan(conn: &mut SqliteConnection, user_id: &str, now: NaiveDat
         .execute(conn)
 }
 
+/// Record that this watcher just reported. Ignored for a device that isn't
+/// the user's (it can't be one of their watchers).
+pub fn touch_scanner(conn: &mut SqliteConnection, user_id: &str, device_id: &str, now: NaiveDateTime) -> QueryResult<usize> {
+    let owned: i64 = managed_devices::table
+        .filter(managed_devices::id.eq(device_id))
+        .filter(managed_devices::user_id.eq(user_id))
+        .count()
+        .get_result(conn)?;
+    if owned == 0 {
+        return Ok(0);
+    }
+    diesel::insert_into(presence_scanners::table)
+        .values((
+            presence_scanners::device_id.eq(device_id),
+            presence_scanners::user_id.eq(user_id),
+            presence_scanners::last_scan_at.eq(now),
+        ))
+        .on_conflict(presence_scanners::device_id)
+        .do_update()
+        .set(presence_scanners::last_scan_at.eq(now))
+        .execute(conn)
+}
+
+/// Every device that ever reported a sweep for this user, with its last one.
+pub fn scanner_reports(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Vec<(String, NaiveDateTime)>> {
+    presence_scanners::table
+        .filter(presence_scanners::user_id.eq(user_id))
+        .select((presence_scanners::device_id, presence_scanners::last_scan_at))
+        .load(conn)
+}
+
 // ── People ────────────────────────────────────────────────────────────────────
 
 pub fn list_people(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Vec<Person>> {
@@ -317,6 +348,19 @@ pub fn recent_neighbors(conn: &mut SqliteConnection, user_id: &str, since: Naive
         .order(lan_neighbors::last_seen_at.desc())
         .select(Neighbor::as_select())
         .load(conn)
+}
+
+/// The address most recently seen at `ip` since `since` — how a phone that
+/// knows its own Wi-Fi IP finds its (possibly private) MAC.
+pub fn neighbor_at_ip(conn: &mut SqliteConnection, user_id: &str, ip: &str, since: NaiveDateTime) -> QueryResult<Option<Neighbor>> {
+    lan_neighbors::table
+        .filter(lan_neighbors::user_id.eq(user_id))
+        .filter(lan_neighbors::ip.eq(ip))
+        .filter(lan_neighbors::last_seen_at.ge(since))
+        .order(lan_neighbors::last_seen_at.desc())
+        .select(Neighbor::as_select())
+        .first(conn)
+        .optional()
 }
 
 pub fn prune_neighbors(conn: &mut SqliteConnection, before: NaiveDateTime) -> QueryResult<usize> {

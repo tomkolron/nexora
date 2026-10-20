@@ -1,14 +1,23 @@
 'use client';
 // People & presence: whose phones count, which Nexora device watches the
 // Wi-Fi for them, and how long a phone may go quiet before it counts as gone.
+//
+// Adding a phone is one tap from the app on that phone: the app knows its own
+// IP on the Wi-Fi, the watcher knows which address answered at that IP. Phones
+// use a private MAC per network (and may rotate it), so the app also
+// re-learns its address whenever it's opened at home (see AppPresenceSync).
 
-import { useEffect, useState } from 'react';
-import { ManagedDevice } from '@/lib/api';
+import { useEffect, useRef, useState } from 'react';
+import NextLink from 'next/link';
+import { ManagedDevice, buildFirmware } from '@/lib/api';
+import { localLanIp } from '@/lib/lanIp';
 import {
-  apiError, AutomationSettings, createPerson, deletePerson, listNeighbors, Neighbor,
-  normalizeMac, Person, saveAutomationSettings, updatePerson,
+  apiError, AutomationSettings, createPerson, deletePerson, getAutomationSettings, listNeighbors, locateIp,
+  Neighbor, normalizeMac, Person, saveAutomationSettings, setThisPhonePerson, thisPhonePerson, updatePerson,
+  watcherState,
 } from '../lib/automations';
 import { Button, C, Choice, Label, Note, Sheet, TextInput } from './AutomationUI';
+import { Advanced, EditIcon, IconButton, TrashIcon } from './IconButton';
 
 function ago(at: string | null, now = new Date()): string {
   if (!at) return 'never';
@@ -20,46 +29,99 @@ function ago(at: string | null, now = new Date()): string {
   return `${Math.round(h / 24)} days ago`;
 }
 
+const LOCATE_EVERY_MS = 3000;
+const LOCATE_FOR_MS = 30_000;
+
+type Locate = { phase: 'idle' | 'looking' | 'found' | 'missing'; ip?: string };
+
 function PersonSheet({ open, editing, people, onClose, onSaved }: {
   open: boolean;
   editing: Person | null;
   people: Person[];
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (p: { firstPerson: boolean }) => void;
 }) {
   const [name, setName] = useState('');
   const [mac, setMac] = useState('');
   const [neighbors, setNeighbors] = useState<Neighbor[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // null: still checking; '' : not on a home Wi-Fi / not the app.
+  const [ownIp, setOwnIp] = useState<string | null>(null);
+  const [locate, setLocate] = useState<Locate>({ phase: 'idle' });
+  const [remember, setRemember] = useState(true);
+  const stop = useRef(false);
 
   useEffect(() => {
     if (!open) return;
+    stop.current = false;
     setName(editing?.name ?? '');
     setMac(editing?.mac ?? '');
     setError(null);
     setSaving(false);
     setNeighbors(null);
+    setLocate({ phase: 'idle' });
+    setRemember(!editing || thisPhonePerson() === editing.id);
+    setOwnIp(null);
+    localLanIp().then(ip => setOwnIp(ip ?? ''));
     listNeighbors().then(setNeighbors).catch(() => setNeighbors([]));
+    return () => { stop.current = true; };
   }, [open, editing]);
 
   const normalized = normalizeMac(mac);
   const taken = new Set(people.filter(p => p.id !== editing?.id).map(p => p.mac));
   const candidates = (neighbors ?? []).filter(n => !taken.has(n.mac));
 
+  // Ask the watchers who is at our IP, every few seconds until they answer.
+  const useThisPhone = async () => {
+    const ip = ownIp || (await localLanIp());
+    if (!ip) { setOwnIp(''); return; }
+    setLocate({ phase: 'looking', ip });
+    setError(null);
+    const until = Date.now() + LOCATE_FOR_MS;
+    while (!stop.current && Date.now() < until) {
+      try {
+        const r = await locateIp(ip);
+        if (r.mac) {
+          if (taken.has(r.mac)) {
+            setError('This phone is already registered for someone else.');
+            setLocate({ phase: 'idle' });
+            return;
+          }
+          setMac(r.mac);
+          setLocate({ phase: 'found', ip });
+          return;
+        }
+      } catch (e) {
+        setError(apiError(e));
+        setLocate({ phase: 'idle' });
+        return;
+      }
+      await new Promise(res => setTimeout(res, LOCATE_EVERY_MS));
+    }
+    if (!stop.current) setLocate({ phase: 'missing', ip });
+  };
+
   const save = async () => {
     if (!name.trim()) { setError('Give this phone a name, like "Tom".'); return; }
-    if (!normalized) { setError('That doesn’t look like a MAC address — it should look like aa:bb:cc:dd:ee:ff.'); return; }
+    if (!normalized) { setError('Find this phone first, or type its Wi-Fi address (aa:bb:cc:dd:ee:ff).'); return; }
     setSaving(true);
     try {
+      let id = editing?.id;
       if (editing) await updatePerson(editing.id, name.trim(), normalized);
-      else await createPerson(name.trim(), normalized);
-      onSaved();
+      else id = (await createPerson(name.trim(), normalized)).id;
+      const fromHere = locate.phase === 'found';
+      if (id && fromHere && remember) setThisPhonePerson(id);
+      else if (id && !remember && thisPhonePerson() === id) setThisPhonePerson(null);
+      onSaved({ firstPerson: !editing && people.length === 0 });
     } catch (e) {
       setError(apiError(e));
       setSaving(false);
     }
   };
+
+  const inApp = ownIp !== null && ownIp !== '';
+  const found = locate.phase === 'found';
 
   return (
     <Sheet
@@ -84,55 +146,168 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
           <Label>WHOSE PHONE</Label>
           <TextInput value={name} maxLength={40} placeholder="Tom" onChange={e => setName(e.target.value)} />
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <Label>PICK IT FROM DEVICES ON YOUR WI-FI</Label>
-          {neighbors === null ? (
-            <div style={{ fontSize: 13, color: C.faint }}>Looking…</div>
-          ) : candidates.length === 0 ? (
-            <Note>Nothing seen in the last 30 minutes. Check that a Wi-Fi watcher is picked (People tab) and online, or type the address.</Note>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 220, overflowY: 'auto' }}>
-              {candidates.map(n => {
-                const sel = normalized === n.mac;
-                return (
-                  <button key={n.mac} type="button" onClick={() => setMac(n.mac)} style={{
-                    display: 'flex', alignItems: 'center', gap: 10, textAlign: 'left', padding: '9px 12px',
-                    borderRadius: 11, border: `2px solid ${sel ? C.accent : C.border}`,
-                    background: sel ? 'rgba(167,139,250,0.12)' : C.raised, cursor: 'pointer', fontFamily: 'inherit',
-                  }}>
-                    <span style={{ flex: 1, minWidth: 0 }}>
-                      <span style={{ display: 'block', fontSize: 14, fontWeight: 700, color: C.text, fontFamily: 'ui-monospace, monospace' }}>{n.mac}</span>
-                      <span style={{ display: 'block', fontSize: 12, color: C.muted, marginTop: 2 }}>
-                        {n.ip || 'no IP'} · seen {ago(n.last_seen_at)}
+
+        {ownIp === null ? null : inApp ? (
+          <div style={{
+            display: 'flex', flexDirection: 'column', gap: 10, padding: 14, borderRadius: 14,
+            border: `2px solid ${found ? `${C.on}88` : C.border}`, background: found ? 'rgba(52,210,123,0.07)' : C.raised,
+          }}>
+            {found ? (
+              <>
+                <div style={{ fontSize: 14, fontWeight: 800, color: C.on }}>✓ Found this phone</div>
+                <div style={{ fontSize: 13, color: C.body }}>
+                  Wi-Fi address <span style={{ fontFamily: 'ui-monospace, monospace', color: C.text }}>{mac}</span> at {locate.ip}.
+                </div>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: 9, fontSize: 13, color: C.body, cursor: 'pointer', lineHeight: 1.45 }}>
+                  <input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} style={{ accentColor: C.accent, width: 16, height: 16, marginTop: 2 }} />
+                  <span>Keep it up to date from this phone: if the phone switches to a new private address, the app notices the next time it&apos;s opened at home.</span>
+                </label>
+              </>
+            ) : (
+              <>
+                <div style={{ fontSize: 14, fontWeight: 800, color: C.text }}>Is this the phone?</div>
+                <div style={{ fontSize: 13, color: C.muted, lineHeight: 1.45 }}>
+                  Nexora asks your Wi-Fi watcher which address this phone ({ownIp}) uses. Keep it on the home Wi-Fi.
+                </div>
+                <Button kind="primary" full onClick={useThisPhone} disabled={locate.phase === 'looking'}>
+                  {locate.phase === 'looking' ? 'Looking for this phone…' : 'Use this phone'}
+                </Button>
+                {locate.phase === 'missing' && (
+                  <Note tone="warn">
+                    The watcher hasn&apos;t seen this phone yet. Check that a watcher is picked below, online and up to date, then try again.
+                  </Note>
+                )}
+              </>
+            )}
+          </div>
+        ) : !editing && (
+          <Note>
+            Quickest: open the Nexora app on that phone while it&apos;s on your home Wi-Fi, and add it there with one tap.
+          </Note>
+        )}
+
+        <Advanced
+          title={inApp ? 'Another phone, or type the address' : 'Pick it or type the address'}
+          summary={!found && normalized ? normalized : undefined}
+          defaultOpen={!inApp && ownIp !== null}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <Label>DEVICES SEEN ON YOUR WI-FI</Label>
+            {neighbors === null ? (
+              <div style={{ fontSize: 13, color: C.faint }}>Looking…</div>
+            ) : candidates.length === 0 ? (
+              <Note>Nothing seen in the last 30 minutes. Check that a Wi-Fi watcher is picked and online, or type the address.</Note>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 220, overflowY: 'auto' }}>
+                {candidates.map(n => {
+                  const sel = normalized === n.mac;
+                  return (
+                    <button key={n.mac} type="button" onClick={() => { setMac(n.mac); setLocate({ phase: 'idle' }); }} style={{
+                      display: 'flex', alignItems: 'center', gap: 10, textAlign: 'left', padding: '9px 12px',
+                      borderRadius: 11, border: `2px solid ${sel ? C.accent : C.border}`,
+                      background: sel ? 'rgba(167,139,250,0.12)' : C.raised, cursor: 'pointer', fontFamily: 'inherit',
+                    }}>
+                      <span style={{ flex: 1, minWidth: 0 }}>
+                        <span style={{ display: 'block', fontSize: 14, fontWeight: 700, color: C.text, fontFamily: 'ui-monospace, monospace' }}>{n.mac}</span>
+                        <span style={{ display: 'block', fontSize: 12, color: C.muted, marginTop: 2 }}>
+                          {n.ip || 'no IP'} · seen {ago(n.last_seen_at)}
+                        </span>
                       </span>
-                    </span>
-                    {n.private && (
-                      <span style={{ fontSize: 11, fontWeight: 800, color: C.accent, background: 'rgba(167,139,250,0.12)', borderRadius: 999, padding: '3px 8px', flexShrink: 0 }}>
-                        likely a phone
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+                      {n.private && (
+                        <span style={{ fontSize: 11, fontWeight: 800, color: C.accent, background: 'rgba(167,139,250,0.12)', borderRadius: 999, padding: '3px 8px', flexShrink: 0 }}>
+                          likely a phone
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <Label>WI-FI ADDRESS</Label>
+            <TextInput
+              value={mac}
+              placeholder="aa:bb:cc:dd:ee:ff"
+              onChange={e => { setMac(e.target.value); setLocate({ phase: 'idle' }); }}
+              style={{ fontFamily: 'ui-monospace, monospace', borderColor: mac && !normalized ? C.off : undefined }}
+            />
+          </div>
+          <Note>
+            <strong style={{ color: C.body }}>Which address?</strong> Phones use a different “private” address on each
+            Wi-Fi network. Use the one shown for <em>your home network</em>: on iPhone, Settings → Wi-Fi → ⓘ next to
+            your network → Wi-Fi Address; on Android, Settings → Wi-Fi → your network → Advanced / Device MAC.
+          </Note>
+        </Advanced>
+      </div>
+    </Sheet>
+  );
+}
+
+/** Asks before building and installing firmware on watchers that can't watch yet. */
+function UpdateWatchersSheet({ devices, onClose }: { devices: ManagedDevice[]; onClose: () => void }) {
+  const [started, setStarted] = useState<Record<string, 'starting' | 'started' | string>>({});
+  const open = devices.length > 0;
+  useEffect(() => { if (open) setStarted({}); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const updateAll = async () => {
+    for (const d of devices) {
+      setStarted(s => ({ ...s, [d.id]: 'starting' }));
+      try {
+        await buildFirmware(d.id, { deploy: true });
+        setStarted(s => ({ ...s, [d.id]: 'started' }));
+      } catch (e) {
+        setStarted(s => ({ ...s, [d.id]: apiError(e) }));
+      }
+    }
+  };
+  const anyStarted = Object.keys(started).length > 0;
+  const names = devices.map(d => d.name).join(', ');
+
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title="Update the Wi-Fi watcher?"
+      subtitle={`${names} ${devices.length === 1 ? "isn't" : "aren't"} reporting yet. ${devices.length === 1 ? 'Its' : 'Their'} firmware probably predates Wi-Fi watching.`}
+      maxWidth={460}
+      footer={
+        <div style={{ display: 'flex', gap: 9 }}>
+          <Button onClick={onClose}>{anyStarted ? 'Close' : 'Not now'}</Button>
+          {!anyStarted && (
+            <div style={{ flex: 1 }}>
+              <Button kind="primary" full onClick={updateAll}>Build &amp; update</Button>
             </div>
           )}
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <Label>…OR TYPE THE WI-FI ADDRESS</Label>
-          <TextInput
-            value={mac}
-            placeholder="aa:bb:cc:dd:ee:ff"
-            onChange={e => setMac(e.target.value)}
-            style={{ fontFamily: 'ui-monospace, monospace', borderColor: mac && !normalized ? C.off : undefined }}
-          />
-        </div>
-        <Note>
-          <strong style={{ color: C.body }}>Which address?</strong> Phones use a different “private” address on each
-          Wi-Fi network. Use the one shown for <em>your home network</em>: on iPhone, Settings → Wi-Fi → ⓘ next to
-          your network → Wi-Fi Address; on Android, Settings → Wi-Fi → your network → Advanced / Device MAC. Keep
-          “private address” on — it stays the same for this network — but if you choose “rotating” or reset network
-          settings, register the phone again.
-        </Note>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 13.5, color: C.body, lineHeight: 1.5 }}>
+        {!anyStarted ? (
+          <>
+            <div>
+              Nexora builds the current firmware for {devices.length === 1 ? 'it' : 'them'} and installs it over the
+              air. That takes a few minutes and the device restarts once; its lights come back as they were.
+            </div>
+            <div style={{ color: C.muted }}>Nothing is installed until you approve it here.</div>
+          </>
+        ) : (
+          <>
+            {devices.map(d => {
+              const st = started[d.id];
+              return (
+                <div key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 12px', borderRadius: 11, background: C.raised, border: `2px solid ${C.border}` }}>
+                  <span style={{ flex: 1, minWidth: 0, fontWeight: 800, color: C.text }}>{d.name}</span>
+                  {st === 'starting' ? <span style={{ color: C.muted }}>Starting…</span>
+                    : st === 'started' ? (
+                      <NextLink href={`/devices/view?id=${d.id}&tab=code`} style={{ color: C.accent, fontWeight: 800, textDecoration: 'none' }}>Follow progress →</NextLink>
+                    ) : <span style={{ color: C.off }}>{st}</span>}
+                </div>
+              );
+            })}
+            <Note>You can leave this page: the build runs on the server and the device installs it on its own.</Note>
+          </>
+        )}
       </div>
     </Sheet>
   );
@@ -147,29 +322,60 @@ export default function PresencePanel({ people, settings, devices, onChanged }: 
 }) {
   const [sheet, setSheet] = useState<{ open: boolean; editing: Person | null }>({ open: false, editing: null });
   const [error, setError] = useState<string | null>(null);
+  const [prompt, setPrompt] = useState<ManagedDevice[]>([]);
+  const [, setTick] = useState(0);
+  const checkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const now = new Date();
+  const mine = thisPhonePerson();
+
+  useEffect(() => {
+    const t = setInterval(() => setTick(n => n + 1), 30_000);
+    return () => { clearInterval(t); if (checkTimer.current) clearTimeout(checkTimer.current); };
+  }, []);
 
   const scanners = settings?.scanner_device_ids ?? [];
   const lastScan = settings?.last_scan_at ?? null;
   const scanning = lastScan !== null && now.getTime() - new Date(lastScan).getTime() < 5 * 60000;
+
+  // Watchers that have never reported, as far as the server knows right now.
+  const silentWatchers = async (): Promise<ManagedDevice[]> => {
+    const fresh = await getAutomationSettings().catch(() => settings);
+    return devices.filter(d => (fresh?.scanner_device_ids ?? []).includes(d.id) && watcherState(fresh, d.id).state === 'silent');
+  };
+  // A watcher with current firmware answers within seconds of being picked,
+  // so wait a little before concluding it needs an update.
+  const checkWatchersSoon = (delayMs: number) => {
+    if (checkTimer.current) clearTimeout(checkTimer.current);
+    checkTimer.current = setTimeout(async () => {
+      const silent = await silentWatchers();
+      onChanged();
+      if (silent.length) setPrompt(silent);
+    }, delayMs);
+  };
 
   const saveSettings = async (patch: Partial<AutomationSettings>) => {
     setError(null);
     try {
       await saveAutomationSettings(patch);
       onChanged();
+      return true;
     } catch (e) {
       setError(apiError(e));
+      return false;
     }
   };
 
-  const toggleScanner = (id: string) =>
-    saveSettings({ scanner_device_ids: scanners.includes(id) ? scanners.filter(s => s !== id) : [...scanners, id] });
+  const toggleScanner = async (id: string) => {
+    const adding = !scanners.includes(id);
+    const ok = await saveSettings({ scanner_device_ids: adding ? [...scanners, id] : scanners.filter(s => s !== id) });
+    if (ok && adding && watcherState(settings, id).state === 'silent') checkWatchersSoon(15_000);
+  };
 
   const remove = async (p: Person) => {
     if (!window.confirm(`Remove ${p.name}'s phone? Rules for ${p.name} will stop running.`)) return;
     try {
       await deletePerson(p.id);
+      if (thisPhonePerson() === p.id) setThisPhonePerson(null);
       onChanged();
     } catch (e) {
       setError(apiError(e));
@@ -195,18 +401,19 @@ export default function PresencePanel({ people, settings, devices, onChanged }: 
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {people.map(p => (
-              <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 12px', borderRadius: 12, background: C.raised, border: `2px solid ${C.border}` }}>
+              <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 12, background: C.raised, border: `2px solid ${C.border}` }}>
                 <span style={{ width: 10, height: 10, borderRadius: 999, flexShrink: 0, background: p.is_home ? C.on : '#4a505c' }} />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: 14, fontWeight: 800, color: C.text }}>
                     {p.name} <span style={{ fontSize: 12, fontWeight: 700, color: p.is_home ? C.on : C.faint }}>{p.is_home ? 'Home' : 'Away'}</span>
+                    {mine === p.id && <span style={{ fontSize: 11, fontWeight: 800, color: C.accent, marginLeft: 6 }}>this phone</span>}
                   </div>
                   <div style={{ fontSize: 12, color: C.muted, marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     <span style={{ fontFamily: 'ui-monospace, monospace' }}>{p.mac}</span> · last seen {ago(p.last_seen_at, now)}
                   </div>
                 </div>
-                <Button small onClick={() => setSheet({ open: true, editing: p })}>Edit</Button>
-                <Button small kind="danger" onClick={() => remove(p)}>Remove</Button>
+                <IconButton icon={EditIcon} label={`Edit ${p.name}`} onClick={() => setSheet({ open: true, editing: p })} />
+                <IconButton icon={TrashIcon} label={`Remove ${p.name}'s phone`} tone="danger" onClick={() => remove(p)} />
               </div>
             ))}
           </div>
@@ -216,34 +423,58 @@ export default function PresencePanel({ people, settings, devices, onChanged }: 
       <div style={card}>
         <div style={{ fontSize: 16, fontWeight: 800, color: C.text }}>Wi-Fi watcher</div>
         <div style={{ fontSize: 13, color: C.muted, margin: '3px 0 12px', lineHeight: 1.5 }}>
-          Nexora runs in the cloud and can’t see your home network, so one of your Nexora devices checks which
-          phones are on the Wi-Fi about once a minute. Pick one that stays powered on (needs current firmware).
+          Nexora runs in the cloud and can’t see your home network, so one of your Nexora devices watches which
+          phones are on the Wi-Fi. Pick one that stays powered on.
         </div>
         {devices.length === 0 ? (
-          <Note>Add a Nexora device first — it does the checking.</Note>
+          <Note>Add a Nexora device first — it does the watching.</Note>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {devices.map(d => {
               const sel = scanners.includes(d.id);
+              const w = watcherState(settings, d.id, now.getTime());
               return (
-                <label key={d.id} style={{
-                  display: 'flex', alignItems: 'center', gap: 10, padding: '9px 12px', borderRadius: 11, cursor: 'pointer',
+                <div key={d.id} style={{
+                  display: 'flex', flexDirection: 'column', gap: 6, padding: '9px 12px', borderRadius: 11,
                   border: `2px solid ${sel ? C.accent : C.border}`, background: sel ? 'rgba(167,139,250,0.10)' : C.raised,
                 }}>
-                  <input type="checkbox" checked={sel} onChange={() => toggleScanner(d.id)} style={{ accentColor: C.accent, width: 16, height: 16 }} />
-                  <span style={{ fontSize: 14, fontWeight: 700, color: C.text }}>{d.name}</span>
-                </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={sel} onChange={() => toggleScanner(d.id)} style={{ accentColor: C.accent, width: 16, height: 16 }} />
+                    <span style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 700, color: C.text }}>{d.name}</span>
+                    {sel && (
+                      <span style={{
+                        fontSize: 11, fontWeight: 800, borderRadius: 999, padding: '3px 9px', flexShrink: 0,
+                        color: w.state === 'working' ? C.on : C.warn,
+                        background: w.state === 'working' ? 'rgba(52,210,123,0.12)' : 'rgba(245,193,68,0.12)',
+                      }}>
+                        {w.state === 'working' ? 'Watching' : w.state === 'stale' ? 'Quiet' : 'Pending'}
+                      </span>
+                    )}
+                  </label>
+                  {sel && w.state !== 'working' && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', paddingLeft: 26 }}>
+                      <span style={{ flex: 1, minWidth: 180, fontSize: 12.5, color: C.muted, lineHeight: 1.45 }}>
+                        {w.state === 'stale'
+                          ? `Last check ${ago(w.at, now)}. Is it powered on and online?`
+                          : 'Not reporting yet. Its firmware probably needs an update to watch the Wi-Fi.'}
+                      </span>
+                      {w.state === 'silent' && <Button small onClick={() => setPrompt([d])}>Update firmware…</Button>}
+                    </div>
+                  )}
+                  {sel && w.state === 'working' && (
+                    <span style={{ fontSize: 12, color: C.muted, paddingLeft: 26 }}>Last check {ago(w.at, now)}</span>
+                  )}
+                </div>
               );
             })}
           </div>
         )}
-        <div style={{ marginTop: 10, fontSize: 13, fontWeight: 700, color: scanning ? C.on : scanners.length ? C.warn : C.faint }}>
-          {scanning
-            ? `Watching — last check ${ago(lastScan, now)}`
-            : scanners.length
-              ? `Waiting for the first check${lastScan ? ` (last one ${ago(lastScan, now)})` : ''}. Is the device online and updated?`
-              : 'No device is watching yet.'}
-        </div>
+        {scanners.length === 0 && devices.length > 0 && (
+          <div style={{ marginTop: 10, fontSize: 13, fontWeight: 700, color: C.faint }}>No device is watching yet.</div>
+        )}
+        {scanners.length > 0 && !scanning && lastScan && (
+          <div style={{ marginTop: 10, fontSize: 13, fontWeight: 700, color: C.warn }}>No watcher has checked since {ago(lastScan, now)}.</div>
+        )}
       </div>
 
       <div style={card}>
@@ -265,8 +496,14 @@ export default function PresencePanel({ people, settings, devices, onChanged }: 
         editing={sheet.editing}
         people={people}
         onClose={() => setSheet({ open: false, editing: null })}
-        onSaved={() => { setSheet({ open: false, editing: null }); onChanged(); }}
+        onSaved={({ firstPerson }) => {
+          setSheet({ open: false, editing: null });
+          onChanged();
+          // Rules can only work once a watcher reports: offer the update now.
+          if (firstPerson) checkWatchersSoon(0);
+        }}
       />
+      <UpdateWatchersSheet devices={prompt} onClose={() => setPrompt([])} />
     </div>
   );
 }

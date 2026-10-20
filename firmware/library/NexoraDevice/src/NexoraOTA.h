@@ -28,6 +28,7 @@ public:
 
 private:
   void report(const char* phase, const String& detail = "");
+  void reportProgress(int percent);
   bool verifyManifest(const String& canonical, const String& signatureB64);
 
   NexoraDevice& _dev;

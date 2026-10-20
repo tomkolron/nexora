@@ -617,3 +617,20 @@ mod tests {
         assert!(!cache.is_duplicate("f"));
     }
 }
+
+/// This device's IPv4 address on the local network, if it has a private one
+/// (i.e. it's on a home Wi-Fi, not only mobile data). Presence setup matches it
+/// against what the Wi-Fi watcher saw to find the phone's MAC, which Android
+/// and iOS don't expose to apps.
+///
+/// Connecting a UDP socket sends nothing; it only makes the OS pick the
+/// interface and source address it would route through.
+#[tauri::command]
+pub async fn lan_local_ip() -> Option<String> {
+    let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok()?;
+    sock.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).await.ok()?;
+    match sock.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if ip.is_private() => Some(ip.to_string()),
+        _ => None,
+    }
+}

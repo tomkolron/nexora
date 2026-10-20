@@ -7,8 +7,8 @@ use crate::auth_codes::PendingCodes;
 use crate::automations::engine::ScanReport;
 use crate::automations::{
     create_automation_api, create_person_api, delete_automation_api, delete_person_api,
-    get_settings_api, list_automations_api, list_neighbors_api, list_people_api, put_settings_api,
-    run_automation_api, set_automation_enabled_api, update_automation_api, update_person_api,
+    get_settings_api, list_automations_api, list_neighbors_api, list_people_api, locate_api, put_settings_api,
+    run_automation_api, set_automation_enabled_api, this_phone_api, update_automation_api, update_person_api,
 };
 use crate::commands::{
     create_command_api, delete_command_api, list_commands_api, update_command_api,
@@ -327,6 +327,8 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/presence/people/{id}", web::put().to(update_person_api))
         .route("/presence/people/{id}", web::delete().to(delete_person_api))
         .route("/presence/neighbors", web::get().to(list_neighbors_api))
+        .route("/presence/locate", web::post().to(locate_api))
+        .route("/presence/people/{id}/this-phone", web::post().to(this_phone_api))
         // Integrations
         .route("/integrations/plugins", web::get().to(list_plugins_api))
         .route(
