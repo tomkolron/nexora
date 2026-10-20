@@ -47,8 +47,9 @@ export function IconButton({
     transition: 'color 0.12s ease, background 0.12s ease', textDecoration: 'none',
   };
   const handlers = {
-    onMouseEnter: () => setHover(true),
-    onMouseLeave: () => setHover(false),
+    // Mouse only: on touch screens a tap would leave the highlight stuck on.
+    onPointerEnter: (e: React.PointerEvent) => { if (e.pointerType === 'mouse') setHover(true); },
+    onPointerLeave: () => setHover(false),
     // Drag-to-reorder layouts listen for pointer or mouse down.
     onPointerDown: stopPropagation ? (e: React.PointerEvent) => e.stopPropagation() : undefined,
     onMouseDown: stopPropagation ? (e: React.MouseEvent) => e.stopPropagation() : undefined,

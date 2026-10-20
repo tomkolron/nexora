@@ -155,12 +155,15 @@ export default function DeviceFirmwarePanel({
 
   const mono = "ui-monospace,'SF Mono',Menlo,monospace";
 
-  // Keep the newest log line in view, as a terminal would.
+  // Keep the newest log line in view, as a terminal would, unless the user
+  // has scrolled up to read something. (Keyed on the array: once the log is
+  // full its length stops changing.)
   const logBox = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
   useEffect(() => {
     const el = logBox.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [debugLogs.length, showDebug]);
+    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [debugLogs, showDebug]);
 
   return (
     <div>
@@ -243,13 +246,16 @@ export default function DeviceFirmwarePanel({
             )}
             {showDebug && (
               // On phones the log has the screen to itself (the Log tab).
-              <div ref={logBox} style={{
+              <div ref={logBox} onScroll={e => {
+                const el = e.currentTarget;
+                pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+              }} style={{
                 background: '#0b0c10', border: '2px solid #1c2e2b', borderRadius: 12, marginTop: isWide ? 10 : 0,
                 padding: isWide ? '12px 16px' : '10px 12px', overflowY: 'auto', fontFamily: mono,
                 fontSize: isWide ? 11 : 12.5, lineHeight: 1.6, overflowWrap: 'anywhere',
                 ...(isWide ? { maxHeight: 200 } : { height: 'max(260px, calc(100dvh - 380px))' }),
               }}>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginBottom: 6, position: 'sticky', top: 0 }}>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginBottom: 6, position: 'sticky', top: isWide ? -12 : -10, padding: '4px 0', background: '#0b0c10' }}>
                   <button
                     onClick={() => connected && publish(`${base}/debug`, '1')}
                     disabled={!connected}
