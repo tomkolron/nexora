@@ -42,7 +42,7 @@ fn firmware_base_url() -> String {
     env_or("NEXORA_FIRMWARE_BASE_URL", "https://127.0.0.1:8443")
 }
 fn device_broker() -> String {
-    env_or("NEXORA_DEVICE_BROKER", "iot.trackbudget.app")
+    env_or("NEXORA_DEVICE_BROKER", crate::defaults::DEVICE_BROKER)
 }
 fn device_mqtt_port() -> u16 {
     env_or("NEXORA_DEVICE_MQTT_PORT", "8883")
@@ -661,6 +661,33 @@ fn run_with_timeout(
 
 // ── Upload: register a pre-built .bin as a build ──────────────────────────────
 
+/// One OTA app slot (`firmware/boards/partitions_ota.csv`: 0x1E0000).
+pub const MAX_IMAGE_BYTES: usize = 0x1E_0000;
+/// Every ESP32 app image starts with this byte (`esp_image_header_t.magic`).
+const IMAGE_MAGIC: u8 = 0xE9;
+/// `esp_image_header_t` is 24 bytes; anything shorter can't be an image.
+const IMAGE_HEADER_BYTES: usize = 24;
+
+/// Why these bytes can't be flashed as an app image, if they can't. Catches
+/// the usual wrong file (an .elf, a zip, the merged factory image) up front
+/// instead of as a cryptic OTA failure on the device.
+pub fn image_problem(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return Some("empty firmware body".into());
+    }
+    if bytes.len() < IMAGE_HEADER_BYTES || bytes[0] != IMAGE_MAGIC {
+        return Some("not an ESP32 app image (.bin); upload the firmware.bin from the build, not an .elf or a zip".into());
+    }
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Some(format!(
+            "image is {} KB, larger than the {} KB app slot",
+            bytes.len() / 1024,
+            MAX_IMAGE_BYTES / 1024
+        ));
+    }
+    None
+}
+
 #[derive(Deserialize)]
 pub struct UploadQuery {
     pub version: Option<String>,
@@ -686,8 +713,8 @@ pub async fn upload_firmware_api(
     {
         return HttpResponse::NotFound().json(json!({"error": "device not found"}));
     }
-    if body.is_empty() {
-        return HttpResponse::BadRequest().json(json!({"error": "empty firmware body"}));
+    if let Some(problem) = image_problem(&body) {
+        return HttpResponse::BadRequest().json(json!({"error": problem}));
     }
 
     let version = q
@@ -1093,6 +1120,22 @@ pub async fn boards_api() -> HttpResponse {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn only_esp32_app_images_are_accepted() {
+        let mut image = vec![0u8; 64];
+        image[0] = 0xE9;
+        assert_eq!(image_problem(&image), None);
+        assert!(image_problem(&[]).unwrap().contains("empty"));
+        // An .elf starts with 0x7F 'E' 'L' 'F'; a zip with 'P' 'K'.
+        assert!(image_problem(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").is_some());
+        assert!(image_problem(b"PK\x03\x04 a zip file, long enough to pass").is_some());
+        assert!(image_problem(&[0xE9, 1, 2]).is_some(), "shorter than a header");
+        let mut too_big = vec![0u8; MAX_IMAGE_BYTES + 1];
+        too_big[0] = 0xE9;
+        assert!(image_problem(&too_big).unwrap().contains("app slot"));
+    }
+
     use super::*;
 
     /// A stand-in for `pio run` that "compiles" by copying the sketch to the

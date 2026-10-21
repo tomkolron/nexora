@@ -173,7 +173,7 @@ async fn devices_with_ota_history_can_be_deleted() {
             "POST",
             &format!("/devices/{d}/ota/upload?version=1.0.0"),
             As::Bearer(&a),
-            Some(&json!("bin")),
+            Some(&json!("esp32-image:bin")),
         )
         .await;
         assert_eq!(s, 200);

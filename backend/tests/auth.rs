@@ -153,7 +153,7 @@ async fn firmware_downloads_need_a_token_for_that_build() {
             "POST",
             &format!("/devices/{dev}/ota/upload?version={v}"),
             As::Bearer(&a),
-            Some(&json!(format!("image-{v}"))),
+            Some(&json!(format!("esp32-image:{v}"))),
         )
         .await;
         assert_eq!(s, 200);
@@ -174,7 +174,7 @@ async fn firmware_downloads_need_a_token_for_that_build() {
     )
     .await;
     assert_eq!(resp.status(), 200);
-    assert_eq!(atest::read_body(resp).await, "\"image-1.0.0\"");
+    assert_eq!(atest::read_body(resp).await, common::fake_image("1.0.0"));
 
     let status = |r: actix_web::dev::ServiceResponse<_>| r.status().as_u16();
     assert_eq!(

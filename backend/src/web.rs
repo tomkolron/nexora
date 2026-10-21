@@ -16,7 +16,7 @@ use crate::commands::{
 use crate::db::{DbPool, build_pool, run_migrations};
 use crate::devices::ingest::Incoming;
 use crate::devices::{
-    control_led_api, get_readings_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api,
+    get_readings_api, mqtt_acl_api, mqtt_auth_api, mqtt_superuser_api,
 };
 use crate::health::{dismiss_issue_api, health_overview_api, restart_device_api};
 use crate::integrations::{
@@ -197,7 +197,8 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .app_data(pending_codes.clone())
             .app_data(login_throttle.clone())
             .app_data(google_links.clone())
-            .app_data(web::PayloadConfig::new(16 * 1024 * 1024)) // firmware uploads (~1MB)
+            // Raw bodies (only firmware uploads take one): one app image, no more.
+            .app_data(web::PayloadConfig::new(crate::ota::web::MAX_IMAGE_BYTES + 64 * 1024))
             // Auth — rate-limited per client IP (OAuth and password sign-in).
             .service(
                 web::scope("/auth")
@@ -243,7 +244,6 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
             "/users/me/google/link/complete",
             web::post().to(complete_google_link),
         )
-        .route("/devices/led", web::post().to(control_led_api))
         // Templates
         .route("/templates", web::get().to(list_templates_api))
         .route("/templates", web::post().to(create_template_api))
