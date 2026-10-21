@@ -33,8 +33,6 @@ export default function DashboardPage() {
   const { user, isLoading } = useGetUser();
   const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret);
   const { localDevices, stateUpdates } = useLocalDevices(user?.id, user?.mqtt_secret);
-  // Silent devices read as "connecting" until they've had a chance to answer.
-  const stillConnecting = useStillConnecting(connected);
   const [, setTick] = useState(0);
   useEffect(() => {
     const id = setInterval(() => setTick(t => t + 1), STATUS_TICK_MS);
@@ -46,6 +44,9 @@ export default function DashboardPage() {
   // Rooms whose devices exist but whose controls couldn't be fetched.
   const [boardErrors, setBoardErrors] = useState<Set<string>>(new Set());
   const [managedDevices, setManagedDevices] = useState<ManagedDevice[]>([]);
+  // Silent devices read as "connecting" until they've had a chance to answer:
+  // the first pings go out once the broker is up and the device list is known.
+  const stillConnecting = useStillConnecting(connected && managedDevices.some(d => d.template_id));
   // Last-known server state per device id — seed for widgets before live data arrives.
   const [deviceSeedStates, setDeviceSeedStates] = useState<Record<string, Record<string, string>>>({});
   const [fallbackComponents, setFallbackComponents] = useState<Record<string, TemplateComponent[]>>({});
@@ -98,7 +99,9 @@ export default function DashboardPage() {
         failed.forEach(tid => { if (!next[tid] && prev[tid]) next[tid] = prev[tid]; });
         return next;
       });
-      setBoardErrors(new Set(Array.from(failed).filter(tid => !boardMap[tid])));
+      // Any room with devices that still has no controls failed to load, whether
+      // a request was rejected or the answer didn't match the room (moved device).
+      setBoardErrors(new Set(sorted.flatMap(d => (d.template_id && !boardMap[d.template_id] ? [d.template_id] : []))));
       setDeviceSeedStates(prev => ({ ...prev, ...seedMap }));
       // For rooms with no device, fetch components so we can render them grayed out.
       const unassigned = tmpls.filter(t => !boardMap[t.id]);

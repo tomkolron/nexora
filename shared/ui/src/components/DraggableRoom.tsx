@@ -13,6 +13,8 @@ const CONTROLLABLE = ['toggle', 'ac', 'tv', 'dimmer'];
 /** Tiles that get a timer badge — what the server can switch on/off (see execute.rs). */
 const TIMEABLE = ['toggle', 'dimmer', 'tv'];
 const TIMEABLE_INTEGRATION = ['light', 'switch'];
+/** Read-only tiles: nothing to tap, and sensor charts span the row themselves. */
+const READ_ONLY = ['gauge', 'sensor'];
 
 type Props = {
   room: Template;
@@ -302,9 +304,11 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
               : undefined) ?? board.device.id;
             const live = deviceConnected ? deviceConnected(devId) : connected;
             // Still connecting: show the last known state rather than greyed out
-            // as if offline; controls pulse and aren't tappable yet. (Read-only
-            // tiles like sensor charts aren't wrapped: they span the row.)
+            // as if offline; controls pulse and aren't tappable yet. Read-only
+            // tiles aren't wrapped (sensor charts span the row themselves), and
+            // controls always are, so a reconnect doesn't remount them.
             const waiting = !live && Boolean(deviceConnecting?.(devId));
+            const readOnly = READ_ONLY.includes(c.component_type);
             const tile = (
               <DeviceWidget
                 key={c.id}
@@ -317,9 +321,18 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
                 deviceId={devId}
               />
             );
-            const widget = waiting && CONTROLLABLE.includes(c.component_type) ? (
-              <div key={c.id} className="nx-pulse" style={{ pointerEvents: 'none' }} aria-busy>{tile}</div>
-            ) : tile;
+            const widget = readOnly ? tile : (
+              <div
+                key={c.id}
+                className={waiting ? 'nx-pulse' : undefined}
+                style={waiting ? { pointerEvents: 'none' } : undefined}
+                aria-busy={waiting || undefined}
+                // inert (no taps, no keyboard) while waiting; React 18 has no prop for it.
+                ref={el => { el?.toggleAttribute('inert', waiting); }}
+              >
+                {tile}
+              </div>
+            );
             return TIMEABLE.includes(c.component_type) ? (
               <TimerAnchor key={c.id} target={{ kind: 'component', id: c.id }} name={c.label} layout={layout}>
                 {widget}

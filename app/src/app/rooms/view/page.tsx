@@ -340,7 +340,6 @@ function RoomPageContent() {
   const router = useRouter();
   const { user } = useGetUser();
   const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
-  const stillConnecting = useStillConnecting(connected);
   const { localDevices, stateUpdates, sendCommand } = useDeviceTransport(user?.id, user?.mqtt_secret, publish);
   const [lanMessages, setLanMessages] = useState<Record<string, string>>({});
   const [, setTick] = useState(0);
@@ -359,6 +358,8 @@ function RoomPageContent() {
   const [data, setData] = useState<TemplateWithComponents | null>(null);
   const [device, setDevice] = useState<ManagedDevice | null>(null);
   const [roomDevices, setRoomDevices] = useState<ManagedDevice[]>([]);
+  // Pings start once the broker is up and the room's devices are known.
+  const stillConnecting = useStillConnecting(connected && roomDevices.length > 0);
   const [allDevices, setAllDevices] = useState<ManagedDevice[]>([]);
   const [newDeviceName, setNewDeviceName] = useState('');
   const [existingDeviceId, setExistingDeviceId] = useState('');
@@ -972,9 +973,13 @@ function RoomPageContent() {
 
   // ── Chrome pieces ─────────────────────────────────────────────────────────
   const isUpdating = Object.values(runs).some(r => r.status === 'deploying');
-  const onlineText = multiDevice
-    ? `${onlineCount}/${roomDevices.length} ONLINE`
-    : (deviceOnline ? 'ONLINE' : 'OFFLINE');
+  // Nothing has answered yet but the page is still connecting: not "offline".
+  const roomConnecting = !isUpdating && !deviceOnline && stillConnecting && roomDevices.length > 0;
+  const onlineText = roomConnecting
+    ? 'CONNECTING'
+    : multiDevice
+      ? `${onlineCount}/${roomDevices.length} ONLINE`
+      : (deviceOnline ? 'ONLINE' : 'OFFLINE');
   const onlinePill = (
     <span style={{
       display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 10px', borderRadius: 999,
@@ -982,10 +987,10 @@ function RoomPageContent() {
       background: isUpdating ? 'rgba(234,179,8,0.12)' : (deviceOnline ? 'rgba(167,139,250,0.16)' : '#1b1e26'),
       color: isUpdating ? '#fbbf24' : (deviceOnline ? '#c4b5fd' : '#8a919d'),
     }}>
-      <span style={{ width: 7, height: 7, borderRadius: '50%', background: isUpdating ? '#fbbf24' : (deviceOnline ? '#a78bfa' : '#6f7787') }} />
+      <span className={roomConnecting ? 'nx-pulse' : undefined} style={{ width: 7, height: 7, borderRadius: '50%', background: isUpdating ? '#fbbf24' : (deviceOnline || roomConnecting ? '#a78bfa' : '#6f7787') }} />
       {isUpdating
         ? (isWide ? 'DEVICE UPDATING' : 'UPDATING')
-        : (isWide && !multiDevice ? `DEVICE ${onlineText}` : onlineText)
+        : (isWide && !multiDevice && !roomConnecting ? `DEVICE ${onlineText}` : onlineText)
       }
     </span>
   );

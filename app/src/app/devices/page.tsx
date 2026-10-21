@@ -36,10 +36,11 @@ type ProvPhase = 'idle' | 'scanning' | 'connected' | 'sending' | 'done' | 'error
 export default function DevicesPage() {
   const { user } = useGetUser();
   const { messages, timestamps, connected, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
-  const stillConnecting = useStillConnecting(connected);
   const { localDevices } = useLocalDevices(user?.id, user?.mqtt_secret);
 
   const [devices, setDevices] = useState<ManagedDevice[]>([]);
+  // Pings start once the broker is up and the list is loaded; silent devices are "connecting" until then.
+  const stillConnecting = useStillConnecting(connected && devices.length > 0);
   const [rooms, setRooms] = useState<Template[]>([]);
   const [intDevices, setIntDevices] = useState<IntegrationDevice[]>([]);
   const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
