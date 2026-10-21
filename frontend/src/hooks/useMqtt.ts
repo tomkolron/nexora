@@ -5,8 +5,10 @@ export type Messages = Record<string, string>;
 export type Timestamps = Record<string, number>;
 export type MqttPublish = (topic: string, message: string) => void;
 
-/** Back in the foreground with nothing heard for this long: reconnect. */
-const STALE_AFTER_MS = 20_000;
+/** Back in the foreground after this long quiet: check the connection. */
+const QUIET_AFTER_MS = 20_000;
+/** The broker echoes our own probe back (we subscribe to home/{user}/#). */
+const PROBE_TIMEOUT_MS = 3_000;
 
 export function useMqtt(userId: string | undefined, mqttSecret: string | undefined) {
   const clientRef = useRef<MqttClient | null>(null);
@@ -34,8 +36,10 @@ export function useMqtt(userId: string | undefined, mqttSecret: string | undefin
       });
     });
 
+    const probeTopic = `home/${userId}/app/probe`;
     client.on('message', (topic, payload) => {
       lastHeard = Date.now();
+      if (topic === probeTopic) return;
       setMessages(prev => ({ ...prev, [topic]: payload.toString() }));
       setTimestamps(prev => ({ ...prev, [topic]: Date.now() }));
     });
@@ -46,14 +50,23 @@ export function useMqtt(userId: string | undefined, mqttSecret: string | undefin
 
     // A tab that was asleep (laptop lid, phone screen) can hold a dead socket
     // for a minute or more before keepalive notices, with every device shown
-    // offline. Coming back to it, reconnect if it has gone quiet; dropping
-    // `connected` first makes the page re-ping its devices once it's back.
+    // offline. Coming back to it after a quiet spell, publish a probe the
+    // broker echoes back; no echo means the socket is dead, so drop it and
+    // reconnect. Dropping `connected` first makes the page re-ping its devices
+    // once it's back. While mqtt.js is already reconnecting, leave it be.
+    let probing = false;
     const resume = () => {
-      if (document.visibilityState !== 'visible') return;
-      if (client.connected && Date.now() - lastHeard < STALE_AFTER_MS) return;
-      lastHeard = Date.now();
-      setConnected(false);
-      client.reconnect();
+      if (probing || document.visibilityState !== 'visible') return;
+      if (!client.connected || Date.now() - lastHeard < QUIET_AFTER_MS) return;
+      probing = true;
+      const sent = Date.now();
+      client.publish(probeTopic, String(sent));
+      setTimeout(() => {
+        probing = false;
+        if (lastHeard >= sent || clientRef.current !== client) return;
+        setConnected(false);
+        client.end(true, {}, () => client.reconnect());
+      }, PROBE_TIMEOUT_MS);
     };
     document.addEventListener('visibilitychange', resume);
     window.addEventListener('online', resume);

@@ -20,8 +20,10 @@ interface MqttMessagePayload {
 
 /** How long the connection outlives its last user, so a page change keeps it. */
 const RELEASE_AFTER_MS = 3_000;
-/** Back in the foreground with nothing heard for this long: reconnect. */
-const STALE_AFTER_MS = 20_000;
+/** Back in the foreground after this long quiet: check the connection. */
+const QUIET_AFTER_MS = 20_000;
+/** The broker echoes our own probe back (we subscribe to home/{user}/#). */
+const PROBE_TIMEOUT_MS = 3_000;
 
 interface Shared {
   key: string;
@@ -35,6 +37,7 @@ interface Shared {
   lastHeard: number;
   unlisten: UnlistenFn[];
   releaseTimer: ReturnType<typeof setTimeout> | null;
+  closed: boolean;
 }
 
 let shared: Shared | null = null;
@@ -50,7 +53,7 @@ function connectNative(s: Shared) {
 function open(key: string, url: string, userId: string, secret: string): Shared {
   const s: Shared = {
     key, url, userId, secret, users: 0, connected: false,
-    messages: {}, timestamps: {}, lastHeard: Date.now(), unlisten: [], releaseTimer: null,
+    messages: {}, timestamps: {}, lastHeard: Date.now(), unlisten: [], releaseTimer: null, closed: false,
   };
   shared = s;
   console.log('[MQTT] connecting to', url);
@@ -61,6 +64,7 @@ function open(key: string, url: string, userId: string, secret: string): Shared 
       const { topic, payload } = e.payload;
       const now = Date.now();
       s.lastHeard = now;
+      if (topic === probeTopic(s)) return;
       s.messages = { ...s.messages, [topic]: payload };
       s.timestamps = { ...s.timestamps, [topic]: now };
       notify();
@@ -84,16 +88,23 @@ function open(key: string, url: string, userId: string, secret: string): Shared 
   return s;
 }
 
-function close(s: Shared) {
+const probeTopic = (s: Shared) => `home/${s.userId}/app/probe`;
+
+/** `disconnect: false` when a new connection replaces it: mqtt_connect already
+ *  drops the old one, and a separate disconnect could land after the connect. */
+function close(s: Shared, disconnect = true) {
+  if (s.closed) return;
+  s.closed = true;
+  if (s.releaseTimer) { clearTimeout(s.releaseTimer); s.releaseTimer = null; }
   if (shared === s) shared = null;
   s.unlisten.forEach(f => f());
-  invoke('mqtt_disconnect').catch(() => {});
+  if (disconnect) invoke('mqtt_disconnect').catch(() => {});
   notify();
 }
 
 function acquire(key: string, url: string, userId: string, secret: string) {
   let s = shared;
-  if (s && s.key !== key) { close(s); s = null; }
+  if (s && s.key !== key) { close(s, false); s = null; }
   if (!s) s = open(key, url, userId, secret);
   if (s.releaseTimer) { clearTimeout(s.releaseTimer); s.releaseTimer = null; }
   s.users++;
@@ -103,22 +114,31 @@ function acquire(key: string, url: string, userId: string, secret: string) {
 function release(s: Shared) {
   s.users--;
   if (s.users > 0 || shared !== s) return;
-  s.releaseTimer = setTimeout(() => { if (s.users === 0) close(s); }, RELEASE_AFTER_MS);
+  s.releaseTimer = setTimeout(() => { if (s.users === 0 && shared === s) close(s); }, RELEASE_AFTER_MS);
 }
 
 // Coming back from the background (a phone screen off, a laptop asleep), the
-// socket may be dead without the native side knowing yet: reconnect if it
-// has gone quiet, so devices answer again without a reload. Marking it
+// socket may be dead without the native side knowing yet. If it has been
+// quiet, publish a probe the broker echoes back; no echo means it's dead, so
+// reconnect, and devices answer again without a reload. Marking it
 // disconnected first makes every page re-ping its devices once it's back.
+// (A quiet but healthy connection just echoes: no reconnect.)
 if (typeof document !== 'undefined') {
+  let probing = false;
   const resume = () => {
     const s = shared;
-    if (!s || document.visibilityState !== 'visible') return;
-    if (s.connected && Date.now() - s.lastHeard < STALE_AFTER_MS) return;
-    s.connected = false;
-    s.lastHeard = Date.now();
-    notify();
-    connectNative(s);
+    if (!s || probing || document.visibilityState !== 'visible') return;
+    if (!s.connected || Date.now() - s.lastHeard < QUIET_AFTER_MS) return;
+    probing = true;
+    const sent = Date.now();
+    invoke('mqtt_publish', { topic: probeTopic(s), payload: String(sent) }).catch(() => {});
+    setTimeout(() => {
+      probing = false;
+      if (shared !== s || s.lastHeard >= sent) return;
+      s.connected = false;
+      notify();
+      connectNative(s);
+    }, PROBE_TIMEOUT_MS);
   };
   document.addEventListener('visibilitychange', resume);
   window.addEventListener('online', resume);

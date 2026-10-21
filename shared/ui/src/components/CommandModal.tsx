@@ -259,10 +259,12 @@ export default function CommandModal({ open, editing, catalog, layout, onSave, o
             const roomSet = room.devices.filter(d => actions[d.key]).length;
             return (
             <Advanced
-              key={room.roomId}
+              // Opened from the command being edited (props, not the draft,
+              // which is only filled in after this first render).
+              key={`${room.roomId}:${editing?.id ?? 'new'}`}
               title={room.roomName}
               summary={roomSet ? `${roomSet} of ${room.devices.length} set` : `${room.devices.length} device${room.devices.length === 1 ? '' : 's'}`}
-              defaultOpen={roomSet > 0 || catalog.length === 1}
+              defaultOpen={catalog.length === 1 || room.devices.some(d => editing?.actions[d.key])}
             >
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {room.devices.map(dev => {
