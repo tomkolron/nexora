@@ -291,7 +291,7 @@ pub async fn build_firmware_api(
         let version = body
             .version
             .clone()
-            .unwrap_or_else(|| format!("0.0.{}", chrono::Utc::now().timestamp() % 100000));
+            .unwrap_or_else(default_version);
         let wifi_ssid = body.wifi_ssid.clone().unwrap_or_default();
         let wifi_pass = body.wifi_pass.clone().unwrap_or_default();
         if wifi_ssid.is_empty() {
@@ -659,6 +659,14 @@ fn run_with_timeout(
     }
 }
 
+/// A build's version when the caller doesn't give one: the UTC time it was
+/// made, as `YYYY.MMDD.HHMMSS` (e.g. 2026.1021.170412). It always increases
+/// and reads as a date; the old `0.0.<timestamp % 100000>` wrapped about
+/// every 28 hours, so a newer build could get a smaller number.
+pub fn default_version() -> String {
+    chrono::Utc::now().format("%Y.%m%d.%H%M%S").to_string()
+}
+
 // ── Upload: register a pre-built .bin as a build ──────────────────────────────
 
 /// One OTA app slot (`firmware/boards/partitions_ota.csv`: 0x1E0000).
@@ -726,7 +734,7 @@ pub async fn upload_firmware_api(
     let version = q
         .version
         .clone()
-        .unwrap_or_else(|| format!("0.0.{}", chrono::Utc::now().timestamp() % 100000));
+        .unwrap_or_else(default_version);
     let build = match db::create_build(conn, &user.id, &device_id, &version, None) {
         Ok(b) => b,
         Err(e) => {
@@ -1126,6 +1134,18 @@ pub async fn boards_api() -> HttpResponse {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn default_versions_read_as_dates_and_increase() {
+        let v = default_version();
+        let parts: Vec<&str> = v.split('.').collect();
+        assert_eq!(parts.len(), 3, "{v}");
+        assert_eq!(parts[0].len(), 4);
+        assert_eq!(parts[1].len(), 4);
+        assert_eq!(parts[2].len(), 6);
+        // Zero-padded fields: later builds sort after earlier ones as text too.
+        assert!("2026.1021.170412" < "2026.1021.170413" && "2026.0930.235959" < "2026.1001.000000");
+    }
 
     #[test]
     fn only_esp32_app_images_are_accepted() {

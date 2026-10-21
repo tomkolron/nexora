@@ -1,4 +1,12 @@
 #!/bin/sh
+# Wipes Docker completely: stops every container and deletes every image,
+# volume (databases included) and the build cache. Dev machines only. To free
+# space on the server without downtime, use scripts/prune_docker.
+if [ "${1:-}" != "--yes" ]; then
+  echo "This stops all containers and deletes all Docker data, volumes included."
+  echo "Run again with --yes to go ahead. (On the server, use scripts/prune_docker.)"
+  exit 1
+fi
 
 echo "Stopping all running Docker containers..."
 docker stop $(docker ps -q) 2>/dev/null || true

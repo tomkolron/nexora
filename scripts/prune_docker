@@ -1,0 +1,19 @@
+#!/bin/sh
+# Frees disk taken by Docker without touching anything in use, so it's safe
+# to run any time on the server (the deploy job also schedules it nightly):
+#   - stopped containers, unused images and build cache older than $KEEP
+#     (images a running container uses are never removed);
+#   - anonymous volumes nothing uses (leftovers from docker-in-docker CI builds).
+# Named volumes (the database, CI caches) are never removed, and nothing is
+# stopped. For a full wipe of a dev machine, see scripts/cleanup instead.
+set -u
+KEEP="${KEEP:-24h}"
+
+echo "==> $(date -u '+%Y-%m-%d %H:%M:%S') before: $(df -h / | awk 'NR==2 {print $3 " used, " $4 " free"}')"
+docker container prune -f --filter "until=$KEEP"
+docker image prune -af --filter "until=$KEEP"
+docker builder prune -af --filter "until=$KEEP"
+# Anonymous volumes have 64-hex names; matching on that keeps named volumes
+# safe even on Docker versions where `volume prune` would take them too.
+docker volume ls -qf dangling=true | grep -E '^[0-9a-f]{64}$' | xargs -r docker volume rm >/dev/null
+echo "==> after: $(df -h / | awk 'NR==2 {print $3 " used, " $4 " free"}')"
