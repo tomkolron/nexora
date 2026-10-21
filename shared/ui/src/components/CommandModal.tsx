@@ -6,6 +6,7 @@ import {
 } from '@/lib/commands';
 import { CommandGlyph } from '@/components/CommandIcons';
 import { useSwipeToClose } from '../lib/swipeToClose';
+import { Advanced } from './IconButton';
 
 type Props = {
   open: boolean;
@@ -251,9 +252,18 @@ export default function CommandModal({ open, editing, catalog, layout, onSave, o
             <p style={{ fontSize: 13, color: '#6f7787', margin: 0 }}>
               No controllable devices found. Add toggles, ACs or TVs to your rooms first.
             </p>
-          ) : catalog.map(room => (
-            <div key={room.roomId} style={{ marginBottom: 16 }}>
-              <div style={{ fontSize: 13, fontWeight: 800, color: '#c6cad4', marginBottom: 10 }}>{room.roomName}</div>
+          ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {catalog.map(room => {
+            // One collapsible per room, closed unless it already has devices set.
+            const roomSet = room.devices.filter(d => actions[d.key]).length;
+            return (
+            <Advanced
+              key={room.roomId}
+              title={room.roomName}
+              summary={roomSet ? `${roomSet} of ${room.devices.length} set` : `${room.devices.length} device${room.devices.length === 1 ? '' : 's'}`}
+              defaultOpen={roomSet > 0 || catalog.length === 1}
+            >
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {room.devices.map(dev => {
                   const current = actions[dev.key];
@@ -279,8 +289,11 @@ export default function CommandModal({ open, editing, catalog, layout, onSave, o
                   );
                 })}
               </div>
-            </div>
-          ))}
+            </Advanced>
+            );
+          })}
+          </div>
+          )}
         </div>
 
         {/* Footer */}

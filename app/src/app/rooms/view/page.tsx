@@ -1377,7 +1377,7 @@ function RoomPageContent() {
                     tone="accent"
                     onClick={() => {
                       if (hasPendingChanges && !confirm('You have unsaved changes. Leave without applying?')) return;
-                      router.push(`/devices/view?id=${d.id}&edit=1`);
+                      router.push(`/devices/view?id=${d.id}`);
                     }}
                   />
                 </div>

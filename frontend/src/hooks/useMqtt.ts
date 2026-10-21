@@ -5,6 +5,9 @@ export type Messages = Record<string, string>;
 export type Timestamps = Record<string, number>;
 export type MqttPublish = (topic: string, message: string) => void;
 
+/** Back in the foreground with nothing heard for this long: reconnect. */
+const STALE_AFTER_MS = 20_000;
+
 export function useMqtt(userId: string | undefined, mqttSecret: string | undefined) {
   const clientRef = useRef<MqttClient | null>(null);
   const [connected, setConnected] = useState(false);
@@ -22,7 +25,9 @@ export function useMqtt(userId: string | undefined, mqttSecret: string | undefin
       clean: true,
     });
 
+    let lastHeard = Date.now();
     client.on('connect', () => {
+      lastHeard = Date.now();
       setConnected(true);
       client.subscribe(`home/${userId}/#`, (err) => {
         if (err) console.error('[MQTT] subscribe error:', err);
@@ -30,6 +35,7 @@ export function useMqtt(userId: string | undefined, mqttSecret: string | undefin
     });
 
     client.on('message', (topic, payload) => {
+      lastHeard = Date.now();
       setMessages(prev => ({ ...prev, [topic]: payload.toString() }));
       setTimestamps(prev => ({ ...prev, [topic]: Date.now() }));
     });
@@ -38,8 +44,24 @@ export function useMqtt(userId: string | undefined, mqttSecret: string | undefin
     client.on('close', () => setConnected(false));
     client.on('disconnect', () => setConnected(false));
 
+    // A tab that was asleep (laptop lid, phone screen) can hold a dead socket
+    // for a minute or more before keepalive notices, with every device shown
+    // offline. Coming back to it, reconnect if it has gone quiet; dropping
+    // `connected` first makes the page re-ping its devices once it's back.
+    const resume = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (client.connected && Date.now() - lastHeard < STALE_AFTER_MS) return;
+      lastHeard = Date.now();
+      setConnected(false);
+      client.reconnect();
+    };
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('online', resume);
+
     clientRef.current = client;
     return () => {
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('online', resume);
       client.end();
       clientRef.current = null;
       setConnected(false);

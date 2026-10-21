@@ -123,6 +123,11 @@ export default function AutomationBuilder({
   }, [targets]);
 
   const set = (p: Partial<Draft>) => setDraft(d => ({ ...d, ...p }));
+  // What the rule switches when the sheet opens: those rooms start expanded.
+  const initialActions = useMemo(
+    () => (editing ? fromAutomation(editing, timezone) : blank(preset)).actions,
+    [editing, preset, timezone],
+  );
   const input = toInput(draft, byKey, timezone);
   const problem = draftError(input);
   const sentence = describeAutomation(input, people, byKey, undefined, undefined, timezone);
@@ -254,11 +259,20 @@ export default function AutomationBuilder({
       <Step n={2} title="Then">
         {targets.length === 0 ? (
           <Note>No lights or switches yet. Add a toggle, dimmer or TV to a room, or connect an integration.</Note>
-        ) : rooms.map(r => (
-          <div key={r.room} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <div style={{ flex: 1 }}><Label>{r.room.toUpperCase()}</Label></div>
-              {r.items.length > 1 && (['on', 'off'] as const).map(state => {
+        ) : rooms.map(r => {
+          // One collapsible per room, closed unless the rule already uses it.
+          const roomSet = r.items.filter(t => draft.actions[t.key]).length;
+          return (
+          <Advanced
+            key={`${r.room}:${editing?.id ?? 'new'}`}
+            title={r.room}
+            summary={roomSet ? `${roomSet} of ${r.items.length} set` : `${r.items.length} device${r.items.length === 1 ? '' : 's'}`}
+            defaultOpen={rooms.length === 1 || r.items.some(t => initialActions[t.key])}
+          >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {r.items.length > 1 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'flex-end' }}>
+              {(['on', 'off'] as const).map(state => {
                 const all = r.items.every(t => draft.actions[t.key] === state);
                 return (
                   <button
@@ -275,6 +289,7 @@ export default function AutomationBuilder({
                 );
               })}
             </div>
+            )}
             {r.items.map(t => {
               const st = draft.actions[t.key];
               return (
@@ -291,7 +306,9 @@ export default function AutomationBuilder({
               );
             })}
           </div>
-        ))}
+          </Advanced>
+          );
+        })}
       </Step>
 
       <div style={{ paddingLeft: 34 }}>

@@ -344,7 +344,7 @@ export default function DevicesPage() {
                     <DeviceVitals d={h} online={status === 'online'} />
                     {/* Actions: edit opens the device page (name, room, code). */}
                     <div style={{ display: 'flex', gap: 6 }}>
-                      <IconButton icon={EditIcon} label="Edit device" tone="accent" href={`/devices/view?id=${d.id}&edit=1`} />
+                      <IconButton icon={EditIcon} label="Edit device" tone="accent" href={`/devices/view?id=${d.id}`} />
                       <IconButton icon={WifiIcon} label="Wi‑Fi setup over Bluetooth" onClick={() => { setProvDevice(d); onProvOpen(); }} />
                       {d.template_id && (
                         <IconButton icon={UnplugIcon} label="Decommission (detach and erase Wi‑Fi)" tone="warn" onClick={() => handleDecommission(d)} />
