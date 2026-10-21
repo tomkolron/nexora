@@ -2,7 +2,7 @@
 
 > **Last updated:** 2026-06-20
 
-Nexora is an IoT smart-home platform that lets users configure, deploy firmware to, and control ESP32 microcontrollers through a web/mobile dashboard. It also integrates third-party smart home ecosystems (Govee, Hue, SwitchBot, Kasa, etc.) into a unified interface. MQTT is the real-time communication backbone connecting devices, backend, and frontend.
+Nexora is an IoT smart-home platform that lets users configure, deploy firmware to, and control ESP32 microcontrollers through a web/mobile dashboard. It also integrates third-party smart home ecosystems (Govee, Hue, SwitchBot, LIFX and Shelly) into a unified interface. MQTT is the real-time communication backbone connecting devices, backend, and frontend.
 
 ---
 
@@ -77,7 +77,7 @@ Nexora is an IoT smart-home platform that lets users configure, deploy firmware 
                                                           |
                                                  +--------v----------+
                                                  | Third-Party APIs  |
-                                                 | Govee, Hue, Kasa  |
+                                                 | Govee, Hue, LIFX  |
                                                  | SwitchBot, etc.   |
                                                  +-------------------+
 ```
@@ -294,13 +294,8 @@ class PluginBase(ABC):
 | `govee` | Cloud REST API | API key |
 | `hue` | Local HTTP (Bridge) | IP + username token |
 | `switchbot` | Cloud REST API | Token + secret (HMAC) |
-| `kasa` | Local LAN (python-kasa) | None (discovery) |
 | `lifx` | Cloud REST API | OAuth token |
-| `meross` | Cloud (meross_iot) | Email + password |
-| `yeelight` | Local LAN | None (discovery) |
 | `shelly` | Local HTTP | IP address |
-| `tuya` | Cloud REST API | Access ID + key + device ID |
-| `demo` | None | None (fake devices) |
 
 ### Bridge Client
 

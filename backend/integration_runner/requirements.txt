@@ -10,9 +10,6 @@ aiomqtt>=2.0.0  # MQTT client used by bridge_client for ESP32 LAN bridge routing
 
 # SwitchBot — no extra library needed (uses httpx directly)
 
-# Tuya / SmartLife / 400+ brands
-# tuya-iot-python-sdk==0.6.6
-
 # LIFX — no extra library needed (uses httpx directly)
 
 # Govee — no extra library needed (uses httpx directly)
@@ -20,12 +17,3 @@ aiomqtt>=2.0.0  # MQTT client used by bridge_client for ESP32 LAN bridge routing
 # Philips Hue — no extra library needed (uses httpx directly)
 
 # Shelly — no extra library needed (uses httpx directly)
-
-# TP-Link Kasa (local LAN)
-# python-kasa==0.7.2
-
-# Meross (cloud)
-# meross_iot==0.4.7.8
-
-# Yeelight (local LAN)
-# yeelight==0.7.12

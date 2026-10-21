@@ -2,6 +2,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SensorReading, getDeviceReadings } from '@/lib/api';
 import { buildSeries, nearestPoint, seriesPath } from '../lib/chartSeries';
+import { ChartLine } from 'lucide-react';
+import { Sheet } from './AutomationUI';
 
 type TimeRange = '1h' | '6h' | '24h' | '7d';
 
@@ -44,9 +46,13 @@ export default function SensorChart({
   const [readings, setReadings] = useState<SensorReading[]>([]);
   const [win, setWin] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  // The tile is compact (a toggle's size); its history opens in a sheet, and
+  // is only fetched while that sheet is open.
+  const [open, setOpen] = useState(false);
   const plotRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (!open) return;
     if (!deviceId) { setReadings([]); return; }
     setHoverIdx(null);
     let cancelled = false;
@@ -62,7 +68,7 @@ export default function SensorChart({
     load();
     const timer = setInterval(load, REFRESH_MS);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [deviceId, topic, range]);
+  }, [open, deviceId, topic, range]);
 
   // Never zoom in past 5 % of the gauge's own range (e.g. 4 °C on a 0–80 °C
   // gauge), so sensor noise doesn't look like wild swings.
@@ -72,7 +78,7 @@ export default function SensorChart({
   const n = points.length;
   const pathD = seriesPath(points);
 
-  const handleMouseMove = useCallback((e: React.MouseEvent) => {
+  const handlePointerMove = useCallback((e: React.PointerEvent) => {
     if (!plotRef.current || n < 2) return;
     const rect = plotRef.current.getBoundingClientRect();
     const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * 100;
@@ -82,7 +88,7 @@ export default function SensorChart({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [n, win.start, win.end]);
 
-  const handleMouseLeave = useCallback(() => setHoverIdx(null), []);
+  const handlePointerLeave = useCallback(() => setHoverIdx(null), []);
 
   const hoverX = hoverIdx !== null && points[hoverIdx] ? points[hoverIdx].x : null;
   const hoverY = hoverIdx !== null && points[hoverIdx] ? points[hoverIdx].y : null;
@@ -96,39 +102,89 @@ export default function SensorChart({
   })();
 
   const isNarrow = layout === 'narrow';
+  const pct = `${Math.min(100, Math.round(fraction * 100))}%`;
+  const dot = (size: number) => (
+    <span style={{
+      width: size, height: size, borderRadius: '50%', flexShrink: 0,
+      background: connected ? '#34d27b' : '#6f7787',
+    }} />
+  );
+  const bar = (height: number) => (
+    <div style={{ width: '100%', height, borderRadius: 999, background: '#272b34', overflow: 'hidden' }}>
+      <div style={{ height: '100%', borderRadius: 999, background: color, width: pct, transition: 'width 0.4s ease' }} />
+    </div>
+  );
+
+  // Compact tile: same footprint as a toggle in each layout.
+  const tile = (
+    <button
+      type="button"
+      onClick={() => setOpen(true)}
+      aria-label={`${componentLabel}: ${currentValueLabel}. Show history`}
+      style={isNarrow ? {
+        display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 10,
+        padding: 14, borderRadius: 14, minHeight: 118, width: '100%', textAlign: 'left',
+        background: '#15171d', border: '2px solid #2c313c', cursor: 'pointer', fontFamily: 'inherit',
+        opacity: connected ? 1 : 0.45, minWidth: 0,
+      } : {
+        display: 'flex', alignItems: 'center', gap: 14, padding: '15px 18px', borderRadius: 12,
+        width: '100%', textAlign: 'left', background: '#15171d', border: '2px solid #2c313c',
+        cursor: 'pointer', fontFamily: 'inherit', opacity: connected ? 1 : 0.45, minWidth: 0,
+      }}
+    >
+      {isNarrow ? (
+        <>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, width: '100%' }}>
+            <span style={{ fontSize: 24, fontWeight: 800, color: '#fff', letterSpacing: '-0.02em', lineHeight: 1 }}>{currentValueLabel}</span>
+            <span style={{ flex: 1 }} />
+            <ChartLine size={16} color="#6f7787" aria-hidden />
+          </div>
+          <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {bar(5)}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <span style={{ fontSize: 15, fontWeight: 700, color: '#c6cad4', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{componentLabel}</span>
+              {dot(6)}
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 14, fontWeight: 700, color: '#e8eaf0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{componentLabel}</span>
+              {dot(7)}
+            </div>
+            {bar(6)}
+          </div>
+          <span style={{ fontSize: 24, fontWeight: 800, color: '#fff', letterSpacing: '-0.02em', lineHeight: 1, flexShrink: 0 }}>{currentValueLabel}</span>
+          <ChartLine size={16} color="#6f7787" aria-hidden style={{ flexShrink: 0 }} />
+        </>
+      )}
+    </button>
+  );
 
   return (
-    <div style={{
-      display: 'flex', flexDirection: 'column', gap: 11,
-      padding: '15px 18px', borderRadius: 12,
-      background: '#15171d', border: '2px solid #2c313c',
-      minWidth: 0, opacity: connected ? 1 : 0.45,
-      gridColumn: isNarrow ? '1 / -1' : undefined,
-    }}>
-      {/* Header row */}
+    <>
+    {tile}
+    <Sheet
+      open={open}
+      // Drop the history on close, so reopening never flashes an old range.
+      onClose={() => { setOpen(false); setHoverIdx(null); setReadings([]); }}
+      title={componentLabel}
+      subtitle="History"
+    >
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {/* Current value and gauge */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-        <span style={{ fontSize: isNarrow ? 13 : 14, fontWeight: 700, color: isNarrow ? '#c6cad4' : '#e8eaf0' }}>
-          {componentLabel}
-        </span>
-        <span style={{
-          width: isNarrow ? 6 : 7, height: isNarrow ? 6 : 7, borderRadius: '50%', flexShrink: 0,
-          background: connected ? '#34d27b' : '#6f7787',
-        }} />
+        {dot(7)}
+        <span style={{ fontSize: 13, color: '#9aa1ad' }}>{connected ? 'Live' : 'Last known'}</span>
         <span style={{ flex: 1 }} />
-        <span style={{ fontSize: isNarrow ? 24 : 26, fontWeight: 800, color: '#fff', letterSpacing: '-0.02em', lineHeight: 1 }}>
+        <span style={{ fontSize: 28, fontWeight: 800, color: '#fff', letterSpacing: '-0.02em', lineHeight: 1 }}>
           {currentValueLabel}
         </span>
       </div>
-
-      {/* Gauge */}
       <div>
-        <div style={{ width: '100%', height: isNarrow ? 6 : 7, borderRadius: 999, background: '#272b34', overflow: 'hidden' }}>
-          <div style={{
-            height: '100%', borderRadius: 999, background: color,
-            width: `${Math.min(100, Math.round(fraction * 100))}%`,
-            transition: 'width 0.4s ease',
-          }} />
-        </div>
+        {bar(7)}
         <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6, fontSize: 11, color: '#6f7787' }}>
           <span>{lo}</span>
           <span>{hi}</span>
@@ -153,12 +209,13 @@ export default function SensorChart({
       </div>
 
       {/* Sparkline */}
-      <div style={{ position: 'relative', height: 78, width: '100%' }}>
+      <div data-no-swipe style={{ position: 'relative', height: 150, width: '100%', touchAction: 'pan-y' }}>
         {n >= 2 ? (
           <div
             ref={plotRef}
-            onMouseMove={handleMouseMove}
-            onMouseLeave={handleMouseLeave}
+            onPointerMove={handlePointerMove}
+            onPointerDown={handlePointerMove}
+            onPointerLeave={handlePointerLeave}
             style={{ position: 'absolute', left: 0, right: 0, top: 28, bottom: 2, cursor: 'crosshair' }}
           >
             <svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" style={{ overflow: 'visible' }}>
@@ -213,5 +270,7 @@ export default function SensorChart({
         )}
       </div>
     </div>
+    </Sheet>
+    </>
   );
 }
