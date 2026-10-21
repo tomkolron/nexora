@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import NextLink from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
-  Cpu, Download, House, LayoutGrid, ListChecks, LogOut, Plug, Settings, User, Zap,
+  Cpu, Download, House, ListChecks, LogOut, Plug, Settings, User, Zap,
   type LucideIcon,
 } from 'lucide-react';
 import { isNative } from '@/lib/mobileSession';
@@ -16,7 +16,6 @@ export type NavItem = { href: string; label: string; icon: LucideIcon };
 
 const NAV_ITEMS: NavItem[] = [
   { href: '/dashboard', label: 'Home', icon: House },
-  { href: '/rooms', label: 'Rooms', icon: LayoutGrid },
   { href: '/automations', label: 'Automations', icon: Zap },
   { href: '/devices', label: 'Devices', icon: Cpu },
   { href: '/commands', label: 'Commands', icon: ListChecks },

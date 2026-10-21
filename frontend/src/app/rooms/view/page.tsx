@@ -1410,8 +1410,8 @@ function RoomPageContent() {
         {!isWide && (
           <button onClick={() => {
             if (hasPendingChanges && !confirm('You have unsaved changes. Leave without applying?')) return;
-            router.push('/rooms');
-          }} aria-label="Back to rooms" style={{ background: 'transparent', border: 'none', color: '#9aa1ad', fontSize: 18, cursor: 'pointer', padding: 0, flexShrink: 0 }}>←</button>
+            router.push('/dashboard');
+          }} aria-label="Back to home" style={{ background: 'transparent', border: 'none', color: '#9aa1ad', fontSize: 18, cursor: 'pointer', padding: 0, flexShrink: 0 }}>←</button>
         )}
         {nameBlock}
         {onlinePill}
@@ -1419,8 +1419,8 @@ function RoomPageContent() {
         {isWide && (
           <button onClick={() => {
             if (hasPendingChanges && !confirm('You have unsaved changes. Leave without applying?')) return;
-            router.push('/rooms');
-          }} style={{ background: 'transparent', border: 'none', color: '#9aa1ad', fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>← Rooms</button>
+            router.push('/dashboard');
+          }} style={{ background: 'transparent', border: 'none', color: '#9aa1ad', fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>← Home</button>
         )}
       </div>
 

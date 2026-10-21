@@ -161,6 +161,51 @@ pub async fn reorder_templates_api(
     }
 }
 
+#[derive(Deserialize)]
+pub struct HiddenBody {
+    pub hidden: bool,
+}
+
+/// Hide a room from the home page (or show it again). Kept on the user, not
+/// the room, so it's a per-account view setting that every client reads from
+/// /users/me without going through the room sync.
+pub async fn set_template_hidden_api(
+    pool: web::Data<DbPool>,
+    req: HttpRequest,
+    path: web::Path<String>,
+    body: web::Json<HiddenBody>,
+) -> HttpResponse {
+    use crate::schema::users;
+    use diesel::prelude::*;
+    let conn = &mut db_conn!(pool);
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let id = path.into_inner();
+    match super::db::get_template(conn, &id, &user.id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return HttpResponse::NotFound().finish(),
+        Err(e) => {
+            log::error!("{e}");
+            return HttpResponse::InternalServerError().finish();
+        }
+    }
+    let mut ids = user.hidden_rooms();
+    ids.retain(|x| x != &id);
+    if body.hidden {
+        ids.push(id);
+    }
+    let json = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into());
+    match diesel::update(users::table.find(&user.id)).set(users::hidden_room_ids.eq(&json)).execute(conn) {
+        Ok(_) => HttpResponse::Ok().json(json!({ "hidden_room_ids": ids })),
+        Err(e) => {
+            log::error!("{e}");
+            HttpResponse::InternalServerError().finish()
+        }
+    }
+}
+
 pub async fn get_template_api(
     pool: web::Data<DbPool>,
     req: HttpRequest,

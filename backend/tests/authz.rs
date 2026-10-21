@@ -400,6 +400,13 @@ static ROUTES: &[Route] = &[
     ),
     r!("DELETE", "/templates/{id}", "/templates/{room}", Authed),
     r!(
+        "PUT",
+        "/templates/{id}/hidden",
+        "/templates/{room}/hidden",
+        Authed,
+        || json!({"hidden": true})
+    ),
+    r!(
         "POST",
         "/templates/{id}/components",
         "/templates/{room}/components",
