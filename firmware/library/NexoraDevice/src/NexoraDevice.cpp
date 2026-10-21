@@ -331,8 +331,12 @@ void NexoraDevice::begin() {
   // The output registers now hold the restored (or default) levels; hand the
   // latched pads back to them. Normally the same level, so the relay never
   // moves. A pin the new firmware no longer drives is released too — it then
-  // does whatever this sketch configured it for.
-  if (warm && s_heldMagic == HELD_PINS_MAGIC) {
+  // does whatever this sketch configured it for. Not gated on `warm`: a
+  // brownout during the reboot (Wi-Fi start-up is a classic cause) is cold, and
+  // if the holds outlived it, skipping this would leave those relays deaf to
+  // every command until a power cycle. Releasing a pad that isn't held is a
+  // no-op, so a stale record costs nothing.
+  if (s_heldMagic == HELD_PINS_MAGIC) {
     for (int pin = 0; pin < 64; pin++) {
       if (s_heldPins & (1ULL << pin)) gpio_hold_dis((gpio_num_t)pin);
     }
