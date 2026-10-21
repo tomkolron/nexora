@@ -98,11 +98,9 @@ void NexoraOTA::handleCommand(const String& json) {
   switch (ret) {
     case HTTP_UPDATE_OK:
       report("applied", version);
-      // The new image comes back to whatever state was last driven — make sure
-      // a command from the last couple of seconds is in NVS, not still pending.
-      _dev.persistStates();
-      delay(200);
-      ESP.restart();
+      // The new image comes back to whatever state was last driven, and the
+      // relays are held there through the reboot.
+      _dev.restart();
       break;
     case HTTP_UPDATE_FAILED:
       report("failed", String(httpUpdate.getLastError()) + ": " + httpUpdate.getLastErrorString());

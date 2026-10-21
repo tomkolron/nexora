@@ -5,6 +5,7 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <esp_system.h>
+#include <driver/gpio.h>
 #include <time.h>
 
 // SNTP's sync status is the only trustworthy "has the clock been set from the
@@ -98,6 +99,18 @@ static bool persistsState(ComponentType t) {
 // outputs at their defaults and lets MQTT reach it.
 static constexpr uint32_t RESTORE_GUARD_MAGIC = 0x4e585253; // "NXRS"
 RTC_NOINIT_ATTR static uint32_t s_restoreGuard;
+
+// Relay pins latched across a deliberate restart (see NexoraDevice::restart()).
+// A reset hands every pad back to its default — floating, or whatever the boot
+// ROM does with it — until begin() drives it again, and a relay drops out in a
+// few milliseconds: long enough to blink every light on an OTA. Pad hold lives
+// in the RTC domain, so it survives a software reset and keeps each pin at the
+// level it had; begin() lets go once the output registers say the same thing.
+// Power-on clears both the holds and this record, which is what a cold boot
+// should get.
+static constexpr uint32_t HELD_PINS_MAGIC = 0x4e58484c; // "NXHL"
+RTC_NOINIT_ATTR static uint32_t s_heldMagic;
+RTC_NOINIT_ATTR static uint64_t s_heldPins;
 
 // SHTC3 static state — sensor is read once per interval cycle and both the
 // temperature and humidity gauges pull from the cached values.
@@ -315,6 +328,16 @@ void NexoraDevice::begin() {
   }
   if (!restored) s_restoreGuard = 0;
   if (_schedule) _schedule->applyAtBoot();
+  // The output registers now hold the restored (or default) levels; hand the
+  // latched pads back to them. Normally the same level, so the relay never
+  // moves. A pin the new firmware no longer drives is released too — it then
+  // does whatever this sketch configured it for.
+  if (warm && s_heldMagic == HELD_PINS_MAGIC) {
+    for (int pin = 0; pin < 64; pin++) {
+      if (s_heldPins & (1ULL << pin)) gpio_hold_dis((gpio_num_t)pin);
+    }
+  }
+  s_heldMagic = 0;
   // Not restored: the outputs are now at defaults plus whatever the schedule
   // drove, so NVS must say so. Otherwise an OTA before the next command would
   // "restore" the state from before the power cut.
@@ -425,11 +448,7 @@ void NexoraDevice::loop() {
   }
   if (!_wifiUp) onWifiConnected();
 
-  if (_bleFallbackActive && _bleProv && _bleProv->poll()) {
-    persistStates();
-    delay(500);
-    ESP.restart();
-  }
+  if (_bleFallbackActive && _bleProv && _bleProv->poll()) restart(500);
 
   if (!_client.connected()) reconnect();
   _client.loop();
@@ -692,12 +711,9 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
   if (suffix == "debug") { publishSystemInfo(); return; }
   if (suffix == "restart") {
     // From the devices page. Not retained, so a reconnect can't replay it.
-    // A warm restart comes back to the saved state, so flush a pending save.
     Serial.println("[nexora] restart requested");
     publishLog("restarting on request");
-    persistStates();
-    delay(200);
-    ESP.restart();
+    restart();
     return;
   }
   if (suffix == "bridge/req") { if (_bridge) _bridge->onRequest(msg); return; }
@@ -708,9 +724,7 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
     prefs.begin(NVS_NS, false);
     prefs.clear();
     prefs.end();
-    persistStates();
-    delay(500);
-    ESP.restart();
+    restart(500);
     return;
   }
 
@@ -895,6 +909,26 @@ void NexoraDevice::restoreStates() {
     }
     Serial.printf("[nexora] restored %s = %s\n", c.key.c_str(), value.c_str());
   }
+}
+
+void NexoraDevice::restart(uint32_t settleMs) {
+  // A warm restart comes back to the saved state, so flush a pending save.
+  persistStates();
+  delay(settleMs);
+
+  // Latch the relays last, after the settle delay, so nothing can drive them
+  // in between. Toggles only: a PWM pin held mid-cycle would freeze fully on
+  // or fully off, which is worse than the dip it would be saving.
+  uint64_t held = 0;
+  for (size_t i = 0; i < _count; i++) {
+    const Component& c = _components[i];
+    if (c.type != ComponentType::Toggle) continue;
+    if (gpio_hold_en((gpio_num_t)c.pin) == ESP_OK) held |= 1ULL << c.pin;
+    else Serial.printf("[nexora] pin %u can't be held across the restart\n", c.pin);
+  }
+  s_heldPins = held;
+  s_heldMagic = HELD_PINS_MAGIC;
+  ESP.restart();
 }
 
 void NexoraDevice::persistStates() {
