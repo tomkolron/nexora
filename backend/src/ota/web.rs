@@ -665,18 +665,24 @@ fn run_with_timeout(
 pub const MAX_IMAGE_BYTES: usize = 0x1E_0000;
 /// Every ESP32 app image starts with this byte (`esp_image_header_t.magic`).
 const IMAGE_MAGIC: u8 = 0xE9;
-/// `esp_image_header_t` is 24 bytes; anything shorter can't be an image.
-const IMAGE_HEADER_BYTES: usize = 24;
+/// An app (not a bootloader) has `esp_app_desc_t` first in its first
+/// segment: after the 24-byte image header and the 8-byte segment header.
+const APP_DESC_MAGIC: u32 = 0xABCD_5432;
+const APP_DESC_OFFSET: usize = 24 + 8;
 
 /// Why these bytes can't be flashed as an app image, if they can't. Catches
-/// the usual wrong file (an .elf, a zip, the merged factory image) up front
-/// instead of as a cryptic OTA failure on the device.
+/// the usual wrong file (an .elf, a zip, a merged factory image, which starts
+/// with the bootloader) up front instead of as a cryptic OTA failure on the
+/// device.
 pub fn image_problem(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {
         return Some("empty firmware body".into());
     }
-    if bytes.len() < IMAGE_HEADER_BYTES || bytes[0] != IMAGE_MAGIC {
-        return Some("not an ESP32 app image (.bin); upload the firmware.bin from the build, not an .elf or a zip".into());
+    let desc = bytes
+        .get(APP_DESC_OFFSET..APP_DESC_OFFSET + 4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if bytes[0] != IMAGE_MAGIC || desc != Some(APP_DESC_MAGIC) {
+        return Some("not an ESP32 app image; upload the firmware.bin from the build, not an .elf, a zip or a merged factory image".into());
     }
     if bytes.len() > MAX_IMAGE_BYTES {
         return Some(format!(
@@ -1125,7 +1131,13 @@ mod tests {
     fn only_esp32_app_images_are_accepted() {
         let mut image = vec![0u8; 64];
         image[0] = 0xE9;
+        image[32..36].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
         assert_eq!(image_problem(&image), None);
+        // A bootloader (what a merged factory image starts with on C3/S3)
+        // has the image magic but no app descriptor.
+        let mut bootloader = vec![0xFFu8; 64];
+        bootloader[0] = 0xE9;
+        assert!(image_problem(&bootloader).is_some());
         assert!(image_problem(&[]).unwrap().contains("empty"));
         // An .elf starts with 0x7F 'E' 'L' 'F'; a zip with 'P' 'K'.
         assert!(image_problem(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").is_some());
@@ -1133,6 +1145,7 @@ mod tests {
         assert!(image_problem(&[0xE9, 1, 2]).is_some(), "shorter than a header");
         let mut too_big = vec![0u8; MAX_IMAGE_BYTES + 1];
         too_big[0] = 0xE9;
+        too_big[32..36].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
         assert!(image_problem(&too_big).unwrap().contains("app slot"));
     }
 

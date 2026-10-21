@@ -153,11 +153,13 @@ macro_rules! app {
 /// `json!("esp32-image:v1")` uploads an image whose contents include "v1".
 pub const IMAGE_PREFIX: &str = "esp32-image:";
 
-/// The smallest bytes the upload check accepts: the 0xE9 magic, a 24-byte
-/// header, then `tag` so different tags give different checksums.
+/// The smallest bytes the upload check accepts: the 0xE9 image magic, the
+/// app descriptor magic at byte 32, then `tag` so different tags give
+/// different checksums.
 pub fn fake_image(tag: &str) -> Vec<u8> {
-    let mut bytes = vec![0u8; 24];
+    let mut bytes = vec![0u8; 32];
     bytes[0] = 0xE9;
+    bytes.extend_from_slice(&0xABCD_5432u32.to_le_bytes());
     bytes.extend_from_slice(tag.as_bytes());
     bytes
 }
