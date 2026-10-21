@@ -5,6 +5,7 @@
 
 import { ReactNode, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useSwipeToClose } from '../lib/swipeToClose';
 
 export const C = {
   bg: '#0e0f13',
@@ -45,6 +46,7 @@ export function Sheet({ open, onClose, title, subtitle, children, footer, maxWid
   maxWidth?: number;
 }) {
   const wide = useWide();
+  const swipeRef = useSwipeToClose<HTMLDivElement>(onClose, !wide);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -61,6 +63,7 @@ export function Sheet({ open, onClose, title, subtitle, children, footer, maxWid
     <>
       <div onClick={onClose} style={{ position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(8,9,12,0.66)' }} />
       <div
+        ref={swipeRef}
         role="dialog"
         aria-label={title}
         onClick={e => e.stopPropagation()}

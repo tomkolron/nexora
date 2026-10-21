@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { isNative } from '@/lib/mobileSession';
 import { signOut } from '../lib/auth';
+import { useSwipeToClose } from '../lib/swipeToClose';
 
 export type NavItem = { href: string; label: string; icon: LucideIcon };
 
@@ -47,6 +48,7 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
   const pathname = usePathname();
   const router = useRouter();
   const [loading, setLoading] = useState(false);
+  const swipeRef = useSwipeToClose<HTMLDivElement>(onClose, open);
 
   useEffect(() => {
     if (!open) return;
@@ -78,6 +80,7 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
         }}
       />
       <div
+        ref={swipeRef}
         role="dialog"
         aria-label="All pages"
         aria-hidden={!open}

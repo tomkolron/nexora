@@ -2,10 +2,11 @@
 import { Suspense, useEffect, useRef, useState } from 'react';
 import {
   Box, Button, Checkbox, FormControl, FormLabel, HStack, Input,
-  Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter,
+  Modal, ModalBody, ModalCloseButton, ModalFooter,
   ModalHeader, ModalOverlay, NumberInput, NumberInputField,
   Radio, RadioGroup, Select, Stack, VStack, useDisclosure,
 } from '@chakra-ui/react';
+import SheetModalContent from '@nexora/ui/components/SheetModalContent';
 import { Reorder } from 'framer-motion';
 import { useRouter, useSearchParams } from 'next/navigation';
 import NavBar from '@/components/NavBar';
@@ -20,12 +21,13 @@ import {
   updateComponent, updateDevice, updateTemplate, useGetUser,
 } from '@/lib/api';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
-import { Advanced, EditIcon, IconButton, TrashIcon, UnplugIcon } from '@nexora/ui/components/IconButton';
+import { AddFab, Advanced, EditIcon, FabSpacer, IconButton, TrashIcon, UnplugIcon } from '@nexora/ui/components/IconButton';
 import { useMqtt } from '@/hooks/useMqtt';
 import { useDeviceTransport } from '@/lib/transport';
 import { AC_CMD_SUFFIX, acCommandPayload, acStateEntries, readAcState } from '@/lib/ac';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 import { DEVICE_STATUS_COLOR, activeOta, otaStateTopic, type DeviceStatus } from '@/lib/otaState';
+import { useStillConnecting } from '@nexora/ui/lib/connecting';
 import StartupScheduleEditor from '@/components/StartupScheduleEditor';
 import { StartupSchedule, applySchedule, parseSchedule, supportsStartup } from '@/lib/startup';
 import { useIsWide } from '@/hooks/useIsWide';
@@ -357,6 +359,8 @@ function RoomPageContent() {
   const [data, setData] = useState<TemplateWithComponents | null>(null);
   const [device, setDevice] = useState<ManagedDevice | null>(null);
   const [roomDevices, setRoomDevices] = useState<ManagedDevice[]>([]);
+  // Pings start once the broker is up and the room's devices are known.
+  const stillConnecting = useStillConnecting(connected && roomDevices.length > 0);
   const [allDevices, setAllDevices] = useState<ManagedDevice[]>([]);
   const [newDeviceName, setNewDeviceName] = useState('');
   const [existingDeviceId, setExistingDeviceId] = useState('');
@@ -736,7 +740,8 @@ function RoomPageContent() {
   };
   // A device mid-update reboots and misses pings: show it as updating, not offline.
   const deviceStatusOf = (devId: string): DeviceStatus =>
-    runs[devId]?.status === 'deploying' ? 'updating' : statusOf(devId);
+    runs[devId]?.status === 'deploying' ? 'updating'
+      : statusOf(devId) === 'offline' && stillConnecting ? 'connecting' : statusOf(devId);
   const onlineCount = roomDevices.filter(d => statusOf(d.id) === 'online').length;
   const deviceOnline = onlineCount > 0;
   const controlEnabledFor = (devId: string | undefined) =>
@@ -969,9 +974,13 @@ function RoomPageContent() {
 
   // ── Chrome pieces ─────────────────────────────────────────────────────────
   const isUpdating = Object.values(runs).some(r => r.status === 'deploying');
-  const onlineText = multiDevice
-    ? `${onlineCount}/${roomDevices.length} ONLINE`
-    : (deviceOnline ? 'ONLINE' : 'OFFLINE');
+  // Nothing has answered yet but the page is still connecting: not "offline".
+  const roomConnecting = !isUpdating && !deviceOnline && stillConnecting && roomDevices.length > 0;
+  const onlineText = roomConnecting
+    ? 'CONNECTING'
+    : multiDevice
+      ? `${onlineCount}/${roomDevices.length} ONLINE`
+      : (deviceOnline ? 'ONLINE' : 'OFFLINE');
   const onlinePill = (
     <span style={{
       display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 10px', borderRadius: 999,
@@ -979,10 +988,10 @@ function RoomPageContent() {
       background: isUpdating ? 'rgba(234,179,8,0.12)' : (deviceOnline ? 'rgba(167,139,250,0.16)' : '#1b1e26'),
       color: isUpdating ? '#fbbf24' : (deviceOnline ? '#c4b5fd' : '#8a919d'),
     }}>
-      <span style={{ width: 7, height: 7, borderRadius: '50%', background: isUpdating ? '#fbbf24' : (deviceOnline ? '#a78bfa' : '#6f7787') }} />
+      <span className={roomConnecting ? 'nx-pulse' : undefined} style={{ width: 7, height: 7, borderRadius: '50%', background: isUpdating ? '#fbbf24' : (deviceOnline || roomConnecting ? '#a78bfa' : '#6f7787') }} />
       {isUpdating
         ? (isWide ? 'DEVICE UPDATING' : 'UPDATING')
-        : (isWide && !multiDevice ? `DEVICE ${onlineText}` : onlineText)
+        : (isWide && !multiDevice && !roomConnecting ? `DEVICE ${onlineText}` : onlineText)
       }
     </span>
   );
@@ -1029,31 +1038,6 @@ function RoomPageContent() {
         );
       })}
     </div>
-  );
-
-  const addButton = (full: boolean) => (
-    <button
-      onClick={onCompOpen}
-      style={{
-        background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 12,
-        padding: '11px 18px', fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
-        width: full ? '100%' : undefined, whiteSpace: 'nowrap',
-      }}
-    >+ Add component</button>
-  );
-
-  const addTile = (
-    <button
-      onClick={onCompOpen}
-      style={{
-        border: '2px dashed #3a4150', borderRadius: 14, background: 'transparent', cursor: 'pointer',
-        minHeight: 122, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-        gap: 4, color: '#a78bfa', fontFamily: 'inherit',
-      }}
-    >
-      <span style={{ fontSize: 26, lineHeight: 1 }}>+</span>
-      <span style={{ fontSize: 13, fontWeight: 800 }}>Add component</span>
-    </button>
   );
 
   const deviceCardStyle: React.CSSProperties = {
@@ -1265,13 +1249,11 @@ function RoomPageContent() {
           </div>
           <div style={{ fontSize: 14, color: '#8a919d' }}>Drag a card to reorder. Order flows left → right, then to the next row.</div>
         </div>
-        {addButton(false)}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(258px, 1fr))', gap: 12, alignItems: 'start' }}>
         {orderedComponents.map(gridCard)}
         {pendingAddComponents.map(pendingAddCard)}
         {intOrder.map(intGridCard)}
-        {addTile}
       </div>
     </>
   ) : (
@@ -1320,13 +1302,6 @@ function RoomPageContent() {
           </Reorder.Group>
         </>
       )}
-      <button
-        onClick={onCompOpen}
-        style={{
-          width: '100%', marginTop: 9, padding: '13px 0', borderRadius: 14, background: 'transparent',
-          border: '2px dashed #3a4150', color: '#a78bfa', fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
-        }}
-      >+ Add component</button>
     </>
   );
 
@@ -1351,10 +1326,6 @@ function RoomPageContent() {
               }}
             >{otaBusy ? 'Updating…' : roomDevices.length > 1 ? `Update all (${roomDevices.length})` : 'Build & Update'}</button>
           )}
-          <button
-            onClick={onDeviceOpen}
-            style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 11, padding: '10px 16px', fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}
-          >+ Add device</button>
         </div>
       </div>
 
@@ -1373,7 +1344,7 @@ function RoomPageContent() {
               <div key={d.id} style={deviceCardStyle}>
                 <div style={{ minWidth: 0, flex: '1 1 220px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: DEVICE_STATUS_COLOR[status] }} />
+                    <span className={status === 'connecting' ? 'nx-pulse' : undefined} style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: DEVICE_STATUS_COLOR[status] }} />
                     <span style={{ color: '#fff', fontSize: 15, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.name}</span>
                     {status === 'updating' && (
                       <span style={{ color: DEVICE_STATUS_COLOR.updating, fontSize: 10.5, fontWeight: 800, flexShrink: 0 }}>UPDATING</span>
@@ -1474,21 +1445,25 @@ function RoomPageContent() {
 
       {/* Content */}
       {isWide ? (
-        <div style={{ padding: 22 }}>{tab === 'layout' ? layoutTab : devicesTab}</div>
+        <div style={{ padding: 22 }}>{tab === 'layout' ? layoutTab : devicesTab}<FabSpacer /></div>
       ) : (
         <div style={{
           flex: 1,
           overflowY: 'auto',
           padding: 'calc(16px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px))',
-        }}>{tab === 'layout' ? layoutTab : devicesTab}</div>
+        }}>{tab === 'layout' ? layoutTab : devicesTab}<FabSpacer /></div>
       )}
+
+      {tab === 'layout'
+        ? <AddFab label="Add component" onClick={onCompOpen} wide={isWide} />
+        : <AddFab label="Add device" onClick={onDeviceOpen} wide={isWide} />}
 
       {!isWide && <MobileTabBar />}
 
 
       <Modal isOpen={isDeviceOpen} onClose={onDeviceClose}>
         <ModalOverlay />
-        <ModalContent>
+        <SheetModalContent>
           <ModalHeader>Add device</ModalHeader>
           <ModalCloseButton />
           <ModalBody>
@@ -1510,7 +1485,7 @@ function RoomPageContent() {
             <Button mr={3} onClick={handleAssignExistingDevice} isDisabled={!existingDeviceId}>Assign existing</Button>
             <Button variant="ghost" onClick={onDeviceClose}>Cancel</Button>
           </ModalFooter>
-        </ModalContent>
+        </SheetModalContent>
       </Modal>
 
       {/* Apply Changes floating bar */}
@@ -1821,7 +1796,7 @@ function RoomPageContent() {
       {/* Add component modal */}
       <Modal isOpen={isCompOpen} onClose={onCompClose}>
         <ModalOverlay />
-        <ModalContent>
+        <SheetModalContent>
           <ModalHeader>Add component</ModalHeader>
           <ModalCloseButton />
           <ModalBody>
@@ -2048,7 +2023,7 @@ function RoomPageContent() {
             <Button colorScheme="purple" mr={3} onClick={handleAddComponent} isDisabled={!form.label.trim()}>Add</Button>
             <Button variant="ghost" onClick={onCompClose}>Cancel</Button>
           </ModalFooter>
-        </ModalContent>
+        </SheetModalContent>
       </Modal>
 
 

@@ -15,7 +15,8 @@ import {
 } from '../lib/automations';
 import AutomationBuilder, { BuilderPreset } from './AutomationBuilder';
 import { Button, C, Note, Switch, useWide } from './AutomationUI';
-import { EditIcon, IconButton, TrashIcon } from './IconButton';
+import { AddFab, EditIcon, FabSpacer, IconButton, TrashIcon } from './IconButton';
+import { useIsWide } from '@/hooks/useIsWide';
 import PresencePanel from './PresencePanel';
 
 type Tab = 'rules' | 'people';
@@ -28,6 +29,8 @@ const EXAMPLES: { title: string; hint: string; preset: BuilderPreset }[] = [
 
 export default function AutomationsView() {
   const wide = useWide();
+  // Same breakpoint as the page's tab bar, so the "+" sits above it.
+  const pageWide = useIsWide();
   const { automations, reload, isLoading, error: loadError } = useAutomations();
   const { people, reload: reloadPeople } = usePeople();
   const [targets, setTargets] = useState<SwitchTarget[]>([]);
@@ -143,7 +146,6 @@ export default function AutomationsView() {
             {people.length > 0 && ` ${homeCount === 0 ? 'Nobody is' : `${homeCount} of ${people.length} ${people.length === 1 ? 'person is' : 'people are'}`} home right now.`}
           </p>
         </div>
-        {tab === 'rules' && <Button kind="primary" onClick={() => openNew()}>+ New automation</Button>}
       </div>
 
       <div style={{ display: 'flex', gap: 4, marginBottom: 18, padding: 4, borderRadius: 14, background: C.card, border: `2px solid ${C.border}`, width: 'fit-content' }}>
@@ -197,8 +199,11 @@ export default function AutomationsView() {
           settings={settings}
           devices={devices}
           onChanged={() => { reloadPeople(); reloadSettings(); }}
+          fabWide={pageWide}
         />
       )}
+      {tab === 'rules' && <AddFab label="New automation" onClick={() => openNew()} wide={pageWide} />}
+      <FabSpacer />
 
       <AutomationBuilder
         open={builder.open}

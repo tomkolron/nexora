@@ -13,11 +13,11 @@ import { ManagedDevice, buildFirmware } from '@/lib/api';
 import { localLanIp } from '@/lib/lanIp';
 import {
   apiError, AutomationSettings, createPerson, deletePerson, getAutomationSettings, listNeighbors, locateIp,
-  Neighbor, normalizeMac, Person, saveAutomationSettings, setThisPhonePerson, thisPhonePerson, updatePerson,
+  Neighbor, normalizeMac, Person, saveAutomationSettings, setThisPhonePerson, thisDeviceWord, thisPhonePerson, updatePerson,
   watcherState,
 } from '../lib/automations';
 import { Button, C, Choice, Label, Note, Sheet, TextInput } from './AutomationUI';
-import { Advanced, EditIcon, IconButton, TrashIcon } from './IconButton';
+import { AddFab, Advanced, EditIcon, IconButton, TrashIcon } from './IconButton';
 
 function ago(at: string | null, now = new Date()): string {
   if (!at) return 'never';
@@ -50,6 +50,7 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
   const [ownIp, setOwnIp] = useState<string | null>(null);
   const [locate, setLocate] = useState<Locate>({ phase: 'idle' });
   const [remember, setRemember] = useState(true);
+  const here = thisDeviceWord();
   // Each lookup's own token: a lookup left running from a sheet that was
   // closed (and maybe reopened for someone else) must not write into it.
   const run = useRef(0);
@@ -89,7 +90,7 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
         if (!live()) return;
         if (r.mac) {
           if (taken.has(r.mac)) {
-            setError('This phone is already registered for someone else.');
+            setError(`This ${here} is already registered for someone else.`);
             setLocate({ phase: 'idle' });
             return;
           }
@@ -109,8 +110,8 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
   };
 
   const save = async () => {
-    if (!name.trim()) { setError('Give this phone a name, like "Tom".'); return; }
-    if (!normalized) { setError('Find this phone first, or type its Wi-Fi address (aa:bb:cc:dd:ee:ff).'); return; }
+    if (!name.trim()) { setError('Give it a name, like "Tom".'); return; }
+    if (!normalized) { setError(`Find this ${here} first, or type its Wi-Fi address (aa:bb:cc:dd:ee:ff).`); return; }
     setSaving(true);
     try {
       let id = editing?.id;
@@ -134,7 +135,7 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
       open={open}
       onClose={onClose}
       title={editing ? `Edit ${editing.name}` : 'Add a phone'}
-      subtitle="When this phone joins your home Wi-Fi, Nexora counts its owner as home."
+      subtitle="When their phone joins your home Wi-Fi, Nexora counts them as home."
       footer={
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {error && <Note tone="error">{error}</Note>}
@@ -160,27 +161,27 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
           }}>
             {found ? (
               <>
-                <div style={{ fontSize: 14, fontWeight: 800, color: C.on }}>✓ Found this phone</div>
+                <div style={{ fontSize: 14, fontWeight: 800, color: C.on }}>✓ Found this {here}</div>
                 <div style={{ fontSize: 13, color: C.body }}>
                   Wi-Fi address <span style={{ fontFamily: 'ui-monospace, monospace', color: C.text }}>{mac}</span> at {locate.ip}.
                 </div>
                 <label style={{ display: 'flex', alignItems: 'flex-start', gap: 9, fontSize: 13, color: C.body, cursor: 'pointer', lineHeight: 1.45 }}>
                   <input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} style={{ accentColor: C.accent, width: 16, height: 16, marginTop: 2 }} />
-                  <span>Keep it up to date from this phone: if the phone switches to a new private address, the app notices the next time it&apos;s opened at home.</span>
+                  <span>Keep it up to date from this {here}: if it switches to a new private address, the app notices the next time it&apos;s opened at home.</span>
                 </label>
               </>
             ) : (
               <>
-                <div style={{ fontSize: 14, fontWeight: 800, color: C.text }}>Is this the phone?</div>
+                <div style={{ fontSize: 14, fontWeight: 800, color: C.text }}>Is it this {here}?</div>
                 <div style={{ fontSize: 13, color: C.muted, lineHeight: 1.45 }}>
-                  Nexora asks your Wi-Fi watcher which address this phone ({ownIp}) uses. Keep it on the home Wi-Fi.
+                  Nexora asks your Wi-Fi watcher which address this {here} ({ownIp}) uses. Keep it on the home Wi-Fi.
                 </div>
                 <Button kind="primary" full onClick={useThisPhone} disabled={locate.phase === 'looking'}>
-                  {locate.phase === 'looking' ? 'Looking for this phone…' : 'Use this phone'}
+                  {locate.phase === 'looking' ? `Looking for this ${here}…` : `Use this ${here}`}
                 </Button>
                 {locate.phase === 'missing' && (
                   <Note tone="warn">
-                    The watcher hasn&apos;t seen this phone yet. Check that a watcher is picked below, online and up to date, then try again.
+                    The watcher hasn&apos;t seen this {here} yet. Check that a watcher is picked below, online and up to date, then try again.
                   </Note>
                 )}
               </>
@@ -319,12 +320,14 @@ function UpdateWatchersSheet({ devices, onClose }: { devices: ManagedDevice[]; o
   );
 }
 
-export default function PresencePanel({ people, settings, devices, onChanged }: {
+export default function PresencePanel({ people, settings, devices, onChanged, fabWide = false }: {
   people: Person[];
   settings: AutomationSettings | null;
   /** ESP32 devices that can act as the LAN scanner. */
   devices: ManagedDevice[];
   onChanged: () => void;
+  /** Where the page's "+" sits: above the phone tab bar unless wide. */
+  fabWide?: boolean;
 }) {
   const [sheet, setSheet] = useState<{ open: boolean; editing: Person | null }>({ open: false, editing: null });
   const [error, setError] = useState<string | null>(null);
@@ -333,6 +336,7 @@ export default function PresencePanel({ people, settings, devices, onChanged }: 
   const checkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const now = new Date();
   const mine = thisPhonePerson();
+  const here = thisDeviceWord();
 
   useEffect(() => {
     const t = setInterval(() => setTick(n => n + 1), 30_000);
@@ -393,6 +397,7 @@ export default function PresencePanel({ people, settings, devices, onChanged }: 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {error && <Note tone="error">{error}</Note>}
+      <AddFab label="Add phone" onClick={() => setSheet({ open: true, editing: null })} wide={fabWide} />
 
       <div style={card}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
@@ -400,10 +405,9 @@ export default function PresencePanel({ people, settings, devices, onChanged }: 
             <div style={{ fontSize: 16, fontWeight: 800, color: C.text }}>People</div>
             <div style={{ fontSize: 13, color: C.muted, marginTop: 3 }}>Phones whose arrival and departure can trigger automations.</div>
           </div>
-          <Button kind="primary" small onClick={() => setSheet({ open: true, editing: null })}>+ Add phone</Button>
         </div>
         {people.length === 0 ? (
-          <Note>No phones yet. Add one to use “When someone arrives / leaves” rules.</Note>
+          <Note>No phones yet. Tap + to add one and use “When someone arrives / leaves” rules.</Note>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {people.map(p => (
@@ -412,7 +416,7 @@ export default function PresencePanel({ people, settings, devices, onChanged }: 
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: 14, fontWeight: 800, color: C.text }}>
                     {p.name} <span style={{ fontSize: 12, fontWeight: 700, color: p.is_home ? C.on : C.faint }}>{p.is_home ? 'Home' : 'Away'}</span>
-                    {mine === p.id && <span style={{ fontSize: 11, fontWeight: 800, color: C.accent, marginLeft: 6 }}>this phone</span>}
+                    {mine === p.id && <span style={{ fontSize: 11, fontWeight: 800, color: C.accent, marginLeft: 6 }}>this {here}</span>}
                   </div>
                   <div style={{ fontSize: 12, color: C.muted, marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     <span style={{ fontFamily: 'ui-monospace, monospace' }}>{p.mac}</span> · last seen {ago(p.last_seen_at, now)}

@@ -5,6 +5,7 @@ import {
   DEFAULT_COLOR, DEFAULT_ICON, isCommandValid,
 } from '@/lib/commands';
 import { CommandGlyph } from '@/components/CommandIcons';
+import { useSwipeToClose } from '../lib/swipeToClose';
 
 type Props = {
   open: boolean;
@@ -74,6 +75,7 @@ export default function CommandModal({ open, editing, catalog, layout, onSave, o
     }
   }, [open, editing]);
 
+  const swipeRef = useSwipeToClose<HTMLDivElement>(onClose, layout !== 'wide');
   if (!open) return null;
 
   const setDevice = (key: string, next: ActionState | 'ignore') => {
@@ -122,6 +124,7 @@ export default function CommandModal({ open, editing, catalog, layout, onSave, o
         style={{ position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(8,9,12,0.66)' }}
       />
       <div
+        ref={swipeRef}
         onClick={e => e.stopPropagation()}
         style={{
           ...cardStyle, zIndex: 61, background: '#15171d', border: '2px solid #2c313c',

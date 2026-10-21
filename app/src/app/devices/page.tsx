@@ -3,9 +3,10 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Box, Button, FormControl, FormLabel, Input, Modal, ModalBody,
-  ModalCloseButton, ModalContent, ModalFooter, ModalHeader,
+  ModalCloseButton, ModalFooter, ModalHeader,
   ModalOverlay, Select, useDisclosure,
 } from '@chakra-ui/react';
+import SheetModalContent from '@nexora/ui/components/SheetModalContent';
 import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
 import {
@@ -16,11 +17,12 @@ import {
   useGetUser,
 } from '@/lib/api';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
-import { EditIcon, IconButton, TrashIcon, UnplugIcon, WifiIcon } from '@nexora/ui/components/IconButton';
+import { AddFab, EditIcon, FabSpacer, IconButton, TrashIcon, UnplugIcon, WifiIcon } from '@nexora/ui/components/IconButton';
 import { Sheet } from '@nexora/ui/components/AutomationUI';
 import { DeviceIssues, DeviceVitals, healthBorder, useDeviceHealth } from '@/components/DeviceHealth';
 import { useMqtt } from '@/hooks/useMqtt';
 import { DEVICE_STATUS_COLOR, DEVICE_STATUS_LABEL, activeOta, deviceStatus, otaStateTopic, type DeviceStatus } from '@/lib/otaState';
+import { useStillConnecting } from '@nexora/ui/lib/connecting';
 import { useLocalDevices } from '@/hooks/useLocalDevices';
 import { PONG_TIMEOUT_MS, PING_INTERVAL_MS, FORCE_CONNECTED } from '@/lib/deviceConstants';
 import {
@@ -38,6 +40,8 @@ export default function DevicesPage() {
   const { localDevices } = useLocalDevices(user?.id, user?.mqtt_secret);
 
   const [devices, setDevices] = useState<ManagedDevice[]>([]);
+  // Pings start once the broker is up and the list is loaded; silent devices are "connecting" until then.
+  const stillConnecting = useStillConnecting(connected && devices.length > 0);
   const [rooms, setRooms] = useState<Template[]>([]);
   const [intDevices, setIntDevices] = useState<IntegrationDevice[]>([]);
   const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
@@ -245,9 +249,9 @@ export default function DevicesPage() {
   }
 
   const onlineDot = (status: DeviceStatus) => (
-    <span style={{
+    <span className={status === 'connecting' ? 'nx-pulse' : undefined} style={{
       width: 8, height: 8, borderRadius: '50%', flexShrink: 0,
-      background: status === 'updating' ? DEVICE_STATUS_COLOR.updating : status === 'online' ? '#6bd089' : '#3a4150',
+      background: status === 'online' ? '#6bd089' : status === 'offline' ? '#3a4150' : DEVICE_STATUS_COLOR[status],
       display: 'inline-block',
     }} />
   );
@@ -281,15 +285,16 @@ export default function DevicesPage() {
                 Physical ESP32 devices — attach one or more to a room.
               </div>
             </div>
-            <button onClick={openCreate} style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 12, padding: '10px 18px', fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}>
-              + Add device
-            </button>
           </div>
 
           <DeviceIssues issues={health?.issues ?? []} onChanged={refreshHealth} />
 
           {loading ? (
-            <div style={{ color: '#6f7787' }}>Loading…</div>
+            <div className="nx-pulse" aria-busy aria-label="Loading devices" style={{ display: 'grid', gridTemplateColumns: isWide ? 'repeat(auto-fill, minmax(300px, 1fr))' : '1fr', gap: 12 }}>
+              {[0, 1, 2].map(i => (
+                <div key={i} style={{ height: 96, background: '#15171d', border: '2px solid #2c313c', borderRadius: 14 }} />
+              ))}
+            </div>
           ) : loadError && devices.length === 0 ? (
             <div style={{ padding: '18px 20px', border: '2px solid #3a1e1e', borderRadius: 12, background: '#1b1217' }}>
               <p style={{ color: '#ef7a6e', margin: '0 0 12px', fontSize: 14 }}>{loadError}</p>
@@ -308,7 +313,7 @@ export default function DevicesPage() {
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: isWide ? 'repeat(auto-fill, minmax(300px, 1fr))' : '1fr', gap: 12 }}>
               {devices.map(d => {
-                const status = deviceStatus(isOnline(d.id), user ? activeOta(messages[otaStateTopic(user.id, d.id)]) : null);
+                const status = deviceStatus(isOnline(d.id), user ? activeOta(messages[otaStateTopic(user.id, d.id)]) : null, stillConnecting);
                 const rName = roomName(d.template_id);
                 const h = healthById.get(d.id);
                 return (
@@ -323,8 +328,8 @@ export default function DevicesPage() {
                       <div style={{
                         marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 5,
                         padding: '2px 8px', borderRadius: 999, fontSize: 10, fontWeight: 800, letterSpacing: '0.06em',
-                        background: status === 'updating' ? 'rgba(234,179,8,0.12)' : status === 'online' ? 'rgba(107,208,137,0.1)' : '#1b1e26',
-                        color: status === 'updating' ? DEVICE_STATUS_COLOR.updating : status === 'online' ? '#6bd089' : '#6f7787', flexShrink: 0,
+                        background: status === 'updating' ? 'rgba(234,179,8,0.12)' : status === 'online' ? 'rgba(107,208,137,0.1)' : status === 'connecting' ? 'rgba(167,139,250,0.1)' : '#1b1e26',
+                        color: status === 'online' ? '#6bd089' : status === 'offline' ? '#6f7787' : DEVICE_STATUS_COLOR[status], flexShrink: 0,
                       }}>
                         {DEVICE_STATUS_LABEL[status]}
                       </div>
@@ -423,15 +428,17 @@ export default function DevicesPage() {
               </div>
             </div>
           )}
+          <FabSpacer />
         </div>
       </div>
 
+      <AddFab label="Add device" onClick={openCreate} wide={isWide} />
       {!isWide && <MobileTabBar />}
 
       {/* Create device modal */}
       <Modal isOpen={isCreateOpen} onClose={onCreateClose}>
         <ModalOverlay />
-        <ModalContent>
+        <SheetModalContent>
           <ModalHeader>Add device</ModalHeader>
           <ModalCloseButton />
           <ModalBody>
@@ -450,7 +457,7 @@ export default function DevicesPage() {
             <Button colorScheme="purple" mr={3} onClick={handleCreate} isLoading={creating} isDisabled={!newName.trim()}>Add</Button>
             <Button variant="ghost" onClick={onCreateClose}>Cancel</Button>
           </ModalFooter>
-        </ModalContent>
+        </SheetModalContent>
       </Modal>
 
       {/* Confirm modal for decommission / delete */}
@@ -511,7 +518,7 @@ export default function DevicesPage() {
       {/* BLE provisioning modal */}
       <Modal isOpen={isProvOpen} onClose={onProvClose}>
         <ModalOverlay />
-        <ModalContent>
+        <SheetModalContent>
           <ModalHeader>Wi‑Fi setup{provDevice ? ` — ${provDevice.name}` : ''}</ModalHeader>
           <ModalCloseButton />
           <ModalBody>
@@ -590,7 +597,7 @@ export default function DevicesPage() {
             )}
             <Button variant="ghost" onClick={onProvClose}>{provPhase === 'done' ? 'Close' : 'Cancel'}</Button>
           </ModalFooter>
-        </ModalContent>
+        </SheetModalContent>
       </Modal>
     </div>
   );
