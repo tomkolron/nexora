@@ -121,9 +121,15 @@ public:
 
   // Write any not-yet-saved component state to NVS now. State is saved a
   // moment after each change (NEXORA_STATE_PERSIST_DELAY_MS) to spare the flash
-  // during a dimmer drag; anything that restarts the device on purpose — OTA,
-  // re-provisioning — calls this first so the debounce window is not lost.
+  // during a dimmer drag; restart() calls this first so the debounce window is
+  // not lost.
   void persistStates();
+
+  // Restart on purpose (OTA, a restart request, re-provisioning): save state,
+  // wait settleMs for outgoing messages, then reset with the relay pins latched
+  // at their current level, so the lights stay as they are while the device
+  // reboots instead of dropping out until begin() restores them. Never returns.
+  void restart(uint32_t settleMs = 200);
 
   // Enable HTTP-over-MQTT bridge mode. Call before begin().
   // The device will forward HTTP requests arriving on bridge/req to local LAN

@@ -184,6 +184,18 @@ published, so the first state the app hears after an update is the restored one
 — no flicker to "off" while the device comes back. It then republishes on MQTT
 connect as before, which also overwrites any stale retained value.
 
+That covers what the app sees, not what the relay does. Between the reset and
+`begin()` the pads are back at their defaults, and a relay drops out within
+milliseconds — about half a second of darkness on every update. So a deliberate
+restart (`NexoraDevice::restart()`: OTA, the restart request, `nvs_clear`,
+re-provisioning) latches each toggle pin with `gpio_hold_en` first and records
+which in RTC no-init memory. Pad hold survives a software reset, so the relay
+keeps its level through the reboot; `begin()` releases the pins only after the
+restore and the schedule have set the output registers, normally to the same
+level. Toggles only — a PWM pin held mid-cycle would freeze fully on or off, so
+dimmers and RGB still dip. A crash or watchdog reset is not announced, so it
+still has the gap.
+
 Why on the device rather than the backend re-sending the state it has in
 `device_states`: commands are not retained, the backend is not on the LAN path,
 and a device restored from its own flash is right with the router down and with
