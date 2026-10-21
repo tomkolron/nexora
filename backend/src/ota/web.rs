@@ -1138,13 +1138,11 @@ mod tests {
     #[test]
     fn default_versions_read_as_dates_and_increase() {
         let v = default_version();
-        let parts: Vec<&str> = v.split('.').collect();
-        assert_eq!(parts.len(), 3, "{v}");
-        assert_eq!(parts[0].len(), 4);
-        assert_eq!(parts[1].len(), 4);
-        assert_eq!(parts[2].len(), 6);
-        // Zero-padded fields: later builds sort after earlier ones as text too.
-        assert!("2026.1021.170412" < "2026.1021.170413" && "2026.0930.235959" < "2026.1001.000000");
+        let at = chrono::NaiveDateTime::parse_from_str(&v, "%Y.%m%d.%H%M%S")
+            .unwrap_or_else(|e| panic!("{v}: {e}"));
+        assert!((chrono::Utc::now().naive_utc() - at).num_seconds().abs() < 5, "{v}");
+        // Fixed-width, zero-padded fields: a later build is also later as text.
+        assert_eq!(v.len(), "2026.1021.170412".len());
     }
 
     #[test]

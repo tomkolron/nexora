@@ -1,17 +1,24 @@
 #!/bin/sh
 # Frees disk taken by Docker without touching anything in use, so it's safe
 # to run any time on the server (the deploy job also schedules it nightly):
-#   - stopped containers, unused images and build cache older than $KEEP
-#     (images a running container uses are never removed);
+#   - stopped containers and build cache older than $KEEP;
+#   - dangling images, and Nexora's own images (label nexora.managed) that no
+#     container uses and are older than $KEEP_IMAGES, which leaves a rollback
+#     window. Other images (CI job images, base images) are kept, so the CI
+#     runner, if it shares this daemon, doesn't re-pull them every night;
 #   - anonymous volumes nothing uses (leftovers from docker-in-docker CI builds).
 # Named volumes (the database, CI caches) are never removed, and nothing is
 # stopped. For a full wipe of a dev machine, see scripts/cleanup instead.
 set -u
+# cron runs with a minimal PATH; docker may live in any of these.
+PATH="/usr/local/bin:/usr/bin:/bin:/snap/bin:$PATH"
 KEEP="${KEEP:-24h}"
+KEEP_IMAGES="${KEEP_IMAGES:-72h}"
 
 echo "==> $(date -u '+%Y-%m-%d %H:%M:%S') before: $(df -h / | awk 'NR==2 {print $3 " used, " $4 " free"}')"
 docker container prune -f --filter "until=$KEEP"
-docker image prune -af --filter "until=$KEEP"
+docker image prune -f
+docker image prune -af --filter "label=nexora.managed=true" --filter "until=$KEEP_IMAGES"
 docker builder prune -af --filter "until=$KEEP"
 # Anonymous volumes have 64-hex names; matching on that keeps named volumes
 # safe even on Docker versions where `volume prune` would take them too.
