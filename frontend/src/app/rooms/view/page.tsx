@@ -673,10 +673,8 @@ function RoomPageContent() {
   // After a sync, reload the room and its devices; the first sync after a
   // direct link is what brings in the room at all.
   const reload = () => getTemplate(id).then(async d => {
-    setData(prev => {
-      if (!prev) setRoomName(d.template.name);
-      return d;
-    });
+    setData(d);
+    setRoomName(n => n || d.template.name);
     await reloadDevices(d.components);
   }).catch(() => {});
 

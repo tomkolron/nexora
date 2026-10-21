@@ -166,7 +166,13 @@ export default function SensorChart({
   return (
     <>
     {tile}
-    <Sheet open={open} onClose={() => { setOpen(false); setHoverIdx(null); }} title={componentLabel} subtitle="History">
+    <Sheet
+      open={open}
+      // Drop the history on close, so reopening never flashes an old range.
+      onClose={() => { setOpen(false); setHoverIdx(null); setReadings([]); }}
+      title={componentLabel}
+      subtitle="History"
+    >
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       {/* Current value and gauge */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
@@ -203,7 +209,7 @@ export default function SensorChart({
       </div>
 
       {/* Sparkline */}
-      <div data-no-swipe style={{ position: 'relative', height: 150, width: '100%', touchAction: 'none' }}>
+      <div data-no-swipe style={{ position: 'relative', height: 150, width: '100%', touchAction: 'pan-y' }}>
         {n >= 2 ? (
           <div
             ref={plotRef}
