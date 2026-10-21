@@ -77,6 +77,8 @@ export type AutomationSettings = {
   away_after_minutes: number;
   scanner_device_ids: string[];
   last_scan_at: string | null;
+  /** Each device's last report as a watcher; missing = it never reported. */
+  scanners?: { device_id: string; last_scan_at: string }[];
 };
 
 // ── API ───────────────────────────────────────────────────────────────────────
@@ -109,6 +111,33 @@ export const deletePerson = async (id: string): Promise<void> => {
   await api.delete(`/presence/people/${id}`);
 };
 export const listNeighbors = async (): Promise<Neighbor[]> => (await api.get('/presence/neighbors')).data;
+
+/** Which MAC the watchers saw at this IP lately (also asks them to look now). */
+export const locateIp = async (ip: string): Promise<{ mac: string | null; private: boolean }> =>
+  (await api.post('/presence/locate', { ip })).data;
+
+/** From the app on a registered phone: follow it if its address changed. */
+export const refreshThisPhone = async (personId: string, ip: string): Promise<{ mac: string; changed: boolean; found: boolean }> =>
+  (await api.post(`/presence/people/${personId}/this-phone`, { ip })).data;
+
+// Which registered person this phone belongs to, remembered on the phone.
+const THIS_PHONE_KEY = 'nexora.presence.thisPhone';
+export function thisPhonePerson(): string | null {
+  try { return localStorage.getItem(THIS_PHONE_KEY); } catch { return null; }
+}
+export function setThisPhonePerson(id: string | null) {
+  try {
+    if (id) localStorage.setItem(THIS_PHONE_KEY, id); else localStorage.removeItem(THIS_PHONE_KEY);
+  } catch { /* private mode: the phone just won't re-learn its address */ }
+}
+
+/** How a watcher is doing, from its own last report. */
+export type WatcherState = 'working' | 'stale' | 'silent';
+export function watcherState(settings: AutomationSettings | null, deviceId: string, now = Date.now()): { state: WatcherState; at: string | null } {
+  const at = settings?.scanners?.find(s => s.device_id === deviceId)?.last_scan_at ?? null;
+  if (!at) return { state: 'silent', at: null };
+  return { state: now - new Date(at).getTime() < 5 * 60_000 ? 'working' : 'stale', at };
+}
 
 // ── Shared caches ─────────────────────────────────────────────────────────────
 // SWR keys, so the Automations page and every device's timer badge share one

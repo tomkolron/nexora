@@ -12,6 +12,6 @@ pub mod web;
 
 pub use web::{
     create_automation_api, create_person_api, delete_automation_api, delete_person_api,
-    get_settings_api, list_automations_api, list_neighbors_api, list_people_api, put_settings_api,
-    run_automation_api, set_automation_enabled_api, update_automation_api, update_person_api,
+    get_settings_api, list_automations_api, list_neighbors_api, list_people_api, locate_api, put_settings_api,
+    run_automation_api, set_automation_enabled_api, this_phone_api, update_automation_api, update_person_api,
 };

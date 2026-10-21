@@ -35,11 +35,25 @@ pub struct OtaState {
     /// may have died before it could publish "idle").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
+    /// Where in the phase it is, for a progress display: "queued" (waiting
+    /// for another build) or "compiling" while building; "sending",
+    /// "downloading" or "restarting" while deploying.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<&'static str>,
+    /// Unix seconds the current step began.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+    /// While compiling: how many seconds a build like this usually takes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<i64>,
+    /// While downloading: percent, from firmware that reports it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<i32>,
 }
 
 impl OtaState {
     fn idle() -> Self {
-        Self { phase: "idle", version: None, until: None }
+        Self { phase: "idle", version: None, until: None, step: None, since: None, estimate: None, progress: None }
     }
 
     pub fn is_idle(&self) -> bool {
@@ -60,7 +74,7 @@ fn current_at(
     device_id: &str,
     now: NaiveDateTime,
 ) -> QueryResult<OtaState> {
-    let building: Option<(String, NaiveDateTime)> = firmware_builds::table
+    let building: Option<(String, NaiveDateTime, Option<NaiveDateTime>, Option<String>)> = firmware_builds::table
         .filter(
             firmware_builds::device_id
                 .eq(device_id)
@@ -68,14 +82,23 @@ fn current_at(
                 .and(firmware_builds::created_at.gt(now - chrono::Duration::seconds(BUILD_WINDOW_SECS))),
         )
         .order(firmware_builds::created_at.desc())
-        .select((firmware_builds::version, firmware_builds::created_at))
+        .select((
+            firmware_builds::version,
+            firmware_builds::created_at,
+            firmware_builds::started_at,
+            firmware_builds::board,
+        ))
         .first(conn)
         .optional()?;
-    if let Some((version, started)) = building {
+    if let Some((version, created, compiling, board)) = building {
         return Ok(OtaState {
             phase: "building",
             version: Some(version),
-            until: Some(started.and_utc().timestamp() + BUILD_WINDOW_SECS),
+            until: Some(created.and_utc().timestamp() + BUILD_WINDOW_SECS),
+            step: Some(if compiling.is_some() { "compiling" } else { "queued" }),
+            since: Some(compiling.unwrap_or(created).and_utc().timestamp()),
+            estimate: super::db::typical_build_secs(conn, board.as_deref())?,
+            progress: None,
         });
     }
 
@@ -86,6 +109,14 @@ fn current_at(
                 phase: "deploying",
                 version: fw.target_version,
                 until: Some(sent.and_utc().timestamp() + DEPLOY_WINDOW_SECS),
+                step: Some(match fw.ota_status.as_str() {
+                    "downloading" => "downloading",
+                    "applied" => "restarting",
+                    _ => "sending",
+                }),
+                since: Some(sent.and_utc().timestamp()),
+                estimate: None,
+                progress: (fw.ota_status == "downloading" && fw.ota_progress > 0).then_some(fw.ota_progress),
             });
         }
     }
@@ -182,6 +213,53 @@ mod tests {
 
         super::super::db::record_report(&mut conn, "u1", "d1", "fw", "0.0.8").unwrap();
         assert!(current(&mut conn, "d1").unwrap().is_idle());
+    }
+
+    #[test]
+    fn a_build_says_whether_it_is_queued_or_compiling_and_how_long_builds_take() {
+        let mut conn = setup();
+        // Two earlier builds on this board took 100 s and 140 s.
+        conn.batch_execute(
+            "INSERT INTO firmware_builds (id, user_id, device_id, version, status, board, created_at, started_at, finished_at) VALUES
+               ('old1', 'u1', 'd1', '0.0.1', 'success', 'c3', '2026-01-01 00:00:00', '2026-01-01 00:00:00', '2026-01-01 00:01:40'),
+               ('old2', 'u1', 'd1', '0.0.2', 'success', 'c3', '2026-01-02 00:00:00', '2026-01-02 00:00:00', '2026-01-02 00:02:20');",
+        )
+        .unwrap();
+        let b = super::super::db::create_build(&mut conn, "u1", "d1", "0.0.3", Some("c3")).unwrap();
+        let s = current(&mut conn, "d1").unwrap();
+        assert_eq!(s.step, Some("queued"));
+        assert_eq!(s.since, Some(b.created_at.and_utc().timestamp()));
+
+        super::super::db::mark_build_started(&mut conn, &b.id).unwrap();
+        let s = current(&mut conn, "d1").unwrap();
+        assert_eq!(s.step, Some("compiling"));
+        assert_eq!(s.estimate, Some(140), "median of the board's recent builds");
+        assert!(s.since.unwrap() >= b.created_at.and_utc().timestamp());
+    }
+
+    #[test]
+    fn download_progress_moves_the_number_without_flooding_the_event_log() {
+        let mut conn = setup();
+        let events = |conn: &mut SqliteConnection| -> i64 {
+            crate::schema::ota_events::table.count().get_result(conn).unwrap()
+        };
+        super::super::db::set_target(&mut conn, "d1", "0.0.8").unwrap();
+        let report = |conn: &mut SqliteConnection, body: &str| {
+            super::super::db::record_report(conn, "u1", "d1", "ota/status", body).unwrap();
+        };
+        report(&mut conn, r#"{"phase":"downloading","version":"0.0.7"}"#);
+        let before = events(&mut conn);
+        let s = current(&mut conn, "d1").unwrap();
+        assert_eq!((s.step, s.progress), (Some("downloading"), None));
+
+        report(&mut conn, r#"{"phase":"downloading","version":"0.0.7","progress":40}"#);
+        report(&mut conn, r#"{"phase":"downloading","version":"0.0.7","progress":50}"#);
+        assert_eq!(events(&mut conn), before, "ticks are not events");
+        assert_eq!(current(&mut conn, "d1").unwrap().progress, Some(50));
+
+        report(&mut conn, r#"{"phase":"applied","version":"0.0.7"}"#);
+        let s = current(&mut conn, "d1").unwrap();
+        assert_eq!((s.step, s.progress), (Some("restarting"), None));
     }
 
     #[test]

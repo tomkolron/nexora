@@ -102,6 +102,8 @@ diesel::table! {
         log -> Nullable<Text>,
         created_at -> Timestamp,
         board -> Nullable<Text>,
+        started_at -> Nullable<Timestamp>,
+        finished_at -> Nullable<Timestamp>,
     }
 }
 
@@ -291,10 +293,19 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    presence_scanners (device_id) {
+        device_id -> Text,
+        user_id -> Text,
+        last_scan_at -> Timestamp,
+    }
+}
+
 diesel::joinable!(automations -> users (user_id));
 diesel::joinable!(automation_settings -> users (user_id));
 diesel::joinable!(presence_people -> users (user_id));
 diesel::joinable!(lan_neighbors -> users (user_id));
+diesel::joinable!(presence_scanners -> managed_devices (device_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
     automation_settings,
@@ -313,6 +324,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     managed_devices,
     ota_events,
     presence_people,
+    presence_scanners,
     sensor_readings,
     sync_tombstones,
     template_components,

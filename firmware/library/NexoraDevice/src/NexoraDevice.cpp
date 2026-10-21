@@ -574,6 +574,7 @@ void NexoraDevice::subscribeAll() {
   _client.subscribe(topic("nvs_clear").c_str());
   _client.subscribe(topic("debug").c_str());
   _client.subscribe(topic("presence/cfg").c_str());
+  _client.subscribe(topic("presence/now").c_str());
   if (_bridge) _bridge->subscribe();
   for (size_t i = 0; i < _count; i++) {
     const Component& c = _components[i];
@@ -702,6 +703,7 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
   }
   if (suffix == "bridge/req") { if (_bridge) _bridge->onRequest(msg); return; }
   if (suffix == "presence/cfg") { if (_presence) _presence->configure(msg); return; }
+  if (suffix == "presence/now") { if (_presence) _presence->sweepNow(); return; }
   if (suffix == "nvs_clear") {
     Serial.println("[nexora] nvs_clear received — erasing credentials and restarting");
     Preferences prefs;

@@ -397,8 +397,18 @@ pub async fn build_firmware_api(
         let artifact = PathBuf::from(&out_dir).join(format!("{bid}.bin"));
         // No outer timeout: time spent queued behind another build is fine, and
         // run_build kills pio itself if the compile hangs.
+        // Once it's this build's turn, record it: clients switch from
+        // "queued" to "compiling" with a typical-duration estimate.
+        let (start_pool, start_mqtt) = (pool_bg.clone(), mqtt_bg.clone());
+        let (start_bid, start_uid, start_dev) = (bid.clone(), uid.clone(), dev_id.clone());
+        let on_start = move || {
+            if let Ok(mut c) = start_pool.get() {
+                db::mark_build_started(&mut c, &start_bid).ok();
+                state::try_publish(&mut c, &start_mqtt, &start_uid, &start_dev);
+            }
+        };
         let build_result = tokio::task::spawn_blocking(move || {
-            run_build(&source, &benv, &fw_src, &pio_build_dir, &pio, &artifact, BUILD_TIMEOUT)
+            run_build(&source, &benv, &fw_src, &pio_build_dir, &pio, &artifact, BUILD_TIMEOUT, on_start)
         })
         .await;
 
@@ -514,7 +524,8 @@ fn pio_build_dir(fw_src: &str) -> String {
 }
 
 // Compile a concrete sketch `source` for PlatformIO env `benv` and move the
-// resulting image to `artifact`. Returns (success, logs, artifact).
+// resulting image to `artifact`. `on_start` runs once the build holds the lock
+// (it may have queued behind others). Returns (success, logs, artifact).
 //
 // Every build shares one sketch file and one PlatformIO output directory, so the
 // image has to be moved out while BUILD_LOCK is still held — otherwise a second
@@ -528,6 +539,7 @@ fn run_build(
     pio: &str,
     artifact: &std::path::Path,
     timeout: std::time::Duration,
+    on_start: impl FnOnce(),
 ) -> (bool, String, PathBuf) {
     let sketch_path = PathBuf::from(fw_src)
         .join("sketch")
@@ -540,6 +552,7 @@ fn run_build(
     }
 
     let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    on_start();
 
     // Write the exact source we intend to flash.
     if let Err(e) = std::fs::write(&sketch_path, source) {
@@ -1114,7 +1127,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let source = format!("// device {i}\n");
                     let (ok, logs, path) =
-                        run_build(&source, "c3_supermini", &fw_src, &build_dir, &pio, &artifact, BUILD_TIMEOUT);
+                        run_build(&source, "c3_supermini", &fw_src, &build_dir, &pio, &artifact, BUILD_TIMEOUT, || {});
                     assert!(ok, "build {i} failed: {logs}");
                     (i, std::fs::read_to_string(path).unwrap())
                 })
@@ -1142,6 +1155,7 @@ mod tests {
             "false",
             &artifact,
             BUILD_TIMEOUT,
+            || {},
         );
         assert!(!ok);
         assert!(!artifact.exists());
@@ -1174,6 +1188,7 @@ mod tests {
             &hung.to_string_lossy(),
             &root.join("out/a.bin"),
             std::time::Duration::from_secs(1),
+            || {},
         );
         assert!(!ok);
         assert!(logs.contains("build killed"), "logs: {logs}");
@@ -1188,6 +1203,7 @@ mod tests {
             &fake_pio(&root),
             &root.join("out/b.bin"),
             BUILD_TIMEOUT,
+            || {},
         );
         assert!(ok, "{logs}");
 

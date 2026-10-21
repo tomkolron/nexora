@@ -424,3 +424,98 @@ async fn picking_scanners_publishes_their_config() {
     let (status, _) = send(&app, "PUT", "/automations/settings", who, Some(&json!({"scanner_device_ids": ["someone-elses"]}))).await;
     assert_eq!(status, 400);
 }
+
+fn scan_at(h: &Home, hosts: &[(&str, &str)]) -> ScanReport {
+    ScanReport {
+        user_id: h.user.id.clone(),
+        reporter_id: h.device.clone(),
+        hosts: hosts.iter().map(|(m, ip)| (m.to_string(), ip.to_string())).collect(),
+    }
+}
+
+#[actix_web::test]
+async fn the_app_finds_its_phone_by_ip_and_follows_a_new_private_address() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let h = home(&ctx, &app).await;
+    let who = As::Bearer(&h.user);
+
+    // Nothing at this IP yet.
+    let (status, r) = send(&app, "POST", "/presence/locate", who, Some(&json!({"ip": "192.168.1.23"}))).await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(r["mac"], Value::Null);
+    // A public address isn't a phone on the home Wi-Fi.
+    let (status, _) = send(&app, "POST", "/presence/locate", who, Some(&json!({"ip": "8.8.8.8"}))).await;
+    assert_eq!(status, 400);
+
+    // The watcher sees the phone at .23 (private MAC) and a laptop at .40.
+    let private = "da:a1:19:00:00:23";
+    apply_scan(&mut ctx.conn(), &scan_at(&h, &[(private, "192.168.1.23"), ("a4:83:e7:00:00:40", "192.168.1.40")]), Utc::now()).unwrap();
+    let (_, r) = send(&app, "POST", "/presence/locate", who, Some(&json!({"ip": "192.168.1.23"}))).await;
+    assert_eq!(r["mac"], json!(private));
+    assert_eq!(r["private"], json!(true));
+
+    let (_, tom) = send(&app, "POST", "/presence/people", who, Some(&json!({"name": "Tom", "mac": private}))).await;
+    let tom = tom["id"].as_str().unwrap().to_string();
+    let this_phone = format!("/presence/people/{tom}/this-phone");
+
+    // Same address: nothing to do.
+    let (_, r) = send(&app, "POST", &this_phone, who, Some(&json!({"ip": "192.168.1.23"}))).await;
+    assert_eq!(r, json!({"mac": private, "changed": false, "found": true}));
+
+    // The phone rotated its private MAC; the app reports from the same IP.
+    // While the old address was seen moments ago, that's not a rotation yet.
+    let rotated = "6e:00:00:00:00:23";
+    adb::mark_seen(&mut ctx.conn(), &tom, Utc::now().naive_utc()).unwrap();
+    apply_scan(&mut ctx.conn(), &scan_at(&h, &[(rotated, "192.168.1.23")]), Utc::now() + Duration::seconds(5)).unwrap();
+    let (_, r) = send(&app, "POST", &this_phone, who, Some(&json!({"ip": "192.168.1.23"}))).await;
+    assert_eq!(r["changed"], json!(false), "old address still answering");
+    // Once the old address has been quiet a while, follow the new one.
+    adb::mark_seen(&mut ctx.conn(), &tom, (Utc::now() - Duration::minutes(10)).naive_utc()).unwrap();
+    let (_, r) = send(&app, "POST", &this_phone, who, Some(&json!({"ip": "192.168.1.23"}))).await;
+    assert_eq!(r, json!({"mac": rotated, "changed": true, "found": true}));
+
+    // On another Wi-Fi the app may get an IP that, at home, belongs to a TV
+    // with a private MAC that has been on the network all along: not followed.
+    let tv = "7a:00:00:00:00:99";
+    apply_scan(&mut ctx.conn(), &scan_at(&h, &[(tv, "192.168.1.99")]), Utc::now() - Duration::hours(1)).unwrap();
+    apply_scan(&mut ctx.conn(), &scan_at(&h, &[(tv, "192.168.1.99")]), Utc::now()).unwrap();
+    adb::mark_seen(&mut ctx.conn(), &tom, (Utc::now() - Duration::minutes(10)).naive_utc()).unwrap();
+    let (_, r) = send(&app, "POST", &this_phone, who, Some(&json!({"ip": "192.168.1.99"}))).await;
+    assert_eq!(r["changed"], json!(false), "a long-known device isn't this phone");
+    let people = adb::list_people(&mut ctx.conn(), &h.user.id).unwrap();
+    assert_eq!(people[0].mac, rotated);
+
+    // An IP that belongs to someone else's registered phone is left alone.
+    send(&app, "POST", "/presence/people", who, Some(&json!({"name": "Laptop", "mac": "a4:83:e7:00:00:40"}))).await;
+    let (_, r) = send(&app, "POST", &this_phone, who, Some(&json!({"ip": "192.168.1.40"}))).await;
+    assert_eq!(r["changed"], json!(false));
+    assert_eq!(adb::list_people(&mut ctx.conn(), &h.user.id).unwrap()[0].mac, rotated);
+
+    // Not someone else's person.
+    let bob = ctx.user("bob");
+    let (status, _) = send(&app, "POST", &this_phone, As::Bearer(&bob), Some(&json!({"ip": "192.168.1.23"}))).await;
+    assert_eq!(status, 404);
+}
+
+#[actix_web::test]
+async fn settings_show_which_watchers_report() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let h = home(&ctx, &app).await;
+    let who = As::Bearer(&h.user);
+    send(&app, "PUT", "/automations/settings", who, Some(&json!({"scanner_device_ids": [h.device]}))).await;
+    let (_, s) = send(&app, "GET", "/automations/settings", who, None).await;
+    assert_eq!(s["scanners"], json!([]), "picked but never reported");
+
+    apply_scan(&mut ctx.conn(), &scan(&h, &[]), Utc::now()).unwrap();
+    let (_, s) = send(&app, "GET", "/automations/settings", who, None).await;
+    assert_eq!(s["scanners"][0]["device_id"], json!(h.device));
+    assert!(s["scanners"][0]["last_scan_at"].is_string());
+
+    // A report naming a device that isn't this user's is not recorded.
+    let stray = ScanReport { user_id: h.user.id.clone(), reporter_id: "not-a-device".into(), hosts: vec![] };
+    apply_scan(&mut ctx.conn(), &stray, Utc::now()).unwrap();
+    let (_, s) = send(&app, "GET", "/automations/settings", who, None).await;
+    assert_eq!(s["scanners"].as_array().unwrap().len(), 1);
+}

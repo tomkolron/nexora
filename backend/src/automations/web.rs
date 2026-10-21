@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::db::{self, AutomationFields};
-use super::engine::{publish_scanner_config, reschedule_user};
+use super::engine::{publish_scanner_config, request_sweep, reschedule_user};
 use super::execute::{run_actions, target_ok};
 use super::models::{Automation, AutomationInput, AutomationRow, PersonOut, Trigger};
 use super::presence::{clamp_away_minutes, is_private_mac, normalize_mac};
@@ -213,6 +213,10 @@ fn parse_ids(raw: &str) -> Vec<String> {
 pub async fn get_settings_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
     let conn = &mut db_conn!(pool);
     let user = auth!(req, conn);
+    let reports = match db::scanner_reports(conn, &user.id) {
+        Ok(r) => r,
+        Err(e) => return internal(e),
+    };
     match db::get_settings(conn, &user.id) {
         Ok(s) => HttpResponse::Ok().json(json!({
             "timezone": s.as_ref().and_then(|s| s.timezone.as_deref()).unwrap_or("UTC"),
@@ -222,6 +226,9 @@ pub async fn get_settings_api(pool: web::Data<DbPool>, req: HttpRequest) -> Http
             "away_after_minutes": s.as_ref().map_or(10, |s| s.away_after_minutes),
             "scanner_device_ids": s.as_ref().map(|s| parse_ids(&s.scanner_device_ids)).unwrap_or_default(),
             "last_scan_at": s.as_ref().and_then(|s| s.last_scan_at).map(|t| t.and_utc()),
+            // Each watcher's own last report (absent: it never reported, so
+            // its firmware probably predates Wi-Fi watching).
+            "scanners": reports.iter().map(|(id, at)| json!({ "device_id": id, "last_scan_at": at.and_utc() })).collect::<Vec<_>>(),
         })),
         Err(e) => internal(e),
     }
@@ -396,4 +403,133 @@ pub async fn list_neighbors_api(pool: web::Data<DbPool>, req: HttpRequest) -> Ht
         ),
         Err(e) => internal(e),
     }
+}
+
+// ── "This phone" ──────────────────────────────────────────────────────────────
+//
+// The app can read its own IP on the home Wi-Fi but not its MAC (phones hide
+// it, and use a private one per network anyway). The watchers report which
+// MAC answered at which IP, so the IP is enough to find the phone's address.
+
+/// How recent a sighting must be to tie an IP to a MAC: a few sweeps.
+fn ip_window() -> Duration {
+    Duration::minutes(3)
+}
+
+/// Whether `n` is plausibly `me`'s phone after it switched addresses: a
+/// private (randomised) MAC nobody else registered, the old address gone
+/// quiet, and the new one first seen only after the phone was last seen (or,
+/// if it never was, after it was registered). A TV or laptop that has sat on
+/// the network all along fails the last test.
+fn looks_like_rotation(me: &super::models::Person, n: &super::models::Neighbor, people: &[super::models::Person], now: chrono::NaiveDateTime) -> bool {
+    if !is_private_mac(&n.mac) || people.iter().any(|p| p.mac == n.mac) {
+        return false;
+    }
+    let slack = Duration::minutes(1);
+    match me.last_seen_at {
+        Some(seen) => seen < now - ip_window() && n.first_seen_at > seen - slack,
+        None => n.first_seen_at > me.created_at - slack,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct IpBody {
+    pub ip: String,
+}
+
+/// A private IPv4 address, as a phone has on a home network.
+fn lan_ip(raw: &str) -> Option<String> {
+    let ip: std::net::Ipv4Addr = raw.trim().parse().ok()?;
+    ip.is_private().then(|| ip.to_string())
+}
+
+async fn sweep_for(pool: &DbPool, mqtt: &AsyncClient, user_id: &str) {
+    let scanners = {
+        let Ok(mut conn) = pool.get() else { return };
+        db::get_settings(&mut conn, user_id)
+            .ok()
+            .flatten()
+            .map(|s| parse_ids(&s.scanner_device_ids))
+            .unwrap_or_default()
+    };
+    request_sweep(mqtt, user_id, &scanners).await;
+}
+
+/// Which address is at this IP right now. Also asks the watchers for a fresh
+/// sweep, so a client polling this finds a phone that just joined in seconds.
+pub async fn locate_api(
+    pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
+    req: HttpRequest,
+    body: web::Json<IpBody>,
+) -> HttpResponse {
+    let Some(ip) = lan_ip(&body.ip) else { return bad("not a home-network IPv4 address") };
+    let (user_id, found) = {
+        let conn = &mut db_conn!(pool);
+        let user = auth!(req, conn);
+        match db::neighbor_at_ip(conn, &user.id, &ip, (Utc::now() - ip_window()).naive_utc()) {
+            Ok(n) => (user.id, n),
+            Err(e) => return internal(e),
+        }
+    };
+    if found.is_none() {
+        sweep_for(&pool, &mqtt, &user_id).await;
+    }
+    HttpResponse::Ok().json(json!({
+        "mac": found.as_ref().map(|n| n.mac.clone()),
+        "private": found.as_ref().is_some_and(|n| is_private_mac(&n.mac)),
+        "seen_at": found.as_ref().map(|n| n.last_seen_at.and_utc()),
+    }))
+}
+
+/// The app on a registered phone, opened at home: if the phone now answers
+/// from a different address (its private MAC was rotated), follow it.
+pub async fn this_phone_api(
+    pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
+    req: HttpRequest,
+    path: web::Path<String>,
+    body: web::Json<IpBody>,
+) -> HttpResponse {
+    let Some(ip) = lan_ip(&body.ip) else { return bad("not a home-network IPv4 address") };
+    let person_id = path.into_inner();
+    let (user_id, out) = {
+        let conn = &mut db_conn!(pool);
+        let user = auth!(req, conn);
+        let people = match db::list_people(conn, &user.id) {
+            Ok(p) => p,
+            Err(e) => return internal(e),
+        };
+        let Some(me) = people.iter().find(|p| p.id == person_id) else {
+            return HttpResponse::NotFound().finish();
+        };
+        let found = match db::neighbor_at_ip(conn, &user.id, &ip, (Utc::now() - ip_window()).naive_utc()) {
+            Ok(n) => n,
+            Err(e) => return internal(e),
+        };
+        let now = Utc::now().naive_utc();
+        let out = match found {
+            None => json!({ "mac": me.mac, "changed": false, "found": false }),
+            Some(n) if n.mac == me.mac => json!({ "mac": me.mac, "changed": false, "found": true }),
+            // Only follow what looks like this phone's new address, not
+            // whatever answers at that IP: the app may be on another Wi-Fi
+            // that happens to hand out the same private range, or the lease
+            // may have moved to another device.
+            Some(n) if !looks_like_rotation(me, &n, &people, now) => {
+                json!({ "mac": me.mac, "changed": false, "found": true })
+            }
+            Some(n) => match db::update_person(conn, &me.id, &user.id, &me.name, &n.mac) {
+                Ok(_) => {
+                    log::info!("[presence] {} now answers as {} (was {})", me.name, n.mac, me.mac);
+                    json!({ "mac": n.mac, "changed": true, "found": true })
+                }
+                Err(e) => return internal(e),
+            },
+        };
+        (user.id, out)
+    };
+    if out["found"] == json!(false) {
+        sweep_for(&pool, &mqtt, &user_id).await;
+    }
+    HttpResponse::Ok().json(out)
 }

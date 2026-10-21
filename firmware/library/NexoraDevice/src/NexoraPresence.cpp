@@ -22,6 +22,13 @@ static constexpr uint32_t REPLY_WAIT_MS = 1500;
 // 1 KB PubSubClient buffer, topic included.
 static constexpr size_t HOSTS_PER_MESSAGE = 16;
 static constexpr uint32_t MIN_INTERVAL_S = 15;
+// A "sweep now" request (presence/now) is honoured at most this often.
+static constexpr uint32_t MIN_NOW_GAP_MS = 5000;
+// Between sweeps, a host we haven't seen yet (a phone that just joined the
+// Wi-Fi announces itself with ARP) is reported straight away, at most this
+// often, so arrive rules don't wait for the next sweep.
+static constexpr uint32_t FRESH_GAP_MS = 1000;
+static constexpr size_t MAX_FRESH = 8;
 
 // ── Reply capture ─────────────────────────────────────────────────────────────
 // Presence must come from packets seen *during this sweep*. lwIP's ARP cache
@@ -32,10 +39,17 @@ static constexpr uint32_t MIN_INTERVAL_S = 15;
 // while a sweep is running, then hand the frame on untouched.
 
 struct Capture {
-  volatile bool active = false;
+  volatile bool active = false;   // a sweep is collecting into hosts[]
+  volatile bool passive = false;  // between sweeps: watch for new hosts
   uint32_t net = 0, mask = 0, self = 0;   // host byte order
   NexoraPresence::Host hosts[NEXORA_PRESENCE_MAX_HOSTS];
   size_t count = 0;
+  // Between sweeps: who the last sweep (or a fresh report) already covered,
+  // and newcomers waiting to be reported.
+  uint8_t known[NEXORA_PRESENCE_MAX_HOSTS][6];
+  size_t knownCount = 0;
+  NexoraPresence::Host fresh[MAX_FRESH];
+  size_t freshCount = 0;
 };
 static Capture s_cap;
 static portMUX_TYPE s_capMux = portMUX_INITIALIZER_UNLOCKED;
@@ -44,6 +58,18 @@ static netif_input_fn s_origInput = nullptr;
 static void captureSender(const uint8_t* mac, uint32_t ip) {
   if (ip == 0 || ip == s_cap.self || (ip & s_cap.mask) != s_cap.net) return;
   portENTER_CRITICAL(&s_capMux);
+  if (!s_cap.active) {
+    bool seen = false;
+    for (size_t k = 0; k < s_cap.knownCount && !seen; k++) seen = memcmp(s_cap.known[k], mac, 6) == 0;
+    for (size_t k = 0; k < s_cap.freshCount && !seen; k++) seen = memcmp(s_cap.fresh[k].mac, mac, 6) == 0;
+    if (!seen && s_cap.freshCount < MAX_FRESH) {
+      memcpy(s_cap.fresh[s_cap.freshCount].mac, mac, 6);
+      s_cap.fresh[s_cap.freshCount].ip = ip;
+      s_cap.freshCount++;
+    }
+    portEXIT_CRITICAL(&s_capMux);
+    return;
+  }
   size_t i = 0;
   while (i < s_cap.count && memcmp(s_cap.hosts[i].mac, mac, 6) != 0) i++;
   if (i < s_cap.count) {
@@ -58,7 +84,7 @@ static void captureSender(const uint8_t* mac, uint32_t ip) {
 
 // Runs in the Wi-Fi driver's receive path for every inbound frame.
 static err_t captureInput(struct pbuf* p, struct netif* inp) {
-  if (s_cap.active && p && p->len >= 42) {
+  if ((s_cap.active || s_cap.passive) && p && p->len >= 42) {
     const uint8_t* f = static_cast<const uint8_t*>(p->payload);
     // Ethertype 0x0806 (ARP), opcode 1 (request) or 2 (reply).
     if (f[12] == 0x08 && f[13] == 0x06 && f[20] == 0x00 && (f[21] == 1 || f[21] == 2)) {
@@ -113,10 +139,18 @@ void NexoraPresence::configure(const String& payload) {
   _sweeping = false;
   _listening = false;
   s_cap.active = false;
+  s_cap.passive = false;
   // Sweep soon after being switched on rather than a whole interval later.
   _lastSweepMs = millis() - _intervalMs + 3000;
   if (next) Serial.printf("[presence] scanning every %u s\n", (unsigned)(next / 1000));
   else      Serial.println("[presence] off");
+}
+
+void NexoraPresence::sweepNow() {
+  if (!_intervalMs || _sweeping) return;
+  uint32_t now = millis();
+  if (now - _lastSweepMs < MIN_NOW_GAP_MS) return;
+  _lastSweepMs = now - _intervalMs; // due on the next loop()
 }
 
 void NexoraPresence::startSweep() {
@@ -149,6 +183,7 @@ void NexoraPresence::loop() {
   uint32_t now = millis();
 
   if (!_sweeping) {
+    publishFresh(now);
     if (now - _lastSweepMs < _intervalMs) return;
     _lastSweepMs = now;
     startSweep();
@@ -175,14 +210,49 @@ void NexoraPresence::loop() {
 
   if (now - _batchSentMs < REPLY_WAIT_MS) return;
 
-  s_cap.active = false;
   portENTER_CRITICAL(&s_capMux);
+  s_cap.active = false;
   _hostCount = s_cap.count;
   memcpy(_hosts, s_cap.hosts, sizeof(Host) * _hostCount);
+  // From now until the next sweep, anyone not in this one is news.
+  for (size_t k = 0; k < _hostCount; k++) memcpy(s_cap.known[k], _hosts[k].mac, 6);
+  s_cap.knownCount = _hostCount;
+  s_cap.freshCount = 0;
+  s_cap.passive = true;
   portEXIT_CRITICAL(&s_capMux);
   _sweeping = false;
   _listening = false;
   publish();
+}
+
+// Report hosts that showed up since the last sweep. Same topic and format as a
+// sweep: the backend only ever adds sightings from a report, so a partial one
+// can't make anybody "leave".
+void NexoraPresence::publishFresh(uint32_t now) {
+  if (!s_cap.passive || s_cap.freshCount == 0 || now - _lastFreshMs < FRESH_GAP_MS) return;
+  Host batch[MAX_FRESH];
+  size_t n;
+  portENTER_CRITICAL(&s_capMux);
+  n = s_cap.freshCount;
+  memcpy(batch, s_cap.fresh, sizeof(Host) * n);
+  for (size_t k = 0; k < n && s_cap.knownCount < NEXORA_PRESENCE_MAX_HOSTS; k++)
+    memcpy(s_cap.known[s_cap.knownCount++], batch[k].mac, 6);
+  s_cap.freshCount = 0;
+  portEXIT_CRITICAL(&s_capMux);
+  _lastFreshMs = now;
+  String msg = "{\"hosts\":[";
+  for (size_t k = 0; k < n; k++) {
+    const Host& h = batch[k];
+    char entry[48];
+    snprintf(entry, sizeof(entry), "%s[\"%02x:%02x:%02x:%02x:%02x:%02x\",\"%u.%u.%u.%u\"]",
+             k ? "," : "", h.mac[0], h.mac[1], h.mac[2], h.mac[3], h.mac[4], h.mac[5],
+             (unsigned)(h.ip >> 24), (unsigned)((h.ip >> 16) & 0xFF),
+             (unsigned)((h.ip >> 8) & 0xFF), (unsigned)(h.ip & 0xFF));
+    msg += entry;
+  }
+  msg += "]}";
+  _dev.mqtt().publish(_dev.topic("presence/scan").c_str(), msg.c_str(), false);
+  Serial.printf("[presence] %u new host(s) between sweeps\n", (unsigned)n);
 }
 
 void NexoraPresence::publish() {

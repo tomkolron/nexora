@@ -1,4 +1,4 @@
-use chrono::Utc;
+use chrono::{NaiveDateTime, Utc};
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 use uuid::Uuid;
@@ -49,8 +49,45 @@ pub fn finish_build(
             firmware_builds::size.eq(size),
             firmware_builds::artifact_path.eq(artifact_path),
             firmware_builds::log.eq(log),
+            firmware_builds::finished_at.eq(Some(Utc::now().naive_utc())),
         ))
         .execute(conn)
+}
+
+/// The compile itself began (it had been queued behind other builds).
+pub fn mark_build_started(conn: &mut SqliteConnection, id: &str) -> QueryResult<usize> {
+    diesel::update(firmware_builds::table.find(id))
+        .set(firmware_builds::started_at.eq(Some(Utc::now().naive_utc())))
+        .execute(conn)
+}
+
+/// How long a compile usually takes: the median of the last few successful
+/// builds for this board (any board when it has none yet). None with no history.
+pub fn typical_build_secs(conn: &mut SqliteConnection, board: Option<&str>) -> QueryResult<Option<i64>> {
+    let recent = |conn: &mut SqliteConnection, board: Option<&str>| -> QueryResult<Vec<(NaiveDateTime, NaiveDateTime)>> {
+        let mut q = firmware_builds::table
+            .filter(firmware_builds::status.eq("success"))
+            .filter(firmware_builds::started_at.is_not_null())
+            .filter(firmware_builds::finished_at.is_not_null())
+            .order(firmware_builds::created_at.desc())
+            .select((firmware_builds::started_at.assume_not_null(), firmware_builds::finished_at.assume_not_null()))
+            .limit(9)
+            .into_boxed();
+        if let Some(b) = board {
+            q = q.filter(firmware_builds::board.eq(b));
+        }
+        q.load(conn)
+    };
+    let mut rows = recent(conn, board)?;
+    if rows.is_empty() && board.is_some() {
+        rows = recent(conn, None)?;
+    }
+    let mut secs: Vec<i64> = rows.iter().map(|(a, b)| (*b - *a).num_seconds().max(1)).collect();
+    if secs.is_empty() {
+        return Ok(None);
+    }
+    secs.sort_unstable();
+    Ok(Some(secs[secs.len() / 2]))
 }
 
 /// Fails every build still marked "building". Called at startup: the task that
@@ -225,14 +262,24 @@ pub fn record_report(
         let phase = v.get("phase").and_then(|p| p.as_str()).unwrap_or("unknown");
         let version = v.get("version").and_then(|p| p.as_str()).unwrap_or("");
         let detail = v.get("detail").and_then(|p| p.as_str());
+        // Newer firmware reports download progress as it goes:
+        // {"phase":"downloading","progress":40}. Those ticks only move the
+        // number; the event log keeps one "downloading" entry per update.
+        let tick = v.get("progress").and_then(|p| p.as_i64()).map(|p| p.clamp(0, 100) as i32);
         let progress = match phase {
-            "downloading" => 25,
-            "applied" => 90,
+            "downloading" => tick.unwrap_or(0),
+            "applied" => 100,
             "rebooted" => 100,
             "failed" => 0,
             _ => 0,
         };
         ensure_row(conn, device_id)?;
+        if phase == "downloading" && tick.is_some_and(|t| t > 0) {
+            diesel::update(device_firmware::table.find(device_id))
+                .set(device_firmware::ota_progress.eq(progress))
+                .execute(conn)?;
+            return Ok(true);
+        }
         diesel::update(device_firmware::table.find(device_id))
             .set((
                 device_firmware::ota_status.eq(phase),

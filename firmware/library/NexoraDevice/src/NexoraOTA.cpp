@@ -35,6 +35,15 @@ void NexoraOTA::report(const char* phase, const String& detail) {
   Serial.printf("[nexora-ota] %s %s\n", phase, detail.c_str());
 }
 
+void NexoraOTA::reportProgress(int percent) {
+  JsonDocument doc;
+  doc["phase"]    = "downloading";
+  doc["version"]  = _dev.options().fwVersion;
+  doc["progress"] = percent;
+  String out; serializeJson(doc, out);
+  _dev.mqtt().publish(_dev.topic("ota/status").c_str(), out.c_str(), false);
+}
+
 // Verify the Ed25519 signature over the canonical manifest using the embedded
 // public key. Without a key (dev) or library, we log and allow — TLS still
 // guards the download. In production both must be present.
@@ -84,6 +93,17 @@ void NexoraOTA::handleCommand(const String& json) {
   // path today; sha256Hex is carried for that next step.
   (void)sha256Hex;
 
+  // Download progress for the app, every 10 %. Progress ticks are small
+  // non-retained messages; the backend only updates its percentage for them.
+  int lastTenth = 0;
+  httpUpdate.onProgress([this, &lastTenth](int cur, int total) {
+    if (total <= 0) return;
+    int pct = (int)((int64_t)cur * 100 / total);
+    if (pct >= 100 || pct / 10 == lastTenth) return;
+    lastTenth = pct / 10;
+    reportProgress(pct);
+  });
+
   // https:// → CA-pinned (or insecure-dev) TLS; http:// → plain (local dev backend).
   t_httpUpdate_return ret;
   if (String(url).startsWith("https")) {
@@ -95,6 +115,7 @@ void NexoraOTA::handleCommand(const String& json) {
     WiFiClient client;
     ret = httpUpdate.update(client, url);
   }
+  httpUpdate.onProgress(nullptr); // it captured this function's locals
   switch (ret) {
     case HTTP_UPDATE_OK:
       report("applied", version);
