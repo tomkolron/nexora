@@ -550,7 +550,9 @@ function RoomPageContent() {
       setData(d);
       setRoomName(d.template.name);
       await reloadDevices(d.components);
-    });
+    // Opened by a direct link before the local copy has synced: the
+    // sync-complete reload below fills the page in once it has.
+    }).catch(() => {});
     listRoomIntegrationDevices(id).then(devs => {
       setIntDevices(devs);
       setIntOrder(devs.map(d => `${d.integration_id}:${d.external_id}`));
@@ -668,7 +670,15 @@ function RoomPageContent() {
     setPendingEdits(prev => ({ ...prev, [editingId]: { draft: { ...editDraft }, original } }));
   }, [editDraft]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const reload = () => getTemplate(id).then(setData);
+  // After a sync, reload the room and its devices; the first sync after a
+  // direct link is what brings in the room at all.
+  const reload = () => getTemplate(id).then(async d => {
+    setData(prev => {
+      if (!prev) setRoomName(d.template.name);
+      return d;
+    });
+    await reloadDevices(d.components);
+  }).catch(() => {});
 
   useEffect(() => {
     if (!id || hasPendingChanges) return;
@@ -1041,6 +1051,8 @@ function RoomPageContent() {
     const tileOn = controllable ? on : true;
     const isDragging = dragId === c.id;
     const ctrlOk = controlEnabledFor(deviceFor(c)?.id);
+    // Still connecting: show the last known state (pulsing), not greyed out.
+    const ctrlWaiting = !ctrlOk && Boolean(deviceFor(c)) && deviceStatusOf(deviceFor(c)!.id) === 'connecting';
     return (
       <div
         key={c.id}
@@ -1077,7 +1089,9 @@ function RoomPageContent() {
             <button
               onClick={() => toggleComponent(c)}
               aria-label="Toggle"
-              style={{ background: 'none', border: 'none', padding: 0, cursor: ctrlOk ? 'pointer' : 'default', marginLeft: 4, opacity: ctrlOk ? 1 : 0.5 }}
+              disabled={!ctrlOk}
+              className={ctrlWaiting ? 'nx-pulse' : undefined}
+              style={{ background: 'none', border: 'none', padding: 0, cursor: ctrlOk ? 'pointer' : 'default', marginLeft: 4, opacity: ctrlOk || ctrlWaiting ? 1 : 0.5 }}
             >
               <TogglePill on={on} color={color} />
             </button>
