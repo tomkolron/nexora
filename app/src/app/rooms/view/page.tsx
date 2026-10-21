@@ -26,6 +26,7 @@ import { useDeviceTransport } from '@/lib/transport';
 import { AC_CMD_SUFFIX, acCommandPayload, acStateEntries, readAcState } from '@/lib/ac';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 import { DEVICE_STATUS_COLOR, activeOta, otaStateTopic, type DeviceStatus } from '@/lib/otaState';
+import { useStillConnecting } from '@nexora/ui/lib/connecting';
 import StartupScheduleEditor from '@/components/StartupScheduleEditor';
 import { StartupSchedule, applySchedule, parseSchedule, supportsStartup } from '@/lib/startup';
 import { useIsWide } from '@/hooks/useIsWide';
@@ -339,6 +340,7 @@ function RoomPageContent() {
   const router = useRouter();
   const { user } = useGetUser();
   const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
+  const stillConnecting = useStillConnecting(connected);
   const { localDevices, stateUpdates, sendCommand } = useDeviceTransport(user?.id, user?.mqtt_secret, publish);
   const [lanMessages, setLanMessages] = useState<Record<string, string>>({});
   const [, setTick] = useState(0);
@@ -736,7 +738,8 @@ function RoomPageContent() {
   };
   // A device mid-update reboots and misses pings: show it as updating, not offline.
   const deviceStatusOf = (devId: string): DeviceStatus =>
-    runs[devId]?.status === 'deploying' ? 'updating' : statusOf(devId);
+    runs[devId]?.status === 'deploying' ? 'updating'
+      : statusOf(devId) === 'offline' && stillConnecting ? 'connecting' : statusOf(devId);
   const onlineCount = roomDevices.filter(d => statusOf(d.id) === 'online').length;
   const deviceOnline = onlineCount > 0;
   const controlEnabledFor = (devId: string | undefined) =>
@@ -1373,7 +1376,7 @@ function RoomPageContent() {
               <div key={d.id} style={deviceCardStyle}>
                 <div style={{ minWidth: 0, flex: '1 1 220px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: DEVICE_STATUS_COLOR[status] }} />
+                    <span className={status === 'connecting' ? 'nx-pulse' : undefined} style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: DEVICE_STATUS_COLOR[status] }} />
                     <span style={{ color: '#fff', fontSize: 15, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.name}</span>
                     {status === 'updating' && (
                       <span style={{ color: DEVICE_STATUS_COLOR.updating, fontSize: 10.5, fontWeight: 800, flexShrink: 0 }}>UPDATING</span>

@@ -24,20 +24,23 @@ export interface ActiveOta {
 
 const STEPS: readonly OtaStep[] = ['queued', 'compiling', 'sending', 'downloading', 'restarting'];
 
-/** Online / offline from pongs, overridden by an update in progress. */
-export type DeviceStatus = 'online' | 'offline' | 'updating';
+/** Online / offline from pongs, overridden by an update in progress.
+ *  'connecting': the page hasn't had a fair chance to hear from it yet. */
+export type DeviceStatus = 'online' | 'offline' | 'updating' | 'connecting';
 
 /** Dot colours shared by every page that shows a device's status. */
 export const DEVICE_STATUS_COLOR: Record<DeviceStatus, string> = {
   online: '#34d27b',
   offline: '#6f7787',
   updating: '#fbbf24',
+  connecting: '#a78bfa',
 };
 
 export const DEVICE_STATUS_LABEL: Record<DeviceStatus, string> = {
   online: 'ONLINE',
   offline: 'OFFLINE',
   updating: 'UPDATING',
+  connecting: 'CONNECTING',
 };
 
 export function otaStateTopic(userId: string, deviceId: string) {
@@ -74,9 +77,9 @@ export function activeOta(raw: string | undefined, now = Date.now()): ActiveOta 
  * A device mid-update reboots and stops answering pings, so without this it
  * would show as offline exactly while it is being updated.
  */
-export function deviceStatus(online: boolean, ota: ActiveOta | null): DeviceStatus {
+export function deviceStatus(online: boolean, ota: ActiveOta | null, connecting = false): DeviceStatus {
   if (ota?.phase === 'deploying') return 'updating';
-  return online ? 'online' : 'offline';
+  return online ? 'online' : connecting ? 'connecting' : 'offline';
 }
 
 /** "2:05" */

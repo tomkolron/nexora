@@ -29,6 +29,11 @@ type Props = {
   deviceConnected?: (deviceId: string) => boolean;
   /** True while a firmware update is being pushed to the device. */
   deviceUpdating?: (deviceId: string) => boolean;
+  /** True while the page is still waiting to hear from a silent device. */
+  deviceConnecting?: (deviceId: string) => boolean;
+  /** The room's devices exist but their controls couldn't be loaded. */
+  boardError?: boolean;
+  onRetry?: () => void;
   layout: 'wide' | 'narrow';
   online: boolean;
   connected: boolean;
@@ -69,7 +74,20 @@ function DotsIcon() {
   );
 }
 
-export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], roomDevices, deviceConnected, deviceUpdating, layout, online, connected, getState, onCommand, onRoomAction, onEditRoom, hidden = false, onToggleHidden, onDeleteRoom }: Props) {
+/** Placeholder tiles while a room's controls load. */
+export function TileSkeletons({ count, wide }: { count: number; wide: boolean }) {
+  return (
+    <>
+      {Array.from({ length: count }, (_, i) => (
+        <div key={i} style={{
+          height: wide ? 76 : 118, borderRadius: 14, background: '#15171d', border: '2px solid #2c313c',
+        }} />
+      ))}
+    </>
+  );
+}
+
+export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], roomDevices, deviceConnected, deviceUpdating, deviceConnecting, boardError = false, onRetry, layout, online, connected, getState, onCommand, onRoomAction, onEditRoom, hidden = false, onToggleHidden, onDeleteRoom }: Props) {
   const controls = useDragControls();
   const [menuOpen, setMenuOpen] = useState(false);
   const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
@@ -89,9 +107,14 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
     : 0;
   // An update outranks connectivity: the device is rebooting, not gone.
   const updating = deviceTotal > 0 && Boolean(deviceUpdating) && roomDevices!.some(d => deviceUpdating!(d.id));
+  // Nothing has answered yet, but the page is still connecting: don't call it offline.
+  const connecting = !updating && deviceTotal > 0 && devicesOnline === 0 && Boolean(deviceConnecting)
+    && roomDevices!.some(d => deviceConnecting!(d.id));
   const statusColor = updating
     ? DEVICE_STATUS_COLOR.updating
-    : deviceTotal > 0
+    : connecting
+      ? DEVICE_STATUS_COLOR.connecting
+      : deviceTotal > 0
       ? (devicesOnline === deviceTotal ? '#34d27b' : devicesOnline > 0 ? '#f5c144' : '#6f7787')
       : (online ? '#34d27b' : '#6f7787');
 
@@ -154,11 +177,14 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
           <GripIcon />
         </span>
         <span style={{ fontSize: isWide ? 16 : 15, fontWeight: 800, color: '#ffffff' }}>{room.name}</span>
-        <div style={{
+        <div className={connecting ? 'nx-pulse' : undefined} style={{
           width: isWide ? 9 : 8, height: isWide ? 9 : 8, borderRadius: '50%', flexShrink: 0,
           background: statusColor,
         }} />
-        {deviceTotal > 1 && (
+        {connecting && (
+          <span style={{ fontSize: 11, fontWeight: 700, color: '#9aa1ad', flexShrink: 0 }}>Connecting…</span>
+        )}
+        {deviceTotal > 1 && !connecting && (
           <span style={{ fontSize: 11, fontWeight: 700, color: '#9aa1ad', flexShrink: 0 }}>
             {devicesOnline}/{deviceTotal}
           </span>
@@ -212,7 +238,34 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
         </div>
       </div>
 
-      {!board ? (
+      {!board && deviceTotal > 0 ? (
+        // The room has devices; their controls are still loading (or failed to).
+        <>
+          {boardError ? (
+            <p style={{ fontSize: isWide ? 13 : 12, color: '#6f7787', margin: '0 0 10px' }}>
+              Couldn&apos;t load this room&apos;s controls.{' '}
+              {onRetry && (
+                <button onClick={onRetry} style={{ background: 'none', border: 'none', padding: 0, color: '#a78bfa', font: 'inherit', cursor: 'pointer' }}>
+                  Try again
+                </button>
+              )}
+            </p>
+          ) : null}
+          <div className={boardError ? undefined : 'nx-pulse'} style={{
+            display: 'grid', gap: isWide ? 12 : 10, alignItems: 'start', pointerEvents: 'none',
+            opacity: boardError ? 0.35 : 1,
+            gridTemplateColumns: isWide
+              ? 'repeat(auto-fit, minmax(320px, 1fr))'
+              : 'repeat(2, minmax(0, 1fr))',
+          }}>
+            {(fallbackComponents ?? []).length > 0
+              ? [...(fallbackComponents ?? [])].sort((a, b) => a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x).map(c => (
+                <DeviceWidget key={c.id} component={c} state={undefined} connected={false} onCommand={() => {}} layout={layout} />
+              ))
+              : !boardError && <TileSkeletons count={2} wide={isWide} />}
+          </div>
+        </>
+      ) : !board ? (
         <>
           <p style={{ fontSize: isWide ? 13 : 12, color: '#6f7787', margin: '0 0 10px' }}>
             No device attached.{' '}
@@ -247,18 +300,26 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
             const devId = (roomDevices?.length
               ? resolveComponentDevice(c, roomDevices)?.id
               : undefined) ?? board.device.id;
-            const widget = (
+            const live = deviceConnected ? deviceConnected(devId) : connected;
+            // Still connecting: show the last known state rather than greyed out
+            // as if offline; controls pulse and aren't tappable yet. (Read-only
+            // tiles like sensor charts aren't wrapped: they span the row.)
+            const waiting = !live && Boolean(deviceConnecting?.(devId));
+            const tile = (
               <DeviceWidget
                 key={c.id}
                 component={c}
                 state={getState(devId, c.topic_suffix)}
                 getState={(suffix) => getState(devId, suffix)}
-                connected={deviceConnected ? deviceConnected(devId) : connected}
+                connected={live || waiting}
                 onCommand={(cmd, val) => onCommand(devId, cmd, val)}
                 layout={layout}
                 deviceId={devId}
               />
             );
+            const widget = waiting && CONTROLLABLE.includes(c.component_type) ? (
+              <div key={c.id} className="nx-pulse" style={{ pointerEvents: 'none' }} aria-busy>{tile}</div>
+            ) : tile;
             return TIMEABLE.includes(c.component_type) ? (
               <TimerAnchor key={c.id} target={{ kind: 'component', id: c.id }} name={c.label} layout={layout}>
                 {widget}

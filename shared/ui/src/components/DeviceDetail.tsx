@@ -16,6 +16,7 @@ import {
 } from '@/lib/api';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 import { DEVICE_STATUS_COLOR, DEVICE_STATUS_LABEL, activeOta, deviceStatus, otaStateTopic } from '@/lib/otaState';
+import { useStillConnecting } from '../lib/connecting';
 import { apiErrorMessage } from '../lib/apiError';
 import DeviceFirmwarePanel from './DeviceFirmwarePanel';
 import { CodeIcon, EditIcon, IconButton } from './IconButton';
@@ -57,6 +58,7 @@ type Tab = 'overview' | 'code';
 
 export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps) {
   const { messages, timestamps, connected, publish } = mqtt;
+  const stillConnecting = useStillConnecting(connected);
   const searchParams = useSearchParams();
   const router = useRouter();
   const id = searchParams.get('id') ?? '';
@@ -118,7 +120,7 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
 
   const pongTs = user ? timestamps[`home/${user.id}/devices/${id}/pong`] : undefined;
   const online = FORCE_CONNECTED || Boolean(isLocal?.(id)) || Boolean(pongTs && Date.now() - pongTs < PONG_TIMEOUT_MS);
-  const status = deviceStatus(online, user ? activeOta(messages[otaStateTopic(user.id, id)]) : null);
+  const status = deviceStatus(online, user ? activeOta(messages[otaStateTopic(user.id, id)]) : null, stillConnecting);
   const fwVersion = user ? messages[`home/${user.id}/devices/${id}/fw`] : undefined;
 
   // ── Rename / move ────────────────────────────────────────────────────────
@@ -163,7 +165,7 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
       fontSize: 11, fontWeight: 800, letterSpacing: '0.06em', flexShrink: 0,
       background: '#1b1e26', color: DEVICE_STATUS_COLOR[status],
     }}>
-      <span style={{ width: 7, height: 7, borderRadius: '50%', background: DEVICE_STATUS_COLOR[status] }} />
+      <span className={status === 'connecting' ? 'nx-pulse' : undefined} style={{ width: 7, height: 7, borderRadius: '50%', background: DEVICE_STATUS_COLOR[status] }} />
       {DEVICE_STATUS_LABEL[status]}
     </span>
   );
@@ -246,7 +248,7 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
             {infoRow('Room', room
               ? <button onClick={() => router.push(`/rooms/view?id=${room.id}`)} style={{ background: 'none', border: 'none', padding: 0, color: '#c4b5fd', fontWeight: 700, fontSize: 13.5, cursor: 'pointer', fontFamily: 'inherit' }}>{room.name} →</button>
               : <span style={{ color: '#e3b341' }}>Unassigned</span>)}
-            {infoRow('Status', <span style={{ color: DEVICE_STATUS_COLOR[status] }}>{DEVICE_STATUS_LABEL[status].toLowerCase()}{!connected && ' (not connected to the broker)'}</span>)}
+            {infoRow('Status', <span style={{ color: DEVICE_STATUS_COLOR[status] }}>{DEVICE_STATUS_LABEL[status].toLowerCase()}{!connected && !stillConnecting && ' (not connected to the broker)'}</span>)}
             {infoRow('Firmware', fwVersion ?? <span style={{ color: '#6f7787' }}>unknown — reported once the device is online</span>)}
             {infoRow('Device ID', <span style={{ fontFamily: 'monospace', fontSize: 12 }}>{device.id}</span>)}
           </div>

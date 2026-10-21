@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   Automation, automationsFor, describeAutomation, describeCountdown, describeDays, describeInstant,
   describeTrigger, describeWindow, draftError, formatClock, nextLocalTime, nextTimerFor, normalizeMac,
-  Person, quickTimer, shortCountdown, SwitchTarget, targetKey, zonedToUtc,
+  Person, quickTimer, shortCountdown, SwitchTarget, targetKey, thisDeviceWord, zonedToUtc,
 } from './automations';
 
 const tom: Person = {
@@ -155,5 +155,14 @@ describe('MAC addresses', () => {
     expect(normalizeMac('aabb.ccdd.ee0f')).toBe('aa:bb:cc:dd:ee:0f');
     expect(normalizeMac('aa:bb:cc:dd:ee')).toBeNull();
     expect(normalizeMac('ff:ff:ff:ff:ff:ff')).toBeNull();
+  });
+});
+
+describe('what the app calls the device it runs on', () => {
+  it('a phone on Android or iOS, a device on desktops', () => {
+    expect(thisDeviceWord('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36')).toBe('phone');
+    expect(thisDeviceWord('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148')).toBe('phone');
+    expect(thisDeviceWord('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)')).toBe('device');
+    expect(thisDeviceWord('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0 Safari/537.36')).toBe('device');
   });
 });

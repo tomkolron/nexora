@@ -80,6 +80,12 @@ const theme = extendTheme({
         bg: '#0e0f13',
         color: '#ffffff',
       },
+      // Loading placeholders and "connecting" controls breathe instead of looking dead.
+      '@keyframes nxPulse': {
+        '0%, 100%': { opacity: 1 },
+        '50%': { opacity: 0.55 },
+      },
+      '.nx-pulse': { animation: 'nxPulse 1.6s ease-in-out infinite' },
     }),
   },
   components: {

@@ -8,6 +8,7 @@ import { Plus } from 'lucide-react';
 import { Template, createTemplate, deleteTemplate } from '@/lib/api';
 import { apiErrorMessage } from '../lib/apiError';
 import { Button, C, Note, Sheet, TextInput } from './AutomationUI';
+import { TileSkeletons } from './DraggableRoom';
 
 /** Round "+" in the bottom-right corner, above the phone tab bar. */
 export function AddRoomButton({ onClick, wide }: { onClick: () => void; wide: boolean }) {
@@ -142,6 +143,30 @@ export function HiddenRoomsToggle({ count, showing, onToggle }: { count: number;
       >
         {showing ? 'Hide hidden rooms' : `Show hidden rooms (${count})`}
       </button>
+    </div>
+  );
+}
+
+/** The home page's shape while it loads: a couple of rooms of placeholder tiles. */
+export function HomeSkeleton({ wide }: { wide: boolean }) {
+  const bar = (w: number, h: number) => (
+    <div style={{ width: w, height: h, borderRadius: 6, background: '#1b1e26' }} />
+  );
+  return (
+    <div className="nx-pulse" aria-busy aria-label="Loading your home">
+      {[4, 2].map((tiles, room) => (
+        <div key={room} style={{ marginBottom: wide ? 22 : 18 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: wide ? 12 : 10 }}>
+            {bar(wide ? 120 : 96, 16)}
+          </div>
+          <div style={{
+            display: 'grid', gap: wide ? 12 : 10,
+            gridTemplateColumns: wide ? 'repeat(auto-fit, minmax(320px, 1fr))' : 'repeat(2, minmax(0, 1fr))',
+          }}>
+            <TileSkeletons count={wide ? Math.min(tiles, 2) : tiles} wide={wide} />
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

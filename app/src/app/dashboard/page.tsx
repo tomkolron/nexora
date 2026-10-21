@@ -1,7 +1,6 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Reorder } from 'framer-motion';
-import { Text } from '@chakra-ui/react';
 import NextLink from 'next/link';
 import { useRouter } from 'next/navigation';
 import NavBar from '@/components/NavBar';
@@ -9,7 +8,8 @@ import MobileTabBar from '@/components/MobileTabBar';
 import DraggableRoom from '@/components/DraggableRoom';
 import HomeCommands from '@/components/HomeCommands';
 import { HealthNotice } from '@/components/DeviceHealth';
-import { AddRoomButton, DeleteRoomSheet, HiddenRoomsToggle, NewRoomSheet } from '@nexora/ui/components/HomeRooms';
+import { AddRoomButton, DeleteRoomSheet, HiddenRoomsToggle, HomeSkeleton, NewRoomSheet } from '@nexora/ui/components/HomeRooms';
+import { useStillConnecting } from '@nexora/ui/lib/connecting';
 import {
   DeviceDashboard, getDeviceDashboard, getTemplate, listAllIntegrationDevices,
   listDevices, listTemplates, reorderHome, setRoomHidden, sortRoomDevices,
@@ -32,6 +32,8 @@ export default function DashboardPage() {
   const { user, isLoading } = useGetUser();
   const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
   const { localDevices, stateUpdates, sendCommand } = useDeviceTransport(user?.id, user?.mqtt_secret, publish);
+  // Silent devices read as "connecting" until they've had a chance to answer.
+  const stillConnecting = useStillConnecting(connected);
   const [, setTick] = useState(0);
   useEffect(() => {
     const id = setInterval(() => setTick(t => t + 1), STATUS_TICK_MS);
@@ -40,6 +42,8 @@ export default function DashboardPage() {
 
   const [rooms, setRooms] = useState<Template[]>([]);
   const [dashboards, setDashboards] = useState<Record<string, DeviceDashboard>>({});
+  // Rooms whose devices exist but whose controls couldn't be fetched.
+  const [boardErrors, setBoardErrors] = useState<Set<string>>(new Set());
   const [managedDevices, setManagedDevices] = useState<ManagedDevice[]>([]);
   // Last-known server state per device id — seed for widgets before live data arrives.
   const [deviceSeedStates, setDeviceSeedStates] = useState<Record<string, Record<string, string>>>({});
@@ -74,8 +78,11 @@ export default function DashboardPage() {
       );
       const boardMap: Record<string, DeviceDashboard> = {};
       const seedMap: Record<string, Record<string, string>> = {};
-      results.forEach((r) => {
-        if (r.status === 'fulfilled') {
+      const failed = new Set<string>();
+      results.forEach((r, i) => {
+        if (r.status === 'rejected') {
+          if (sorted[i].template_id) failed.add(sorted[i].template_id!);
+        } else {
           const board = r.value;
           seedMap[board.device.id] = board.states;
           const tid = board.device.template_id;
@@ -84,8 +91,15 @@ export default function DashboardPage() {
           }
         }
       });
-      setDashboards(boardMap);
-      setDeviceSeedStates(seedMap);
+      // A refetch that failed keeps the room's controls from the last good load
+      // instead of flipping the room to "no device".
+      setDashboards(prev => {
+        const next = { ...boardMap };
+        failed.forEach(tid => { if (!next[tid] && prev[tid]) next[tid] = prev[tid]; });
+        return next;
+      });
+      setBoardErrors(new Set(Array.from(failed).filter(tid => !boardMap[tid])));
+      setDeviceSeedStates(prev => ({ ...prev, ...seedMap }));
       // For rooms with no device, fetch components so we can render them grayed out.
       const unassigned = tmpls.filter(t => !boardMap[t.id]);
       const tmplResults = await Promise.allSettled(unassigned.map(t => getTemplate(t.id)));
@@ -166,6 +180,9 @@ export default function DashboardPage() {
     if (!pongTs) return 'offline';
     return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
   };
+
+  const isDeviceConnecting = (deviceId: string) =>
+    stillConnecting && getDeviceStatus(deviceId) !== 'online';
 
   // Ping every device assigned to a room (not just each room's board device).
   const deviceIds = useMemo(
@@ -312,6 +329,9 @@ export default function DashboardPage() {
             roomDevices={roomDevs}
             deviceConnected={isDevConnected}
             deviceUpdating={isDeviceUpdating}
+            deviceConnecting={isDeviceConnecting}
+            boardError={!it.board && boardErrors.has(it.room.id)}
+            onRetry={() => { loadDashboardData().catch(() => {}); }}
             layout={layout}
             online={devOnline}
             connected={roomDevs.some(d => isDevConnected(d.id))}
@@ -366,12 +386,19 @@ export default function DashboardPage() {
   return (
     <div style={{ background: '#0e0f13', width: '100%' }}>
       {(isLoading || loading) ? (
-        <>
-          {isWide && <NavBar />}
-          <div style={{ padding: isWide ? 24 : 'calc(20px + env(safe-area-inset-top, 0px)) 16px' }}>
-            <Text color="#6f7787">Loading…</Text>
+        isWide ? (
+          <>
+            <NavBar />
+            <div style={{ padding: 24 }}><HomeSkeleton wide /></div>
+          </>
+        ) : (
+          <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            <div style={{ flex: 1, overflow: 'hidden', padding: 'calc(20px + env(safe-area-inset-top, 0px)) 16px' }}>
+              <HomeSkeleton wide={false} />
+            </div>
+            <MobileTabBar />
           </div>
-        </>
+        )
       ) : !user ? null : isWide ? (
         // ── Wide layout (≥560px) ──────────────────────────────────────────────
         <div style={{ minHeight: '100dvh' }}>

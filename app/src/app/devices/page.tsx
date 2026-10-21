@@ -21,6 +21,7 @@ import { Sheet } from '@nexora/ui/components/AutomationUI';
 import { DeviceIssues, DeviceVitals, healthBorder, useDeviceHealth } from '@/components/DeviceHealth';
 import { useMqtt } from '@/hooks/useMqtt';
 import { DEVICE_STATUS_COLOR, DEVICE_STATUS_LABEL, activeOta, deviceStatus, otaStateTopic, type DeviceStatus } from '@/lib/otaState';
+import { useStillConnecting } from '@nexora/ui/lib/connecting';
 import { useLocalDevices } from '@/hooks/useLocalDevices';
 import { PONG_TIMEOUT_MS, PING_INTERVAL_MS, FORCE_CONNECTED } from '@/lib/deviceConstants';
 import {
@@ -35,6 +36,7 @@ type ProvPhase = 'idle' | 'scanning' | 'connected' | 'sending' | 'done' | 'error
 export default function DevicesPage() {
   const { user } = useGetUser();
   const { messages, timestamps, connected, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
+  const stillConnecting = useStillConnecting(connected);
   const { localDevices } = useLocalDevices(user?.id, user?.mqtt_secret);
 
   const [devices, setDevices] = useState<ManagedDevice[]>([]);
@@ -245,9 +247,9 @@ export default function DevicesPage() {
   }
 
   const onlineDot = (status: DeviceStatus) => (
-    <span style={{
+    <span className={status === 'connecting' ? 'nx-pulse' : undefined} style={{
       width: 8, height: 8, borderRadius: '50%', flexShrink: 0,
-      background: status === 'updating' ? DEVICE_STATUS_COLOR.updating : status === 'online' ? '#6bd089' : '#3a4150',
+      background: status === 'online' ? '#6bd089' : status === 'offline' ? '#3a4150' : DEVICE_STATUS_COLOR[status],
       display: 'inline-block',
     }} />
   );
@@ -289,7 +291,11 @@ export default function DevicesPage() {
           <DeviceIssues issues={health?.issues ?? []} onChanged={refreshHealth} />
 
           {loading ? (
-            <div style={{ color: '#6f7787' }}>Loading…</div>
+            <div className="nx-pulse" aria-busy aria-label="Loading devices" style={{ display: 'grid', gridTemplateColumns: isWide ? 'repeat(auto-fill, minmax(300px, 1fr))' : '1fr', gap: 12 }}>
+              {[0, 1, 2].map(i => (
+                <div key={i} style={{ height: 96, background: '#15171d', border: '2px solid #2c313c', borderRadius: 14 }} />
+              ))}
+            </div>
           ) : loadError && devices.length === 0 ? (
             <div style={{ padding: '18px 20px', border: '2px solid #3a1e1e', borderRadius: 12, background: '#1b1217' }}>
               <p style={{ color: '#ef7a6e', margin: '0 0 12px', fontSize: 14 }}>{loadError}</p>
@@ -308,7 +314,7 @@ export default function DevicesPage() {
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: isWide ? 'repeat(auto-fill, minmax(300px, 1fr))' : '1fr', gap: 12 }}>
               {devices.map(d => {
-                const status = deviceStatus(isOnline(d.id), user ? activeOta(messages[otaStateTopic(user.id, d.id)]) : null);
+                const status = deviceStatus(isOnline(d.id), user ? activeOta(messages[otaStateTopic(user.id, d.id)]) : null, stillConnecting);
                 const rName = roomName(d.template_id);
                 const h = healthById.get(d.id);
                 return (
@@ -323,8 +329,8 @@ export default function DevicesPage() {
                       <div style={{
                         marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 5,
                         padding: '2px 8px', borderRadius: 999, fontSize: 10, fontWeight: 800, letterSpacing: '0.06em',
-                        background: status === 'updating' ? 'rgba(234,179,8,0.12)' : status === 'online' ? 'rgba(107,208,137,0.1)' : '#1b1e26',
-                        color: status === 'updating' ? DEVICE_STATUS_COLOR.updating : status === 'online' ? '#6bd089' : '#6f7787', flexShrink: 0,
+                        background: status === 'updating' ? 'rgba(234,179,8,0.12)' : status === 'online' ? 'rgba(107,208,137,0.1)' : status === 'connecting' ? 'rgba(167,139,250,0.1)' : '#1b1e26',
+                        color: status === 'online' ? '#6bd089' : status === 'offline' ? '#6f7787' : DEVICE_STATUS_COLOR[status], flexShrink: 0,
                       }}>
                         {DEVICE_STATUS_LABEL[status]}
                       </div>

@@ -131,6 +131,12 @@ export function setThisPhonePerson(id: string | null) {
   } catch { /* private mode: the phone just won't re-learn its address */ }
 }
 
+/** What to call the device the app is running on: the app runs on phones and
+ *  on desktops, and "Use this phone" makes no sense on a laptop. */
+export function thisDeviceWord(ua = typeof navigator === 'undefined' ? '' : navigator.userAgent): 'phone' | 'device' {
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ? 'phone' : 'device';
+}
+
 /** How a watcher is doing, from its own last report. */
 export type WatcherState = 'working' | 'stale' | 'silent';
 export function watcherState(settings: AutomationSettings | null, deviceId: string, now = Date.now()): { state: WatcherState; at: string | null } {
