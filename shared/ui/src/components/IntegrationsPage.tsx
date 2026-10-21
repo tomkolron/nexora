@@ -25,12 +25,8 @@ const ACCENTS: Record<string, string> = {
   switchbot:   '#34d27b',
   lifx:        '#a78bfa',
   govee:       '#f97316',
-  tuya:        '#f59e0b',
   hue:         '#f5a623',
   shelly:      '#22c55e',
-  kasa:        '#00b0f0',
-  meross:      '#ef4444',
-  yeelight:    '#facc15',
 };
 const accentOf = (kind: string) => ACCENTS[kind] ?? '#a78bfa';
 

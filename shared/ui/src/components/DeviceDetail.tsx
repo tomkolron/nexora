@@ -147,14 +147,6 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
     }
   };
 
-  // Edit from the devices list lands here with ?edit=1: start in the form.
-  const wantsEdit = searchParams.get('edit') === '1';
-  useEffect(() => {
-    if (!wantsEdit || !device) return;
-    startEdit();
-    router.replace(`/devices/view?id=${id}`, { scroll: false });
-  }, [wantsEdit, device?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const room = device?.template_id ? rooms.find(r => r.id === device.template_id) : undefined;
   const goBack = () => router.push('/devices');
 

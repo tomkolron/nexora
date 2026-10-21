@@ -13,7 +13,7 @@ const CONTROLLABLE = ['toggle', 'ac', 'tv', 'dimmer'];
 /** Tiles that get a timer badge — what the server can switch on/off (see execute.rs). */
 const TIMEABLE = ['toggle', 'dimmer', 'tv'];
 const TIMEABLE_INTEGRATION = ['light', 'switch'];
-/** Read-only tiles: nothing to tap, and sensor charts span the row themselves. */
+/** Read-only tiles: they send no commands, so they stay usable while connecting. */
 const READ_ONLY = ['gauge', 'sensor'];
 
 type Props = {
@@ -305,8 +305,9 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
             const live = deviceConnected ? deviceConnected(devId) : connected;
             // Still connecting: show the last known state rather than greyed out
             // as if offline; controls pulse and aren't tappable yet. Read-only
-            // tiles aren't wrapped (sensor charts span the row themselves), and
-            // controls always are, so a reconnect doesn't remount them.
+            // tiles (gauges, sensors) aren't wrapped: they send no commands, and
+            // a gauge's history stays openable. Controls always are wrapped, so
+            // a reconnect doesn't remount them.
             const waiting = !live && Boolean(deviceConnecting?.(devId));
             const readOnly = READ_ONLY.includes(c.component_type);
             const tile = (
