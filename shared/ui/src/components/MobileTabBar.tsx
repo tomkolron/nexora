@@ -1,18 +1,19 @@
 'use client';
-// Bottom tab bar on phones: the four pages used most, as icons with a short
-// label, and "More" for the rest (a sheet with every page).
+// Bottom tab bar on phones: Home, Devices, Automations and Commands as icons
+// with a short label, and "More" for the rest (a sheet with every page).
+// Rooms are managed from Home.
 
 import { useState } from 'react';
 import NextLink from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Cpu, House, LayoutGrid, Menu, Zap } from 'lucide-react';
+import { Cpu, House, ListChecks, Menu, Zap } from 'lucide-react';
 import SideDrawer from '@/components/SideDrawer';
 
 const tabs = [
   { href: '/dashboard', label: 'Home', icon: House },
-  { href: '/rooms', label: 'Rooms', icon: LayoutGrid },
-  { href: '/automations', label: 'Automations', icon: Zap },
   { href: '/devices', label: 'Devices', icon: Cpu },
+  { href: '/automations', label: 'Automations', icon: Zap },
+  { href: '/commands', label: 'Commands', icon: ListChecks },
 ];
 
 const tabStyle = (active: boolean): React.CSSProperties => ({
@@ -30,7 +31,9 @@ const pill = (active: boolean): React.CSSProperties => ({
 export default function MobileTabBar() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
-  const onTab = tabs.some(t => pathname.startsWith(t.href));
+  // A room's page belongs to Home, where rooms are managed.
+  const isActive = (href: string) => pathname.startsWith(href) || (href === '/dashboard' && pathname.startsWith('/rooms'));
+  const onTab = tabs.some(t => isActive(t.href));
 
   return (
     <>
@@ -43,7 +46,7 @@ export default function MobileTabBar() {
         padding: '5px 4px calc(5px + env(safe-area-inset-bottom, 0px))',
       }}>
         {tabs.map(({ href, label, icon: Icon }) => {
-          const active = pathname.startsWith(href);
+          const active = isActive(href);
           return (
             <NextLink key={href} href={href} aria-current={active ? 'page' : undefined} style={tabStyle(active)}>
               <span style={pill(active)}><Icon size={20} strokeWidth={2.1} aria-hidden /></span>

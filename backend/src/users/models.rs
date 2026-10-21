@@ -20,9 +20,16 @@ pub struct User {
     pub password_hash: Option<String>,
     /// Bumped to revoke every session token issued before (see tokens.rs).
     pub session_version: i32,
+    /// JSON array of room (template) ids hidden from the home page.
+    #[serde(skip_serializing)]
+    pub hidden_room_ids: String,
 }
 
 impl User {
+    pub fn hidden_rooms(&self) -> Vec<String> {
+        serde_json::from_str(&self.hidden_room_ids).unwrap_or_default()
+    }
+
     pub fn has_password(&self) -> bool {
         self.password_hash.is_some()
     }

@@ -1,7 +1,7 @@
 'use client';
 
 import axios from 'axios';
-import useSWR from 'swr';
+import useSWR, { mutate as globalMutate } from 'swr';
 import { isNative, getSessionToken } from '@/lib/mobileSession';
 import { mutations } from './localMutations';
 
@@ -36,6 +36,8 @@ export type User = {
   mqtt_secret: string;
   /** Index of the "Custom commands" block in the home layout (among rooms). */
   home_commands_position: number;
+  /** Rooms hidden from the home page (missing from older servers). */
+  hidden_room_ids?: string[];
   mqtt_broker: string;
   mqtt_port: number;
   mqtt_tls: boolean;
@@ -132,6 +134,13 @@ export const updateTemplate = async (id: string, name: string) =>
 
 export const deleteTemplate = async (id: string) =>
   mutations.deleteTemplate(id);
+
+/** Hide a room from the home page, or show it again. Updates the cached user. */
+export const setRoomHidden = async (id: string, hidden: boolean): Promise<string[]> => {
+  const ids: string[] = (await api.put(`/templates/${id}/hidden`, { hidden })).data.hidden_room_ids;
+  await globalMutate('/users/me', (u: User | undefined) => (u ? { ...u, hidden_room_ids: ids } : u), { revalidate: false });
+  return ids;
+};
 
 /**
  * Persist a new home-screen order. `ids` is the ordered list of home items:

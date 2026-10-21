@@ -628,6 +628,7 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
                 "profile_picture": user.profile_picture,
                 "mqtt_secret": user.mqtt_secret,
                 "home_commands_position": user.home_commands_position,
+                "hidden_room_ids": user.hidden_rooms(),
                 "created_at": user.created_at,
                 "auth_methods": {
                     "google": user.has_google(),
