@@ -112,7 +112,7 @@ export default function CommandModal({ open, editing, catalog, layout, onSave, o
       }
     : {
         position: 'fixed', bottom: 0, left: 0, right: 0,
-        borderRadius: '22px 22px 0 0', padding: '8px 16px 24px', maxHeight: '94dvh',
+        borderRadius: '22px 22px 0 0', padding: '8px 16px calc(24px + env(safe-area-inset-bottom, 0px))', maxHeight: '94dvh',
       };
 
   return (

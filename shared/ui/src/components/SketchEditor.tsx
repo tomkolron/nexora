@@ -79,6 +79,10 @@ export interface SketchEditorProps {
   /** Make the whole editor read-only (e.g. while saving/building). */
   readOnly?: boolean;
   height?: string;
+  /** Bigger text for phones. */
+  fontSize?: number;
+  /** Receives the CodeMirror view, e.g. for an on-screen key row. */
+  onView?: (view: EditorView) => void;
 }
 
 export default function SketchEditor({
@@ -87,12 +91,17 @@ export default function SketchEditor({
   vimMode = false,
   readOnly = false,
   height = '64vh',
+  fontSize = 13,
+  onView,
 }: SketchEditorProps) {
   const extensions = useMemo(() => {
     // vim() must come first so its keymap wins.
     const base = vimMode ? [vim(), cpp()] : [cpp()];
-    return [...base, managedDecorations, managedTheme, EditorView.lineWrapping];
-  }, [vimMode]);
+    return [
+      ...base, managedDecorations, managedTheme, EditorView.lineWrapping,
+      EditorView.theme({ '&': { fontSize: `${fontSize}px` } }),
+    ];
+  }, [vimMode, fontSize]);
 
   return (
     <CodeMirror
@@ -102,6 +111,7 @@ export default function SketchEditor({
       height={height}
       extensions={extensions}
       editable={!readOnly}
+      onCreateEditor={view => onView?.(view)}
       basicSetup={{
         lineNumbers: true,
         highlightActiveLine: !readOnly,

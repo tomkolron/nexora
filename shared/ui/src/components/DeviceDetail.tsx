@@ -9,7 +9,6 @@ import { useEffect, useState, type CSSProperties } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
-import SideDrawer, { HamburgerIcon } from '@/components/SideDrawer';
 import { useIsWide } from '@/hooks/useIsWide';
 import {
   ManagedDevice, Template, TemplateComponent, User,
@@ -19,6 +18,7 @@ import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } fr
 import { DEVICE_STATUS_COLOR, DEVICE_STATUS_LABEL, activeOta, deviceStatus, otaStateTopic } from '@/lib/otaState';
 import { apiErrorMessage } from '../lib/apiError';
 import DeviceFirmwarePanel from './DeviceFirmwarePanel';
+import { CodeIcon, EditIcon, IconButton } from './IconButton';
 
 export interface DeviceMqtt {
   messages: Record<string, string>;
@@ -64,7 +64,6 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
   const setTab = (t: Tab) =>
     router.replace(`/devices/view?id=${id}${t === 'code' ? '&tab=code' : ''}`, { scroll: false });
   const isWide = useIsWide();
-  const [navDrawerOpen, setNavDrawerOpen] = useState(false);
 
   const [device, setDevice] = useState<ManagedDevice | null>(null);
   const [rooms, setRooms] = useState<Template[]>([]);
@@ -139,6 +138,14 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
     }
   };
 
+  // Edit from the devices list lands here with ?edit=1: start in the form.
+  const wantsEdit = searchParams.get('edit') === '1';
+  useEffect(() => {
+    if (!wantsEdit || !device) return;
+    startEdit();
+    router.replace(`/devices/view?id=${id}`, { scroll: false });
+  }, [wantsEdit, device?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const room = device?.template_id ? rooms.find(r => r.id === device.template_id) : undefined;
   const goBack = () => router.push('/devices');
 
@@ -168,12 +175,8 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
       </span>
       {device && statusPill}
       <div style={{ flex: 1 }} />
-      {isWide ? (
+      {isWide && (
         <button onClick={goBack} style={{ background: 'transparent', border: 'none', color: '#9aa1ad', fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>← Devices</button>
-      ) : (
-        <button onClick={() => setNavDrawerOpen(true)} aria-label="More pages" style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px 6px', color: '#9aa1ad', display: 'flex', alignItems: 'center', flexShrink: 0 }}>
-          <HamburgerIcon />
-        </button>
       )}
     </div>
   );
@@ -210,7 +213,7 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
       <div style={card}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
           <p style={{ ...sectionLabel, margin: 0 }}>DETAILS</p>
-          {!editing && <button onClick={startEdit} style={ghostBtn}>Edit</button>}
+          {!editing && <IconButton icon={EditIcon} label="Edit name and room" tone="accent" onClick={startEdit} />}
         </div>
         {editing ? (
           <div style={{ display: 'grid', gap: 12, marginTop: 12 }}>
@@ -249,7 +252,7 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
             {components.length ? `COMPONENTS IN FIRMWARE · ${components.length}` : 'COMPONENTS IN FIRMWARE'}
           </p>
           {room && (
-            <button onClick={() => router.push(`/rooms/view?id=${room.id}`)} style={ghostBtn}>Edit in room</button>
+            <IconButton icon={EditIcon} label={`Edit components in ${room.name}`} href={`/rooms/view?id=${room.id}`} />
           )}
         </div>
         {!room ? (
@@ -278,7 +281,9 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
           <div style={{ fontSize: 14, fontWeight: 800, color: '#f4f5f8' }}>Firmware code</div>
           <div style={{ fontSize: 12.5, color: '#8a919d', marginTop: 3 }}>View or edit the sketch, sync components and push an update over the air.</div>
         </div>
-        <button onClick={() => setTab('code')} style={primaryBtn}>Open code</button>
+        <button onClick={() => setTab('code')} style={{ ...primaryBtn, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+          <CodeIcon size={15} aria-hidden /> Edit code
+        </button>
       </div>
     </div>
   );
@@ -326,7 +331,6 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
         : { flex: 1, overflowY: 'auto', padding: '16px 16px calc(16px + env(safe-area-inset-bottom, 0px))' }}
       >{body}</div>
       {!isWide && <MobileTabBar />}
-      <SideDrawer open={navDrawerOpen} onClose={() => setNavDrawerOpen(false)} />
     </div>
   );
 }

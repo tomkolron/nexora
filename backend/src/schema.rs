@@ -85,6 +85,7 @@ diesel::table! {
         home_commands_position -> Integer,
         password_hash -> Nullable<Text>,
         session_version -> Integer,
+        hidden_room_ids -> Text,
     }
 }
 

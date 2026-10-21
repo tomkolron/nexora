@@ -109,7 +109,7 @@ export default function ProvisionPage() {
     <Box minH="100dvh" bg="#0e0f13" color="white" p={6} display="flex" flexDirection="column">
       {/* Header */}
       <HStack mb={8} spacing={4} align="center">
-        <Button variant="ghost" size="sm" color="#8a919d" onClick={() => router.push('/rooms')} px={2}>
+        <Button variant="ghost" size="sm" color="#8a919d" onClick={() => router.push('/dashboard')} px={2}>
           ← Rooms
         </Button>
         <Heading size="md" fontFamily="var(--font-space-grotesk)">Sync Device</Heading>
@@ -305,8 +305,8 @@ export default function ProvisionPage() {
                   and flash its firmware automatically — it will appear online in the dashboard within a minute.
                 </Text>
                 <HStack spacing={3}>
-                  <Button colorScheme="purple" size="sm" onClick={() => router.push('/rooms')}>
-                    Go to Rooms
+                  <Button colorScheme="purple" size="sm" onClick={() => router.push('/dashboard')}>
+                    Go to Home
                   </Button>
                   <Button variant="ghost" size="sm" color="#8a919d"
                     onClick={() => { setPhase('idle'); setSsid(''); setPass(''); setDeviceId(''); setMqttUser(user?.id ?? ''); setMqttPass(user?.mqtt_secret ?? ''); setBroker(user?.mqtt_broker ?? process.env.NEXT_PUBLIC_DEVICE_MQTT_BROKER ?? ''); setMqttPort(user ? String(user.mqtt_port) : (process.env.NEXT_PUBLIC_DEVICE_MQTT_PORT ?? '8883')); setDeviceName(''); setSession(null); }}>

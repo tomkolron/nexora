@@ -12,11 +12,13 @@ import { useIsWide } from '@/hooks/useIsWide';
 import {
   ManagedDevice, Template, IntegrationDevice,
   buildFirmware, createDevice, decommissionDevice, deleteDevice, listDevices, listTemplates,
-  triggerOta, updateDevice, listAllIntegrationDevices, assignIntegrationDeviceRoom,
+  triggerOta, listAllIntegrationDevices, assignIntegrationDeviceRoom,
   sendIntegrationDeviceCommand,
   useGetUser,
 } from '@/lib/api';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
+import { EditIcon, IconButton, TrashIcon, UnplugIcon, WifiIcon } from '@nexora/ui/components/IconButton';
+import { Sheet } from '@nexora/ui/components/AutomationUI';
 import { DeviceIssues, DeviceVitals, healthBorder, useDeviceHealth } from '@/components/DeviceHealth';
 import { useMqtt } from '@/hooks/useMqtt';
 import { DEVICE_STATUS_COLOR, DEVICE_STATUS_LABEL, activeOta, deviceStatus, otaStateTopic, type DeviceStatus } from '@/lib/otaState';
@@ -46,13 +48,6 @@ export default function DevicesPage() {
   const [newName, setNewName] = useState('');
   const [newRoomId, setNewRoomId] = useState('');
   const [creating, setCreating] = useState(false);
-
-  // Edit modal
-  const { isOpen: isEditOpen, onOpen: onEditOpen, onClose: onEditClose } = useDisclosure();
-  const [editingDevice, setEditingDevice] = useState<ManagedDevice | null>(null);
-  const [editName, setEditName] = useState('');
-  const [editRoomId, setEditRoomId] = useState('');
-  const [saving, setSaving] = useState(false);
 
   // BLE provisioning
   const { isOpen: isProvOpen, onOpen: onProvOpen, onClose: onProvClose } = useDisclosure();
@@ -164,23 +159,11 @@ export default function DevicesPage() {
     }
   };
 
-  const openEdit = (d: ManagedDevice) => {
-    setEditingDevice(d);
-    setEditName(d.name);
-    setEditRoomId(d.template_id ?? '');
-    onEditOpen();
-  };
-
-  const handleSave = async () => {
-    if (!editingDevice || !editName.trim()) return;
-    setSaving(true);
-    try {
-      await updateDevice(editingDevice.id, editName.trim(), editRoomId || null);
-      onEditClose();
-      await load();
-    } finally {
-      setSaving(false);
-    }
+  // With a single room there's nothing to choose: new devices go in it.
+  const openCreate = () => {
+    setNewName('');
+    setNewRoomId(rooms.length === 1 ? rooms[0].id : '');
+    onCreateOpen();
   };
 
   const handleDecommission = (d: ManagedDevice) => setConfirmAction({ type: 'decommission', device: d });
@@ -295,7 +278,7 @@ export default function DevicesPage() {
                 Physical ESP32 devices — attach one or more to a room.
               </div>
             </div>
-            <button onClick={onCreateOpen} style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 12, padding: '10px 18px', fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}>
+            <button onClick={openCreate} style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 12, padding: '10px 18px', fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}>
               + Add device
             </button>
           </div>
@@ -315,7 +298,7 @@ export default function DevicesPage() {
               <p style={{ color: '#6f7787', margin: '0 auto 14px', fontSize: 13, maxWidth: 360 }}>
                 Add an ESP32, then set up its Wi‑Fi over Bluetooth. Smart-home brands like Hue or Govee are added from Integrations.
               </p>
-              <button onClick={onCreateOpen} style={{ background: '#a78bfa', color: '#0e0f13', border: 'none', borderRadius: 10, padding: '10px 20px', fontSize: 14, fontWeight: 700, cursor: 'pointer' }}>
+              <button onClick={openCreate} style={{ background: '#a78bfa', color: '#0e0f13', border: 'none', borderRadius: 10, padding: '10px 20px', fontSize: 14, fontWeight: 700, cursor: 'pointer' }}>
                 Add your first device
               </button>
             </div>
@@ -354,15 +337,15 @@ export default function DevicesPage() {
                     {/* UUID */}
                     <div style={{ fontSize: 10, color: '#3a4150', fontFamily: 'monospace', marginBottom: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={d.id}>{d.id}</div>
                     <DeviceVitals d={h} online={status === 'online'} />
-                    {/* Action buttons on their own row */}
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      <button onClick={() => router.push(`/devices/view?id=${d.id}`)} style={btnStyle('purple')}>Open</button>
-                      <button onClick={() => openEdit(d)} style={btnStyle('neutral')}>Edit</button>
-                      <button onClick={() => { setProvDevice(d); onProvOpen(); }} title="Send Wi‑Fi and account credentials over Bluetooth" style={btnStyle('neutral')}>Wi‑Fi setup</button>
+                    {/* Actions: edit opens the device page (name, room, code). */}
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <IconButton icon={EditIcon} label="Edit device" tone="accent" href={`/devices/view?id=${d.id}&edit=1`} />
+                      <IconButton icon={WifiIcon} label="Wi‑Fi setup over Bluetooth" onClick={() => { setProvDevice(d); onProvOpen(); }} />
                       {d.template_id && (
-                        <button onClick={() => handleDecommission(d)} style={btnStyle('yellow')}>Decommission</button>
+                        <IconButton icon={UnplugIcon} label="Decommission (detach and erase Wi‑Fi)" tone="warn" onClick={() => handleDecommission(d)} />
                       )}
-                      <button onClick={() => handleDelete(d)} aria-label={`Delete ${d.name}`} title="Delete" style={btnStyle('red')}>✕</button>
+                      <div style={{ flex: 1 }} />
+                      <IconButton icon={TrashIcon} label={`Delete ${d.name}`} tone="danger" onClick={() => handleDelete(d)} />
                     </div>
                   </div>
                 );
@@ -467,93 +450,60 @@ export default function DevicesPage() {
         </ModalContent>
       </Modal>
 
-      {/* Edit device modal */}
-      <Modal isOpen={isEditOpen} onClose={onEditClose}>
-        <ModalOverlay />
-        <ModalContent>
-          <ModalHeader>Edit device</ModalHeader>
-          <ModalCloseButton />
-          <ModalBody>
-            <FormControl mb={4} isRequired>
-              <FormLabel>Device name</FormLabel>
-              <Input value={editName} onChange={e => setEditName(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleSave()} autoFocus />
-            </FormControl>
-            <FormControl>
-              <FormLabel>Room (optional)</FormLabel>
-              <Select placeholder="Unassigned" value={editRoomId} onChange={e => setEditRoomId(e.target.value)}>
-                {rooms.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
-              </Select>
-            </FormControl>
-          </ModalBody>
-          <ModalFooter>
-            <Button colorScheme="purple" mr={3} onClick={handleSave} isLoading={saving} isDisabled={!editName.trim()}>Save</Button>
-            <Button variant="ghost" onClick={onEditClose}>Cancel</Button>
-          </ModalFooter>
-        </ModalContent>
-      </Modal>
-
       {/* Confirm modal for decommission / delete */}
-      {confirmAction && (
-        <>
-          <div
-            onClick={() => !confirmLoading && setConfirmAction(null)}
-            style={{ position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(8,9,12,0.72)' }}
-          />
-          <div style={{
-            position: 'fixed', zIndex: 61,
-            top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
-            width: 'calc(100% - 40px)', maxWidth: 380,
-            background: '#15171d', border: '2px solid #2c313c', borderRadius: 18, padding: 24,
-            boxShadow: '0 20px 60px rgba(0,0,0,0.7)',
-          }}>
-            <div style={{ fontSize: 17, fontWeight: 800, color: '#f4f5f8', marginBottom: 10 }}>
-              {confirmAction.type === 'decommission' ? 'Decommission device?' : 'Delete device?'}
-            </div>
-            <div style={{ fontSize: 13.5, color: '#9aa1ad', lineHeight: 1.6, marginBottom: 22 }}>
-              {confirmAction.type === 'decommission' ? (
-                <>
-                  <span style={{ color: '#f4f5f8', fontWeight: 700 }}>{confirmAction.device.name}</span> will be
-                  detached from its room and its stored WiFi + MQTT credentials erased. The device will restart
-                  into BLE provisioning mode.
-                </>
-              ) : (
-                <>
-                  <span style={{ color: '#f4f5f8', fontWeight: 700 }}>{confirmAction.device.name}</span> will be
-                  permanently removed. This cannot be undone.
-                </>
-              )}
-            </div>
-            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-              <button
-                onClick={() => setConfirmAction(null)}
-                disabled={confirmLoading}
-                style={{
-                  background: 'transparent', border: '2px solid #2c313c', borderRadius: 11,
-                  color: '#9aa1ad', fontSize: 14, fontWeight: 700, padding: '10px 18px',
-                  cursor: 'pointer', fontFamily: 'inherit',
-                }}
-              >Cancel</button>
-              <button
-                onClick={handleConfirmOk}
-                disabled={confirmLoading}
-                style={{
-                  background: confirmAction.type === 'delete' ? '#ef4444' : '#e3b341',
-                  border: 'none', borderRadius: 11,
-                  color: confirmAction.type === 'delete' ? '#fff' : '#16181f',
-                  fontSize: 14, fontWeight: 800, padding: '10px 18px',
-                  cursor: confirmLoading ? 'not-allowed' : 'pointer', fontFamily: 'inherit',
-                  opacity: confirmLoading ? 0.6 : 1,
-                }}
-              >
-                {confirmLoading
-                  ? (confirmAction.type === 'decommission' ? 'Decommissioning…' : 'Deleting…')
-                  : (confirmAction.type === 'decommission' ? 'Decommission' : 'Delete')
-                }
-              </button>
-            </div>
+      <Sheet
+        open={Boolean(confirmAction)}
+        onClose={() => !confirmLoading && setConfirmAction(null)}
+        title={confirmAction?.type === 'decommission' ? 'Decommission device?' : 'Delete device?'}
+        maxWidth={400}
+        footer={confirmAction && (
+          <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+            <button
+              onClick={() => setConfirmAction(null)}
+              disabled={confirmLoading}
+              style={{
+                background: 'transparent', border: '2px solid #2c313c', borderRadius: 11,
+                color: '#9aa1ad', fontSize: 14, fontWeight: 700, padding: '10px 18px',
+                cursor: 'pointer', fontFamily: 'inherit',
+              }}
+            >Cancel</button>
+            <button
+              onClick={handleConfirmOk}
+              disabled={confirmLoading}
+              style={{
+                background: confirmAction.type === 'delete' ? '#ef4444' : '#e3b341',
+                border: 'none', borderRadius: 11,
+                color: confirmAction.type === 'delete' ? '#fff' : '#16181f',
+                fontSize: 14, fontWeight: 800, padding: '10px 18px',
+                cursor: confirmLoading ? 'not-allowed' : 'pointer', fontFamily: 'inherit',
+                opacity: confirmLoading ? 0.6 : 1,
+              }}
+            >
+              {confirmLoading
+                ? (confirmAction.type === 'decommission' ? 'Decommissioning…' : 'Deleting…')
+                : (confirmAction.type === 'decommission' ? 'Decommission' : 'Delete')
+              }
+            </button>
           </div>
-        </>
-      )}
+        )}
+      >
+        {confirmAction && (
+          <div style={{ fontSize: 13.5, color: '#9aa1ad', lineHeight: 1.6 }}>
+            {confirmAction.type === 'decommission' ? (
+              <>
+                <span style={{ color: '#f4f5f8', fontWeight: 700 }}>{confirmAction.device.name}</span> will be
+                detached from its room and its stored WiFi + MQTT credentials erased. The device will restart
+                into BLE provisioning mode.
+              </>
+            ) : (
+              <>
+                <span style={{ color: '#f4f5f8', fontWeight: 700 }}>{confirmAction.device.name}</span> will be
+                permanently removed. This cannot be undone.
+              </>
+            )}
+          </div>
+        )}
+      </Sheet>
 
       {/* BLE provisioning modal */}
       <Modal isOpen={isProvOpen} onClose={onProvClose}>

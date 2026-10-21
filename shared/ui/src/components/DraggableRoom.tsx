@@ -7,6 +7,7 @@ import { TimerAnchor } from './DeviceTimers';
 import { DeviceDashboard, IntegrationDevice, ManagedDevice, Template, TemplateComponent, resolveComponentDevice, sendIntegrationDeviceCommand } from '@/lib/api';
 import { ActionState } from '@/lib/commands';
 import { DEVICE_STATUS_COLOR } from '@/lib/otaState';
+import { EditIcon, IconButton } from './IconButton';
 
 const CONTROLLABLE = ['toggle', 'ac', 'tv', 'dimmer'];
 /** Tiles that get a timer badge — what the server can switch on/off (see execute.rs). */
@@ -35,6 +36,10 @@ type Props = {
   onCommand: (deviceId: string, cmdSuffix: string, value: string) => void;
   onRoomAction: (roomId: string, target: ActionState) => void;
   onEditRoom?: (roomId: string) => void;
+  /** Hidden from the home page (shown because "Show hidden rooms" is on). */
+  hidden?: boolean;
+  onToggleHidden?: (roomId: string, hidden: boolean) => void;
+  onDeleteRoom?: (room: Template) => void;
 };
 
 function GripIcon() {
@@ -64,7 +69,7 @@ function DotsIcon() {
   );
 }
 
-export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], roomDevices, deviceConnected, deviceUpdating, layout, online, connected, getState, onCommand, onRoomAction, onEditRoom }: Props) {
+export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], roomDevices, deviceConnected, deviceUpdating, layout, online, connected, getState, onCommand, onRoomAction, onEditRoom, hidden = false, onToggleHidden, onDeleteRoom }: Props) {
   const controls = useDragControls();
   const [menuOpen, setMenuOpen] = useState(false);
   const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
@@ -74,7 +79,7 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
     a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x
   ) : [];
   const hasControllable = board ? board.components.some(c => CONTROLLABLE.includes(c.component_type)) : false;
-  const canOpenMenu = connected || Boolean(onEditRoom);
+  const hasMenu = hasControllable || Boolean(onToggleHidden) || Boolean(onDeleteRoom);
 
   // Per-device breakdown when available (multi-device rooms) — otherwise fall
   // back to the single `online` boolean the caller computed.
@@ -95,9 +100,9 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
     onRoomAction(room.id, target);
   };
 
-  const editRoom = () => {
+  const menuAction = (f: () => void) => () => {
     setMenuOpen(false);
-    onEditRoom?.(room.id);
+    f();
   };
 
   const handleIntCommand = (dev: IntegrationDevice) => async (command: string, params?: Record<string, unknown>) => {
@@ -134,7 +139,7 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
       dragListener={false}
       dragControls={controls}
       as="div"
-      style={{ marginBottom: isWide ? 22 : 18, listStyle: 'none' }}
+      style={{ marginBottom: isWide ? 22 : 18, listStyle: 'none', opacity: hidden ? 0.55 : 1 }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: isWide ? 9 : 8, marginBottom: isWide ? 12 : 10 }}>
         {/* Drag handle — only this starts a reorder, so widgets stay tappable. */}
@@ -163,17 +168,26 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
             UPDATING
           </span>
         )}
+        {hidden && (
+          <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: '0.05em', color: '#9aa1ad', background: '#1b1e26', borderRadius: 999, padding: '2px 8px', flexShrink: 0 }}>
+            HIDDEN
+          </span>
+        )}
 
-        {(hasControllable || onEditRoom) && (
-          <div style={{ marginLeft: 'auto', position: 'relative', flexShrink: 0 }}>
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        {onEditRoom && (
+          <IconButton icon={EditIcon} label={`Edit ${room.name}`} size={30} onClick={() => onEditRoom(room.id)} />
+        )}
+        {hasMenu && (
+          <div style={{ position: 'relative', flexShrink: 0 }}>
             <button
-              onClick={() => canOpenMenu && setMenuOpen(v => !v)}
+              onClick={() => setMenuOpen(v => !v)}
               aria-label="Room actions"
               style={{
                 width: 30, height: 30, borderRadius: 9, border: '2px solid #2c313c',
-                background: '#1b1e26', cursor: canOpenMenu ? 'pointer' : 'default',
+                background: '#1b1e26', cursor: 'pointer',
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
-                opacity: canOpenMenu ? 1 : 0.45, fontFamily: 'inherit',
+                fontFamily: 'inherit',
               }}
             >
               <DotsIcon />
@@ -188,12 +202,14 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
                 }}>
                   {hasControllable && menuItem('All on', '#34d27b', () => runRoom('on'), !connected)}
                   {hasControllable && menuItem('All off', '#ef7a6e', () => runRoom('off'), !connected)}
-                  {onEditRoom && menuItem('Edit room', '#a78bfa', editRoom)}
+                  {onToggleHidden && menuItem(hidden ? 'Show on home' : 'Hide from home', '#9aa1ad', menuAction(() => onToggleHidden(room.id, !hidden)))}
+                  {onDeleteRoom && menuItem('Delete room', '#ef4444', menuAction(() => onDeleteRoom(room)))}
                 </div>
               </>
             )}
           </div>
         )}
+        </div>
       </div>
 
       {!board ? (

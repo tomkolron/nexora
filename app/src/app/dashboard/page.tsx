@@ -9,9 +9,10 @@ import MobileTabBar from '@/components/MobileTabBar';
 import DraggableRoom from '@/components/DraggableRoom';
 import HomeCommands from '@/components/HomeCommands';
 import { HealthNotice } from '@/components/DeviceHealth';
+import { AddRoomButton, DeleteRoomSheet, HiddenRoomsToggle, NewRoomSheet } from '@nexora/ui/components/HomeRooms';
 import {
   DeviceDashboard, getDeviceDashboard, getTemplate, listAllIntegrationDevices,
-  listDevices, listTemplates, reorderHome, sortRoomDevices,
+  listDevices, listTemplates, reorderHome, setRoomHidden, sortRoomDevices,
   IntegrationDevice, ManagedDevice, Template, TemplateComponent, useGetUser,
 } from '@/lib/api';
 import { apiErrorMessage } from '@nexora/ui/lib/apiError';
@@ -53,6 +54,12 @@ export default function DashboardPage() {
   const appliedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  // Room management lives on the home page (there's no separate Rooms page).
+  const [newRoomOpen, setNewRoomOpen] = useState(false);
+  const [deletingRoom, setDeletingRoom] = useState<Template | null>(null);
+  const [showHidden, setShowHidden] = useState(false);
+  const hiddenIds = useMemo(() => new Set(user?.hidden_room_ids ?? []), [user?.hidden_room_ids]);
+  const hiddenCount = rooms.filter(r => hiddenIds.has(r.id)).length;
 
   const loadDashboardData = () => Promise.all([listTemplates(), listDevices(), listAllIntegrationDevices().catch(() => [] as IntegrationDevice[])])
     .then(async ([tmpls, devices, intDevs]) => {
@@ -204,10 +211,17 @@ export default function DashboardPage() {
     setCommandedStates(prev => ({ ...prev, [`${deviceId}/${stateSuffix}`]: value }));
   };
 
+  // Hidden rooms stay out of the way unless "Show hidden rooms" is on.
   const roomBoards = useMemo(() =>
-    rooms.map(r => ({ room: r, board: dashboards[r.id] ?? null })),
-    [rooms, dashboards]
+    rooms
+      .filter(r => showHidden || !hiddenIds.has(r.id))
+      .map(r => ({ room: r, board: dashboards[r.id] ?? null })),
+    [rooms, dashboards, showHidden, hiddenIds]
   );
+
+  const toggleHidden = (roomId: string, hidden: boolean) => {
+    setRoomHidden(roomId, hidden).catch(e => console.error('[home] hide room failed', e));
+  };
 
   const intDevicesByRoom = useMemo(() => {
     const byRoom: Record<string, IntegrationDevice[]> = {};
@@ -305,6 +319,9 @@ export default function DashboardPage() {
             onCommand={handleCommand}
             onRoomAction={runRoomAction}
             onEditRoom={(roomId) => router.push(`/rooms/view?id=${roomId}`)}
+            hidden={hiddenIds.has(it.room.id)}
+            onToggleHidden={toggleHidden}
+            onDeleteRoom={setDeletingRoom}
           />
         );
       })())}
@@ -335,9 +352,9 @@ export default function DashboardPage() {
         Create a room to start adding controls, or connect a brand you already use.
       </p>
       <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
-        <NextLink href="/rooms" style={{ background: '#a78bfa', color: '#0e0f13', borderRadius: 10, padding: '9px 18px', fontSize: 14, fontWeight: 700, textDecoration: 'none' }}>
+        <button onClick={() => setNewRoomOpen(true)} style={{ background: '#a78bfa', color: '#0e0f13', border: 'none', borderRadius: 10, padding: '9px 18px', fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>
           Create a room
-        </NextLink>
+        </button>
         <NextLink href="/integrations" style={{ border: '2px solid #2c313c', color: '#c6cad4', borderRadius: 10, padding: '7px 16px', fontSize: 14, fontWeight: 700, textDecoration: 'none' }}>
           Connect an integration
         </NextLink>
@@ -363,6 +380,7 @@ export default function DashboardPage() {
             <HealthNotice />
             {homeLayout('wide')}
             {rooms.length === 0 && emptyState}
+            <HiddenRoomsToggle count={hiddenCount} showing={showHidden} onToggle={() => setShowHidden(v => !v)} />
           </div>
         </div>
       ) : (
@@ -378,10 +396,29 @@ export default function DashboardPage() {
             <HealthNotice />
             {homeLayout('narrow')}
             {rooms.length === 0 && <div style={{ paddingTop: homeCommands.length ? 0 : 16 }}>{emptyState}</div>}
+            <HiddenRoomsToggle count={hiddenCount} showing={showHidden} onToggle={() => setShowHidden(v => !v)} />
+            {/* Room for the "+" so it never covers the last room's controls. */}
+            {hiddenCount === 0 && <div style={{ height: 72 }} />}
           </div>
           <MobileTabBar />
         </div>
       )}
+      {user && !isLoading && !loading && <AddRoomButton wide={isWide} onClick={() => setNewRoomOpen(true)} />}
+      <NewRoomSheet
+        open={newRoomOpen}
+        onClose={() => setNewRoomOpen(false)}
+        onCreated={room => { setNewRoomOpen(false); router.push(`/rooms/view?id=${room.id}`); }}
+      />
+      <DeleteRoomSheet
+        room={deletingRoom}
+        onClose={() => setDeletingRoom(null)}
+        onDeleted={() => {
+          const id = deletingRoom?.id;
+          setDeletingRoom(null);
+          setRooms(prev => prev.filter(r => r.id !== id));
+          loadDashboardData().catch(() => {});
+        }}
+      />
     </div>
   );
 }

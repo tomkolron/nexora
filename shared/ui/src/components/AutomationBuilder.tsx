@@ -9,6 +9,7 @@ import {
   Trigger, updateAutomation, WEEKDAYS, WEEKEND,
 } from '../lib/automations';
 import { Button, C, Choice, DayPicker, Label, Note, Sheet, Step, TextInput, TimeInput } from './AutomationUI';
+import { Advanced } from './IconButton';
 
 type Kind = 'time' | 'arrive' | 'leave';
 type WindowMode = 'any' | 'after' | 'before' | 'between';
@@ -150,6 +151,14 @@ export default function AutomationBuilder({
   });
 
   const presenceKind = draft.kind === 'arrive' || draft.kind === 'leave';
+  // What the collapsed "Conditions and name" section currently holds.
+  const conditionSummary = (presenceKind
+    ? [
+        draft.windowMode === 'any' ? 'Any time' : draft.windowMode === 'after' ? `After ${draft.from}` : draft.windowMode === 'before' ? `Before ${draft.to}` : `${draft.from}–${draft.to}`,
+        draft.onlySomeDays ? 'some days' : 'every day',
+      ]
+    : [draft.presence === 'any' ? 'Whoever is home' : draft.presence === 'someone_home' ? 'Only if someone is home' : 'Only if nobody is home']
+  ).concat(draft.name.trim() ? [`“${draft.name.trim()}”`] : []).join(' · ');
   const whoOptions = [
     { value: 'anyone', label: 'Anyone', hint: draft.kind === 'arrive' ? 'Every time someone gets home' : 'Every time someone leaves' },
     draft.kind === 'arrive'
@@ -242,62 +251,30 @@ export default function AutomationBuilder({
         )}
       </Step>
 
-      <Step n={2} title="Only if" hint="optional">
-        {presenceKind ? (
-          <>
-            <Label>TIME OF DAY</Label>
-            <Choice<WindowMode>
-              size="sm"
-              value={draft.windowMode}
-              onChange={windowMode => set({ windowMode })}
-              options={[
-                { value: 'any', label: 'Any time' },
-                { value: 'after', label: 'After…' },
-                { value: 'before', label: 'Before…' },
-                { value: 'between', label: 'Between…' },
-              ]}
-            />
-            {draft.windowMode !== 'any' && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', color: C.muted, fontSize: 13, fontWeight: 700 }}>
-                {draft.windowMode !== 'before' && <TimeInput label="From" value={draft.from} onChange={from => set({ from })} />}
-                {draft.windowMode === 'between' && <span>and</span>}
-                {draft.windowMode !== 'after' && <TimeInput label="Until" value={draft.to} onChange={to => set({ to })} />}
-                {draft.windowMode === 'after' && <span>until midnight</span>}
-                {draft.windowMode === 'before' && <span>from midnight</span>}
-              </div>
-            )}
-            <Label>DAYS</Label>
-            <Choice<'all' | 'some'>
-              size="sm"
-              value={draft.onlySomeDays ? 'some' : 'all'}
-              onChange={v => set({ onlySomeDays: v === 'some' })}
-              options={[{ value: 'all', label: 'Every day' }, { value: 'some', label: 'Only on…' }]}
-            />
-            {draft.onlySomeDays && <DayPicker days={draft.condDays} onChange={condDays => set({ condDays })} />}
-          </>
-        ) : (
-          <>
-            <Label>WHO&apos;S HOME</Label>
-            <Choice<Draft['presence']>
-              size="sm"
-              value={draft.presence}
-              onChange={presence => set({ presence })}
-              options={[
-                { value: 'any', label: "Doesn't matter" },
-                { value: 'someone_home', label: 'Someone is home' },
-                { value: 'nobody_home', label: 'Nobody is home' },
-              ]}
-            />
-          </>
-        )}
-      </Step>
-
-      <Step n={3} title="Then">
+      <Step n={2} title="Then">
         {targets.length === 0 ? (
           <Note>No lights or switches yet. Add a toggle, dimmer or TV to a room, or connect an integration.</Note>
         ) : rooms.map(r => (
           <div key={r.room} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <Label>{r.room.toUpperCase()}</Label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div style={{ flex: 1 }}><Label>{r.room.toUpperCase()}</Label></div>
+              {r.items.length > 1 && (['on', 'off'] as const).map(state => {
+                const all = r.items.every(t => draft.actions[t.key] === state);
+                return (
+                  <button
+                    key={state}
+                    type="button"
+                    aria-pressed={all}
+                    onClick={() => setDraft(d => {
+                      const actions = { ...d.actions };
+                      r.items.forEach(t => { if (all) delete actions[t.key]; else actions[t.key] = state; });
+                      return { ...d, actions };
+                    })}
+                    style={{ ...triStyle(all, state === 'on' ? C.on : C.off), padding: '4px 9px', fontSize: 11 }}
+                  >All {state}</button>
+                );
+              })}
+            </div>
             {r.items.map(t => {
               const st = draft.actions[t.key];
               return (
@@ -317,9 +294,62 @@ export default function AutomationBuilder({
         ))}
       </Step>
 
-      <div style={{ paddingLeft: 34, display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <Label>NAME (OPTIONAL)</Label>
-        <TextInput value={draft.name} maxLength={80} placeholder="e.g. Porch light at dusk" onChange={e => set({ name: e.target.value })} />
+      <div style={{ paddingLeft: 34 }}>
+        <Advanced
+          title="Conditions and name"
+          summary={conditionSummary}
+          defaultOpen={Boolean(editing && (editing.name || Object.keys(editing.condition).length))}
+        >
+          {presenceKind ? (
+            <>
+              <Label>TIME OF DAY</Label>
+              <Choice<WindowMode>
+                size="sm"
+                value={draft.windowMode}
+                onChange={windowMode => set({ windowMode })}
+                options={[
+                  { value: 'any', label: 'Any time' },
+                  { value: 'after', label: 'After…' },
+                  { value: 'before', label: 'Before…' },
+                  { value: 'between', label: 'Between…' },
+                ]}
+              />
+              {draft.windowMode !== 'any' && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', color: C.muted, fontSize: 13, fontWeight: 700 }}>
+                  {draft.windowMode !== 'before' && <TimeInput label="From" value={draft.from} onChange={from => set({ from })} />}
+                  {draft.windowMode === 'between' && <span>and</span>}
+                  {draft.windowMode !== 'after' && <TimeInput label="Until" value={draft.to} onChange={to => set({ to })} />}
+                  {draft.windowMode === 'after' && <span>until midnight</span>}
+                  {draft.windowMode === 'before' && <span>from midnight</span>}
+                </div>
+              )}
+              <Label>DAYS</Label>
+              <Choice<'all' | 'some'>
+                size="sm"
+                value={draft.onlySomeDays ? 'some' : 'all'}
+                onChange={v => set({ onlySomeDays: v === 'some' })}
+                options={[{ value: 'all', label: 'Every day' }, { value: 'some', label: 'Only on…' }]}
+              />
+              {draft.onlySomeDays && <DayPicker days={draft.condDays} onChange={condDays => set({ condDays })} />}
+            </>
+          ) : (
+            <>
+              <Label>WHO&apos;S HOME</Label>
+              <Choice<Draft['presence']>
+                size="sm"
+                value={draft.presence}
+                onChange={presence => set({ presence })}
+                options={[
+                  { value: 'any', label: "Doesn't matter" },
+                  { value: 'someone_home', label: 'Someone is home' },
+                  { value: 'nobody_home', label: 'Nobody is home' },
+                ]}
+              />
+            </>
+          )}
+          <Label>NAME</Label>
+          <TextInput value={draft.name} maxLength={80} placeholder="e.g. Porch light at dusk" onChange={e => set({ name: e.target.value })} />
+        </Advanced>
       </div>
     </Sheet>
   );

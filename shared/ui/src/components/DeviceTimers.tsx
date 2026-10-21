@@ -11,6 +11,7 @@ import {
   SwitchTarget, Target, targetKey, useAutomations, useAutomationSettings, usePeople,
 } from '../lib/automations';
 import { Button, C, Choice, ClockIcon, Label, Note, Sheet, Switch, TimeInput } from './AutomationUI';
+import { IconButton, TrashIcon } from './IconButton';
 
 const QUICK_MINUTES = [15, 30, 60, 120];
 
@@ -106,7 +107,7 @@ export function DeviceTimerSheet({ open, onClose, target, name }: {
                       <div style={{ fontSize: 12, color: C.muted, marginTop: 3 }}>{sub(a)}</div>
                     </div>
                     <Switch on={a.enabled} label="Enabled" disabled={busy} onChange={v => run(() => setAutomationEnabled(a.id, v))} />
-                    <Button small kind="danger" disabled={busy} onClick={() => run(() => deleteAutomation(a.id))}>Delete</Button>
+                    <IconButton icon={TrashIcon} label="Delete timer" tone="danger" disabled={busy} onClick={() => run(() => deleteAutomation(a.id))} />
                   </div>
                 );
               })}

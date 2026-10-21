@@ -155,6 +155,16 @@ export default function DeviceFirmwarePanel({
 
   const mono = "ui-monospace,'SF Mono',Menlo,monospace";
 
+  // Keep the newest log line in view, as a terminal would, unless the user
+  // has scrolled up to read something. (Keyed on the array: once the log is
+  // full its length stops changing.)
+  const logBox = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+  useEffect(() => {
+    const el = logBox.current;
+    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [debugLogs, showDebug]);
+
   return (
     <div>
       {run && (
@@ -214,8 +224,8 @@ export default function DeviceFirmwarePanel({
               style={{
                 background: otaBusy ? '#2a2e38' : '#a78bfa',
                 color: otaBusy ? '#6f7787' : '#16181f',
-                border: 'none', borderRadius: 10, padding: '10px 12px', marginTop: 9,
-                fontSize: 13, fontWeight: 800, cursor: otaBusy ? 'not-allowed' : 'pointer',
+                border: 'none', borderRadius: 10, padding: isWide ? '10px 12px' : '12px 14px', marginTop: 9,
+                fontSize: isWide ? 13 : 14.5, fontWeight: 800, cursor: otaBusy ? 'not-allowed' : 'pointer',
                 fontFamily: 'inherit', width: '100%',
               }}
             >
@@ -235,11 +245,25 @@ export default function DeviceFirmwarePanel({
               }}>{run.log}</pre>
             )}
             {showDebug && (
-              <div style={{ background: '#0b0c10', border: '2px solid #1c2e2b', borderRadius: 12, padding: '12px 16px', marginTop: 10, maxHeight: 200, overflowY: 'auto', fontFamily: mono, fontSize: 11, lineHeight: 1.6 }}>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 6 }}>
+              // On phones the log has the screen to itself (the Log tab).
+              <div ref={logBox} onScroll={e => {
+                const el = e.currentTarget;
+                pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+              }} style={{
+                background: '#0b0c10', border: '2px solid #1c2e2b', borderRadius: 12, marginTop: isWide ? 10 : 0,
+                padding: isWide ? '12px 16px' : '10px 12px', overflowY: 'auto', fontFamily: mono,
+                fontSize: isWide ? 11 : 12.5, lineHeight: 1.6, overflowWrap: 'anywhere',
+                ...(isWide ? { maxHeight: 200 } : { height: 'max(260px, calc(100dvh - 380px))' }),
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginBottom: 6, position: 'sticky', top: isWide ? -12 : -10, padding: '4px 0', background: '#0b0c10' }}>
+                  <button
+                    onClick={() => connected && publish(`${base}/debug`, '1')}
+                    disabled={!connected}
+                    style={{ background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 999, padding: isWide ? '3px 10px' : '7px 14px', color: '#9aa1ad', fontSize: isWide ? 11 : 12.5, fontWeight: 700, cursor: 'pointer', fontFamily: 'system-ui, sans-serif' }}
+                  >Ask device</button>
                   <button
                     onClick={() => setDebugLogs([])}
-                    style={{ background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 999, padding: '3px 10px', color: '#9aa1ad', fontSize: 11, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}
+                    style={{ background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 999, padding: isWide ? '3px 10px' : '7px 14px', color: '#9aa1ad', fontSize: isWide ? 11 : 12.5, fontWeight: 700, cursor: 'pointer', fontFamily: 'system-ui, sans-serif' }}
                   >Clear</button>
                 </div>
                 <div style={{ color: '#9aa1ad', marginBottom: 8 }}>

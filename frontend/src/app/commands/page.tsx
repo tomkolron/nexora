@@ -5,6 +5,7 @@ import MobileTabBar from '@/components/MobileTabBar';
 import CommandModal from '@/components/CommandModal';
 import { CommandGlyph } from '@/components/CommandIcons';
 import { useIsWide } from '@/hooks/useIsWide';
+import { EditIcon, IconButton, TrashIcon } from '@nexora/ui/components/IconButton';
 import {
   DeviceDashboard, ManagedDevice, getDeviceDashboard, listDevices, listTemplates,
   sortRoomDevices, Template, useGetUser,
@@ -164,14 +165,6 @@ export default function CommandsPage() {
     </div>
   );
 
-  const secondaryBtn = (text: string, onClick: () => void, textColor: string): React.ReactNode => (
-    <button onClick={onClick} style={{
-      padding: '11px 16px', borderRadius: 11, border: '2px solid #2c313c',
-      background: '#1b1e26', color: textColor, fontSize: 14, fontWeight: 700,
-      cursor: 'pointer', fontFamily: 'inherit',
-    }}>{text}</button>
-  );
-
   const renderCard = (cmd: Command, layout: 'wide' | 'narrow') => {
     const applied = appliedId === cmd.id;
 
@@ -205,8 +198,8 @@ export default function CommandsPage() {
               color: applied ? '#34d27b' : '#16181f',
               transition: 'background 0.15s ease, color 0.15s ease',
             }}>{applied ? 'Applied ✓' : 'Run'}</button>
-            {secondaryBtn('Edit', () => handleEdit(cmd), '#c6cad4')}
-            {secondaryBtn('Remove', () => handleRemove(cmd.id), '#ef7a6e')}
+            <IconButton icon={EditIcon} label={`Edit ${cmd.name}`} size={42} onClick={() => handleEdit(cmd)} />
+            <IconButton icon={TrashIcon} label={`Remove ${cmd.name}`} tone="danger" size={42} onClick={() => handleRemove(cmd.id)} />
           </div>
         </div>
       );
@@ -245,17 +238,9 @@ export default function CommandsPage() {
           color: applied ? '#34d27b' : '#16181f',
           transition: 'background 0.15s ease, color 0.15s ease',
         }}>{applied ? 'Applied ✓' : 'Run'}</button>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button onClick={() => handleEdit(cmd)} style={{
-            flex: 1, padding: '10px 0', borderRadius: 10, border: '2px solid #2c313c',
-            background: '#1b1e26', color: '#c6cad4', fontSize: 12, fontWeight: 700,
-            cursor: 'pointer', fontFamily: 'inherit',
-          }}>Edit</button>
-          <button onClick={() => handleRemove(cmd.id)} style={{
-            flex: 1, padding: '10px 0', borderRadius: 10, border: '2px solid #2c313c',
-            background: '#1b1e26', color: '#ef7a6e', fontSize: 12, fontWeight: 700,
-            cursor: 'pointer', fontFamily: 'inherit',
-          }}>Remove</button>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'space-between' }}>
+          <IconButton icon={EditIcon} label={`Edit ${cmd.name}`} onClick={() => handleEdit(cmd)} />
+          <IconButton icon={TrashIcon} label={`Remove ${cmd.name}`} tone="danger" onClick={() => handleRemove(cmd.id)} />
         </div>
       </div>
     );
