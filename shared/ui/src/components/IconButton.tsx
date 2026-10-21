@@ -6,7 +6,7 @@
 import { ReactNode, useState, type CSSProperties } from 'react';
 import NextLink from 'next/link';
 import { Tooltip } from '@chakra-ui/react';
-import { ChevronDown, type LucideIcon } from 'lucide-react';
+import { ChevronDown, Plus, type LucideIcon } from 'lucide-react';
 
 export {
   Pencil as EditIcon, Trash2 as TrashIcon, Wifi as WifiIcon, Unplug as UnplugIcon,
@@ -108,4 +108,33 @@ export function Advanced({ title = 'Advanced', summary, defaultOpen = false, chi
       )}
     </div>
   );
+}
+
+/**
+ * The one "add" button: a round "+" in the bottom-right corner (above the
+ * phone tab bar). Every page adds things with this, never a header button.
+ */
+export function AddFab({ label, onClick, wide }: { label: string; onClick: () => void; wide: boolean }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      style={{
+        position: 'fixed', zIndex: 30, right: wide ? 28 : 18,
+        bottom: wide ? 28 : 'calc(84px + env(safe-area-inset-bottom, 0px))',
+        width: 56, height: 56, borderRadius: '50%', border: 'none', cursor: 'pointer',
+        background: '#a78bfa', color: '#16181f', display: 'flex', alignItems: 'center', justifyContent: 'center',
+        boxShadow: '0 10px 28px rgba(0,0,0,0.45)',
+      }}
+    >
+      <Plus size={26} strokeWidth={2.6} aria-hidden />
+    </button>
+  );
+}
+
+/** Space at the end of a list so the "+" never covers its last row. */
+export function FabSpacer() {
+  return <div aria-hidden style={{ height: 76, flexShrink: 0 }} />;
 }

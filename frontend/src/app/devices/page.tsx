@@ -3,9 +3,10 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Box, Button, FormControl, FormLabel, Input, Modal, ModalBody,
-  ModalCloseButton, ModalContent, ModalFooter, ModalHeader,
+  ModalCloseButton, ModalFooter, ModalHeader,
   ModalOverlay, Select, useDisclosure,
 } from '@chakra-ui/react';
+import SheetModalContent from '@nexora/ui/components/SheetModalContent';
 import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
 import { useIsWide } from '@/hooks/useIsWide';
@@ -17,7 +18,7 @@ import {
   useGetUser,
 } from '@/lib/api';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
-import { EditIcon, IconButton, TrashIcon, UnplugIcon, WifiIcon } from '@nexora/ui/components/IconButton';
+import { AddFab, EditIcon, FabSpacer, IconButton, TrashIcon, UnplugIcon, WifiIcon } from '@nexora/ui/components/IconButton';
 import { Sheet } from '@nexora/ui/components/AutomationUI';
 import { DeviceIssues, DeviceVitals, healthBorder, useDeviceHealth } from '@/components/DeviceHealth';
 import { useMqtt } from '@/hooks/useMqtt';
@@ -281,9 +282,6 @@ export default function DevicesPage() {
                 Physical ESP32 devices — attach one or more to a room.
               </div>
             </div>
-            <button onClick={openCreate} style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 12, padding: '10px 18px', fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}>
-              + Add device
-            </button>
           </div>
 
           <DeviceIssues issues={health?.issues ?? []} onChanged={refreshHealth} />
@@ -427,15 +425,17 @@ export default function DevicesPage() {
               </div>
             </div>
           )}
+          <FabSpacer />
         </div>
       </div>
 
+      <AddFab label="Add device" onClick={openCreate} wide={isWide} />
       {!isWide && <MobileTabBar />}
 
       {/* Create device modal */}
       <Modal isOpen={isCreateOpen} onClose={onCreateClose}>
         <ModalOverlay />
-        <ModalContent>
+        <SheetModalContent>
           <ModalHeader>Add device</ModalHeader>
           <ModalCloseButton />
           <ModalBody>
@@ -454,7 +454,7 @@ export default function DevicesPage() {
             <Button colorScheme="purple" mr={3} onClick={handleCreate} isLoading={creating} isDisabled={!newName.trim()}>Add</Button>
             <Button variant="ghost" onClick={onCreateClose}>Cancel</Button>
           </ModalFooter>
-        </ModalContent>
+        </SheetModalContent>
       </Modal>
 
       {/* Confirm modal for decommission / delete */}
@@ -515,7 +515,7 @@ export default function DevicesPage() {
       {/* BLE provisioning modal */}
       <Modal isOpen={isProvOpen} onClose={onProvClose}>
         <ModalOverlay />
-        <ModalContent>
+        <SheetModalContent>
           <ModalHeader>Wi‑Fi setup{provDevice ? ` — ${provDevice.name}` : ''}</ModalHeader>
           <ModalCloseButton />
           <ModalBody>
@@ -594,7 +594,7 @@ export default function DevicesPage() {
             )}
             <Button variant="ghost" onClick={onProvClose}>{provPhase === 'done' ? 'Close' : 'Cancel'}</Button>
           </ModalFooter>
-        </ModalContent>
+        </SheetModalContent>
       </Modal>
     </div>
   );

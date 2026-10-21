@@ -17,7 +17,7 @@ import {
   watcherState,
 } from '../lib/automations';
 import { Button, C, Choice, Label, Note, Sheet, TextInput } from './AutomationUI';
-import { Advanced, EditIcon, IconButton, TrashIcon } from './IconButton';
+import { AddFab, Advanced, EditIcon, IconButton, TrashIcon } from './IconButton';
 
 function ago(at: string | null, now = new Date()): string {
   if (!at) return 'never';
@@ -320,12 +320,14 @@ function UpdateWatchersSheet({ devices, onClose }: { devices: ManagedDevice[]; o
   );
 }
 
-export default function PresencePanel({ people, settings, devices, onChanged }: {
+export default function PresencePanel({ people, settings, devices, onChanged, fabWide = false }: {
   people: Person[];
   settings: AutomationSettings | null;
   /** ESP32 devices that can act as the LAN scanner. */
   devices: ManagedDevice[];
   onChanged: () => void;
+  /** Where the page's "+" sits: above the phone tab bar unless wide. */
+  fabWide?: boolean;
 }) {
   const [sheet, setSheet] = useState<{ open: boolean; editing: Person | null }>({ open: false, editing: null });
   const [error, setError] = useState<string | null>(null);
@@ -395,6 +397,7 @@ export default function PresencePanel({ people, settings, devices, onChanged }: 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {error && <Note tone="error">{error}</Note>}
+      <AddFab label="Add phone" onClick={() => setSheet({ open: true, editing: null })} wide={fabWide} />
 
       <div style={card}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
@@ -402,10 +405,9 @@ export default function PresencePanel({ people, settings, devices, onChanged }: 
             <div style={{ fontSize: 16, fontWeight: 800, color: C.text }}>People</div>
             <div style={{ fontSize: 13, color: C.muted, marginTop: 3 }}>Phones whose arrival and departure can trigger automations.</div>
           </div>
-          <Button kind="primary" small onClick={() => setSheet({ open: true, editing: null })}>+ Add phone</Button>
         </div>
         {people.length === 0 ? (
-          <Note>No phones yet. Add one to use “When someone arrives / leaves” rules.</Note>
+          <Note>No phones yet. Tap + to add one and use “When someone arrives / leaves” rules.</Note>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {people.map(p => (

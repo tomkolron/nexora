@@ -4,31 +4,15 @@
 // "Show hidden rooms" switch at the bottom.
 
 import { useEffect, useState } from 'react';
-import { Plus } from 'lucide-react';
 import { Template, createTemplate, deleteTemplate } from '@/lib/api';
 import { apiErrorMessage } from '../lib/apiError';
 import { Button, C, Note, Sheet, TextInput } from './AutomationUI';
 import { TileSkeletons } from './DraggableRoom';
+import { AddFab } from './IconButton';
 
 /** Round "+" in the bottom-right corner, above the phone tab bar. */
 export function AddRoomButton({ onClick, wide }: { onClick: () => void; wide: boolean }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label="Add a room"
-      title="Add a room"
-      style={{
-        position: 'fixed', zIndex: 30, right: wide ? 28 : 18,
-        bottom: wide ? 28 : 'calc(84px + env(safe-area-inset-bottom, 0px))',
-        width: 56, height: 56, borderRadius: '50%', border: 'none', cursor: 'pointer',
-        background: C.accent, color: '#16181f', display: 'flex', alignItems: 'center', justifyContent: 'center',
-        boxShadow: '0 10px 28px rgba(0,0,0,0.45)',
-      }}
-    >
-      <Plus size={26} strokeWidth={2.6} aria-hidden />
-    </button>
-  );
+  return <AddFab label="Add a room" onClick={onClick} wide={wide} />;
 }
 
 export function NewRoomSheet({ open, onClose, onCreated }: {

@@ -4,6 +4,7 @@ import { Box, HStack, Text } from '@chakra-ui/react';
 import { TemplateComponent } from '@/lib/api';
 import SensorChart from '@/components/SensorChart';
 import Slider from './Slider';
+import { useSwipeToClose } from '../lib/swipeToClose';
 import {
   AC_FANS, AC_MODES, AC_SWINGS, AC_TEMP_MAX, AC_TEMP_MIN, AcState,
   acCommandPayload, readAcState, acCloudIssue,
@@ -186,6 +187,7 @@ export default function DeviceWidget({ component, state, getState, connected, on
   const color = (cfg.color as string) || '#a78bfa';
 
   const [expanded, setExpanded] = useState(false);
+  const swipeRef = useSwipeToClose<HTMLDivElement>(() => setExpanded(false), layout !== 'wide');
   const [launching, setLaunching] = useState<string | null>(null);
   const launchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (launchTimer.current) clearTimeout(launchTimer.current); }, []);
@@ -371,6 +373,7 @@ export default function DeviceWidget({ component, state, getState, connected, on
         style={{ position: 'fixed', inset: 0, zIndex: 50, background: 'rgba(8,9,12,0.66)' }}
       />
       <div
+        ref={swipeRef}
         onClick={e => e.stopPropagation()}
         style={{
           position: 'fixed', zIndex: 51,

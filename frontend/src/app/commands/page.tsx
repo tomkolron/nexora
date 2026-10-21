@@ -5,7 +5,7 @@ import MobileTabBar from '@/components/MobileTabBar';
 import CommandModal from '@/components/CommandModal';
 import { CommandGlyph } from '@/components/CommandIcons';
 import { useIsWide } from '@/hooks/useIsWide';
-import { EditIcon, IconButton, TrashIcon } from '@nexora/ui/components/IconButton';
+import { AddFab, EditIcon, FabSpacer, IconButton, TrashIcon } from '@nexora/ui/components/IconButton';
 import {
   DeviceDashboard, ManagedDevice, getDeviceDashboard, listDevices, listTemplates,
   sortRoomDevices, Template, useGetUser,
@@ -145,14 +145,6 @@ export default function CommandsPage() {
   };
 
   // ── Pieces ──────────────────────────────────────────────────────────────────
-  const newCommandBtn = (
-    <button onClick={handleNew} style={{
-      background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 12,
-      padding: '12px 18px', fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
-      whiteSpace: 'nowrap',
-    }}>+ New command</button>
-  );
-
   const emptyState = (
     <div style={{
       border: '2px dashed #2c313c', borderRadius: 16,
@@ -160,7 +152,7 @@ export default function CommandsPage() {
     }}>
       <p style={{ color: '#c6cad4', margin: '0 0 8px', fontSize: 15, fontWeight: 800 }}>No commands yet</p>
       <p style={{ color: '#6f7787', fontSize: 13, margin: 0 }}>
-        {isWide ? 'Create one to control multiple rooms at once.' : 'Tap New command to create one.'}
+        Tap + to create one that controls several rooms at once.
       </p>
     </div>
   );
@@ -263,7 +255,6 @@ export default function CommandsPage() {
           One tap sets devices across every room. Run, edit, or remove your commands here.
         </p>
       </div>
-      {newCommandBtn}
     </div>
   );
 
@@ -293,30 +284,18 @@ export default function CommandsPage() {
           }}>
             <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: '0.16em', color: '#7b8290', marginBottom: 5 }}>CROSS-ROOM</div>
             <h2 style={{ fontSize: 21, fontWeight: 800, letterSpacing: '-0.01em', color: '#fff', margin: '0 0 16px' }}>Custom commands</h2>
-            {commands.length === 0 ? (
-              <>
-                {emptyState}
-                <button onClick={handleNew} style={{
-                  width: '100%', marginTop: 13, padding: '13px 0', borderRadius: 13,
-                  background: 'transparent', border: '2px dashed #3a4150', color: '#a78bfa',
-                  fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
-                }}>+ New command</button>
-              </>
-            ) : (
+            {commands.length === 0 ? emptyState : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 {commands.map(cmd => renderCard(cmd, 'narrow'))}
-                <button onClick={handleNew} style={{
-                  padding: '12px 0', borderRadius: 12,
-                  background: 'transparent', border: '2px dashed #3a4150', color: '#a78bfa',
-                  fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
-                }}>+ New command</button>
               </div>
             )}
+            <FabSpacer />
           </div>
           <MobileTabBar />
         </div>
       )}
 
+      {user && !isLoading && !loading && <AddFab label="New command" onClick={handleNew} wide={isWide} />}
       <CommandModal
         open={modalOpen}
         editing={editing}

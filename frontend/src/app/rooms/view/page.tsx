@@ -2,10 +2,11 @@
 import { Suspense, useEffect, useRef, useState } from 'react';
 import {
   Box, Button, Checkbox, FormControl, FormLabel, HStack, Input,
-  Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter,
+  Modal, ModalBody, ModalCloseButton, ModalFooter,
   ModalHeader, ModalOverlay, NumberInput, NumberInputField,
   Radio, RadioGroup, Select, Stack, VStack, useDisclosure,
 } from '@chakra-ui/react';
+import SheetModalContent from '@nexora/ui/components/SheetModalContent';
 import { Reorder } from 'framer-motion';
 import { useRouter, useSearchParams } from 'next/navigation';
 import NavBar from '@/components/NavBar';
@@ -19,7 +20,7 @@ import {
   triggerOta, updateComponent, updateDevice, updateTemplate, useGetUser,
 } from '@/lib/api';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
-import { Advanced, EditIcon, IconButton, TrashIcon, UnplugIcon } from '@nexora/ui/components/IconButton';
+import { AddFab, Advanced, EditIcon, FabSpacer, IconButton, TrashIcon, UnplugIcon } from '@nexora/ui/components/IconButton';
 import { useMqtt } from '@/hooks/useMqtt';
 import { useLocalDevices } from '@/hooks/useLocalDevices';
 import { useIsWide } from '@/hooks/useIsWide';
@@ -1027,31 +1028,6 @@ function RoomPageContent() {
     </div>
   );
 
-  const addButton = (full: boolean) => (
-    <button
-      onClick={onCompOpen}
-      style={{
-        background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 12,
-        padding: '11px 18px', fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
-        width: full ? '100%' : undefined, whiteSpace: 'nowrap',
-      }}
-    >+ Add component</button>
-  );
-
-  const addTile = (
-    <button
-      onClick={onCompOpen}
-      style={{
-        border: '2px dashed #3a4150', borderRadius: 14, background: 'transparent', cursor: 'pointer',
-        minHeight: 122, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-        gap: 4, color: '#a78bfa', fontFamily: 'inherit',
-      }}
-    >
-      <span style={{ fontSize: 26, lineHeight: 1 }}>+</span>
-      <span style={{ fontSize: 13, fontWeight: 800 }}>Add component</span>
-    </button>
-  );
-
   const deviceCardStyle: React.CSSProperties = {
     background: '#15171d', border: '2px solid #2c313c', borderRadius: 14,
     padding: 16, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 14,
@@ -1261,13 +1237,11 @@ function RoomPageContent() {
           </div>
           <div style={{ fontSize: 14, color: '#8a919d' }}>Drag a card to reorder. Order flows left → right, then to the next row.</div>
         </div>
-        {addButton(false)}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(258px, 1fr))', gap: 12, alignItems: 'start' }}>
         {orderedComponents.map(gridCard)}
         {pendingAddComponents.map(pendingAddCard)}
         {intOrder.map(intGridCard)}
-        {addTile}
       </div>
     </>
   ) : (
@@ -1316,13 +1290,6 @@ function RoomPageContent() {
           </Reorder.Group>
         </>
       )}
-      <button
-        onClick={onCompOpen}
-        style={{
-          width: '100%', marginTop: 9, padding: '13px 0', borderRadius: 14, background: 'transparent',
-          border: '2px dashed #3a4150', color: '#a78bfa', fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
-        }}
-      >+ Add component</button>
     </>
   );
 
@@ -1347,10 +1314,6 @@ function RoomPageContent() {
               }}
             >{otaBusy ? 'Updating…' : roomDevices.length > 1 ? `Update all (${roomDevices.length})` : 'Build & Update'}</button>
           )}
-          <button
-            onClick={onDeviceOpen}
-            style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 11, padding: '10px 16px', fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}
-          >+ Add device</button>
         </div>
       </div>
 
@@ -1468,21 +1431,25 @@ function RoomPageContent() {
 
       {/* Content */}
       {isWide ? (
-        <div style={{ padding: 22 }}>{tab === 'layout' ? layoutTab : devicesTab}</div>
+        <div style={{ padding: 22 }}>{tab === 'layout' ? layoutTab : devicesTab}<FabSpacer /></div>
       ) : (
         <div style={{
           flex: 1,
           overflowY: 'auto',
           padding: 'calc(16px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px))',
-        }}>{tab === 'layout' ? layoutTab : devicesTab}</div>
+        }}>{tab === 'layout' ? layoutTab : devicesTab}<FabSpacer /></div>
       )}
+
+      {tab === 'layout'
+        ? <AddFab label="Add component" onClick={onCompOpen} wide={isWide} />
+        : <AddFab label="Add device" onClick={onDeviceOpen} wide={isWide} />}
 
       {!isWide && <MobileTabBar />}
 
 
       <Modal isOpen={isDeviceOpen} onClose={onDeviceClose}>
         <ModalOverlay />
-        <ModalContent>
+        <SheetModalContent>
           <ModalHeader>Add device</ModalHeader>
           <ModalCloseButton />
           <ModalBody>
@@ -1504,7 +1471,7 @@ function RoomPageContent() {
             <Button mr={3} onClick={handleAssignExistingDevice} isDisabled={!existingDeviceId}>Assign existing</Button>
             <Button variant="ghost" onClick={onDeviceClose}>Cancel</Button>
           </ModalFooter>
-        </ModalContent>
+        </SheetModalContent>
       </Modal>
 
       {/* Apply Changes floating bar */}
@@ -1815,7 +1782,7 @@ function RoomPageContent() {
       {/* Add component modal */}
       <Modal isOpen={isCompOpen} onClose={onCompClose}>
         <ModalOverlay />
-        <ModalContent>
+        <SheetModalContent>
           <ModalHeader>Add component</ModalHeader>
           <ModalCloseButton />
           <ModalBody>
@@ -2042,7 +2009,7 @@ function RoomPageContent() {
             <Button colorScheme="purple" mr={3} onClick={handleAddComponent} isDisabled={!form.label.trim()}>Add</Button>
             <Button variant="ghost" onClick={onCompClose}>Cancel</Button>
           </ModalFooter>
-        </ModalContent>
+        </SheetModalContent>
       </Modal>
 
 
