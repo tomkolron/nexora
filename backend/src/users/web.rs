@@ -368,8 +368,9 @@ fn desktop_redirect(port: u16, code: &str) -> HttpResponse {
 /// deep-link plugin delivers to onOpenUrl / getCurrent.
 fn tauri_redirect(code: &str) -> HttpResponse {
     // Primary redirect: intent:// URL that Chrome follows without a user gesture.
+    let fallback = crate::defaults::SITE_URL.replace(':', "%3A").replace('/', "%2F");
     let intent_url = format!(
-        "intent://callback?code={code}#Intent;scheme=com.nexora.app;package=com.nexora.app;S.browser_fallback_url=https%3A%2F%2Fmqtt.trackbudget.app;end"
+        "intent://callback?code={code}#Intent;scheme=com.nexora.app;package=com.nexora.app;S.browser_fallback_url={fallback};end"
     );
     // Fallback deep-link for non-Chrome browsers (Firefox, etc.) or manual tap.
     let deep_link = format!("com.nexora.app://callback?code={code}");
@@ -608,7 +609,7 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
     match require_auth(&req, conn) {
         Ok(user) => {
             let broker = std::env::var("NEXORA_DEVICE_BROKER")
-                .unwrap_or_else(|_| "iot.trackbudget.app".to_string());
+                .unwrap_or_else(|_| crate::defaults::DEVICE_BROKER.to_string());
             let port: u16 = std::env::var("NEXORA_DEVICE_MQTT_PORT")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -620,7 +621,7 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
             // (not Cloudflare-proxied) so port 8883 is directly reachable.
             // The web frontend ignores this field and uses NEXT_PUBLIC_MQTT_URL instead.
             let mqtt_url = std::env::var("NEXORA_MQTT_URL")
-                .unwrap_or_else(|_| "mqtts://iot.trackbudget.app:8883".to_string());
+                .unwrap_or_else(|_| crate::defaults::MQTT_URL.to_string());
             HttpResponse::Ok().json(json!({
                 "id": user.id,
                 "name": user.name,

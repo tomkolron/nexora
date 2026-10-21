@@ -81,11 +81,6 @@ export const getDeviceStates = async (): Promise<DeviceStates> => {
   return res.data;
 };
 
-export const controlLed = async (state: 'ON' | 'OFF') => {
-  const res = await api.post('/devices/led', { state });
-  return res.data as { success: boolean; state: string };
-};
-
 // ── Templates ─────────────────────────────────────────────────────────────────
 
 export type Template = {

@@ -170,7 +170,7 @@ async fn seed<S: Svc<B>, B: MessageBody>(ctx: &Ctx, app: &S) -> World {
         "POST",
         &format!("/devices/{device}/ota/upload?version=1.0.0"),
         As::Bearer(&a),
-        Some(&json!("firmware-bytes")),
+        Some(&json!("esp32-image:seed")),
     )
     .await;
     assert_eq!(status, 200, "seed upload: {upload}");
@@ -368,13 +368,6 @@ static ROUTES: &[Route] = &[
         AuthedOwnerSkipped("needs a completion from the Google callback; see email_auth.rs"),
         || json!({"code": "link-nope"})
     ),
-    r!(
-        "POST",
-        "/devices/led",
-        "/devices/led",
-        Authed,
-        || json!({"state": "ON"})
-    ),
     r!("GET", "/templates", "/templates", Authed),
     r!(
         "POST",
@@ -480,7 +473,7 @@ static ROUTES: &[Route] = &[
         "/devices/{id}/ota/upload",
         "/devices/{device}/ota/upload?version=2.0.0",
         Authed,
-        || json!("bytes")
+        || json!("esp32-image:v2")
     ),
     r!(
         "POST",

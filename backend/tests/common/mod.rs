@@ -149,6 +149,21 @@ macro_rules! app {
     };
 }
 
+/// A string body starting with this is sent as a (fake) ESP32 app image:
+/// `json!("esp32-image:v1")` uploads an image whose contents include "v1".
+pub const IMAGE_PREFIX: &str = "esp32-image:";
+
+/// The smallest bytes the upload check accepts: the 0xE9 image magic, the
+/// app descriptor magic at byte 32, then `tag` so different tags give
+/// different checksums.
+pub fn fake_image(tag: &str) -> Vec<u8> {
+    let mut bytes = vec![0u8; 32];
+    bytes[0] = 0xE9;
+    bytes.extend_from_slice(&0xABCD_5432u32.to_le_bytes());
+    bytes.extend_from_slice(tag.as_bytes());
+    bytes
+}
+
 pub fn request(method: &str, uri: &str, who: As, body: Option<&Value>) -> actix_http::Request {
     let mut req = match method {
         "GET" => test::TestRequest::get(),
@@ -171,7 +186,13 @@ pub fn request(method: &str, uri: &str, who: As, body: Option<&Value>) -> actix_
         }
     }
     if let Some(b) = body {
-        req = req.set_json(b);
+        req = match b.as_str().and_then(|t| t.strip_prefix(IMAGE_PREFIX)) {
+            // A firmware upload: raw image bytes, not JSON.
+            Some(tag) => req
+                .insert_header(("content-type", "application/octet-stream"))
+                .set_payload(fake_image(tag)),
+            None => req.set_json(b),
+        };
     }
     req.to_request()
 }

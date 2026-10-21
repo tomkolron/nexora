@@ -42,7 +42,7 @@ fn firmware_base_url() -> String {
     env_or("NEXORA_FIRMWARE_BASE_URL", "https://127.0.0.1:8443")
 }
 fn device_broker() -> String {
-    env_or("NEXORA_DEVICE_BROKER", "iot.trackbudget.app")
+    env_or("NEXORA_DEVICE_BROKER", crate::defaults::DEVICE_BROKER)
 }
 fn device_mqtt_port() -> u16 {
     env_or("NEXORA_DEVICE_MQTT_PORT", "8883")
@@ -291,7 +291,7 @@ pub async fn build_firmware_api(
         let version = body
             .version
             .clone()
-            .unwrap_or_else(|| format!("0.0.{}", chrono::Utc::now().timestamp() % 100000));
+            .unwrap_or_else(default_version);
         let wifi_ssid = body.wifi_ssid.clone().unwrap_or_default();
         let wifi_pass = body.wifi_pass.clone().unwrap_or_default();
         if wifi_ssid.is_empty() {
@@ -659,7 +659,48 @@ fn run_with_timeout(
     }
 }
 
+/// A build's version when the caller doesn't give one: the UTC time it was
+/// made, as `YYYY.MMDD.HHMMSS` (e.g. 2026.1021.170412). It always increases
+/// and reads as a date; the old `0.0.<timestamp % 100000>` wrapped about
+/// every 28 hours, so a newer build could get a smaller number.
+pub fn default_version() -> String {
+    chrono::Utc::now().format("%Y.%m%d.%H%M%S").to_string()
+}
+
 // ── Upload: register a pre-built .bin as a build ──────────────────────────────
+
+/// One OTA app slot (`firmware/boards/partitions_ota.csv`: 0x1E0000).
+pub const MAX_IMAGE_BYTES: usize = 0x1E_0000;
+/// Every ESP32 app image starts with this byte (`esp_image_header_t.magic`).
+const IMAGE_MAGIC: u8 = 0xE9;
+/// An app (not a bootloader) has `esp_app_desc_t` first in its first
+/// segment: after the 24-byte image header and the 8-byte segment header.
+const APP_DESC_MAGIC: u32 = 0xABCD_5432;
+const APP_DESC_OFFSET: usize = 24 + 8;
+
+/// Why these bytes can't be flashed as an app image, if they can't. Catches
+/// the usual wrong file (an .elf, a zip, a merged factory image, which starts
+/// with the bootloader) up front instead of as a cryptic OTA failure on the
+/// device.
+pub fn image_problem(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return Some("empty firmware body".into());
+    }
+    let desc = bytes
+        .get(APP_DESC_OFFSET..APP_DESC_OFFSET + 4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if bytes[0] != IMAGE_MAGIC || desc != Some(APP_DESC_MAGIC) {
+        return Some("not an ESP32 app image; upload the firmware.bin from the build, not an .elf, a zip or a merged factory image".into());
+    }
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Some(format!(
+            "image is {} KB, larger than the {} KB app slot",
+            bytes.len() / 1024,
+            MAX_IMAGE_BYTES / 1024
+        ));
+    }
+    None
+}
 
 #[derive(Deserialize)]
 pub struct UploadQuery {
@@ -686,14 +727,14 @@ pub async fn upload_firmware_api(
     {
         return HttpResponse::NotFound().json(json!({"error": "device not found"}));
     }
-    if body.is_empty() {
-        return HttpResponse::BadRequest().json(json!({"error": "empty firmware body"}));
+    if let Some(problem) = image_problem(&body) {
+        return HttpResponse::BadRequest().json(json!({"error": problem}));
     }
 
     let version = q
         .version
         .clone()
-        .unwrap_or_else(|| format!("0.0.{}", chrono::Utc::now().timestamp() % 100000));
+        .unwrap_or_else(default_version);
     let build = match db::create_build(conn, &user.id, &device_id, &version, None) {
         Ok(b) => b,
         Err(e) => {
@@ -1093,6 +1134,39 @@ pub async fn boards_api() -> HttpResponse {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn default_versions_read_as_dates_and_increase() {
+        let v = default_version();
+        let at = chrono::NaiveDateTime::parse_from_str(&v, "%Y.%m%d.%H%M%S")
+            .unwrap_or_else(|e| panic!("{v}: {e}"));
+        assert!((chrono::Utc::now().naive_utc() - at).num_seconds().abs() < 5, "{v}");
+        // Fixed-width, zero-padded fields: a later build is also later as text.
+        assert_eq!(v.len(), "2026.1021.170412".len());
+    }
+
+    #[test]
+    fn only_esp32_app_images_are_accepted() {
+        let mut image = vec![0u8; 64];
+        image[0] = 0xE9;
+        image[32..36].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
+        assert_eq!(image_problem(&image), None);
+        // A bootloader (what a merged factory image starts with on C3/S3)
+        // has the image magic but no app descriptor.
+        let mut bootloader = vec![0xFFu8; 64];
+        bootloader[0] = 0xE9;
+        assert!(image_problem(&bootloader).is_some());
+        assert!(image_problem(&[]).unwrap().contains("empty"));
+        // An .elf starts with 0x7F 'E' 'L' 'F'; a zip with 'P' 'K'.
+        assert!(image_problem(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").is_some());
+        assert!(image_problem(b"PK\x03\x04 a zip file, long enough to pass").is_some());
+        assert!(image_problem(&[0xE9, 1, 2]).is_some(), "shorter than a header");
+        let mut too_big = vec![0u8; MAX_IMAGE_BYTES + 1];
+        too_big[0] = 0xE9;
+        too_big[32..36].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
+        assert!(image_problem(&too_big).unwrap().contains("app slot"));
+    }
+
     use super::*;
 
     /// A stand-in for `pio run` that "compiles" by copying the sketch to the

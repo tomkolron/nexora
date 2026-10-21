@@ -606,7 +606,7 @@ fn identity_block(cfg: &Value) -> String {
     let broker = cfg
         .get("broker")
         .and_then(|v| v.as_str())
-        .unwrap_or("iot.trackbudget.app");
+        .unwrap_or(crate::defaults::DEVICE_BROKER);
     let mqtt_port = cfg.get("mqttPort").and_then(|v| v.as_i64()).unwrap_or(8883);
     let user_id = cfg.get("userId").and_then(|v| v.as_str()).unwrap_or("");
     let mqtt_secret = cfg.get("mqttSecret").and_then(|v| v.as_str()).unwrap_or("");

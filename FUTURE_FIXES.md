@@ -63,3 +63,36 @@ on mobile.
 **Issue:** `sync_now` and DB read/write helpers have no automated coverage.  
 **Fix:** Add tests using an in-memory SQLite pool (`:memory:`) and a mock HTTP server
 (e.g. `tower` or `wiremock`) for the sync pull logic.
+
+---
+
+## Carried over from docs/prod-requirements.md
+
+That file and docs/IMPROVEMENTS.md were removed on 21 Oct 2026: most of
+their items were already done (WAL mode, CI, revocable tokens, the duplicate
+SwitchBot module). These were still open:
+
+### 9. Bridge calls open a new MQTT connection each time
+**File:** `backend/integration_runner/bridge_client.py` (`aiomqtt.Client` per request)  
+**Issue:** Every bridge-routed HTTP call does a fresh TLS handshake to the
+broker; with 30 s polling × N devices that adds up.  
+**Fix:** Keep one connection per runner (or a small pool) and reuse it.
+
+### 10. Plugins can read the runner's secrets
+**Directory:** `backend/integration_runner/`  
+**Issue:** Plugins run in the runner's process and can read every env var,
+including `MQTT_PASSWORD`.  
+**Fix:** Run plugins in subprocesses with only the env they need.
+
+### 11. Unbounded integration device lists
+**Functions:** `list_all_integration_devices_for_user`, `list_integration_devices_for_room`  
+**Fix:** Add limit/offset or cursor pagination before device counts grow.
+
+### 12. Off-machine database backup
+**Issue:** Daily snapshots are kept on the same server as the database
+(`backend/src/backup.rs`), so a lost disk loses both.  
+**Fix:** Litestream or a nightly upload to R2, plus one restore test.
+
+### 13. Observability
+**Issue:** No log aggregation, request tracing or metrics, so "why did this
+user's integration stop at 3 pm?" can't be answered after the fact.

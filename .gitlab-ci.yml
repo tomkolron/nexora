@@ -365,7 +365,17 @@ deploy:production:
       if ! git diff --quiet "$PREVIOUS_REV" HEAD -- mosquitto/config; then
         docker compose --env-file .env.production restart mosquitto
       fi
-      docker image prune -f --filter "label=nexora.managed=true" --filter "until=168h" || true
+      # Free disk without touching anything running, now and nightly at 04:23
+      # (installed idempotently into the deploy user's crontab; the log keeps
+      # only the last run).
+      sh scripts/prune_docker || true
+      if command -v crontab >/dev/null 2>&1; then
+        { crontab -l 2>/dev/null | grep -v 'scripts/prune_docker' || true
+          echo "23 4 * * * cd '$DEPLOY_DIR' && sh scripts/prune_docker > \$HOME/nexora-prune.log 2>&1"
+        } | crontab - || echo 'crontab update failed; skipping the nightly prune'
+      else
+        echo 'no crontab on this host; skipping the nightly prune'
+      fi
       echo '==> Done.'
       EOF
     - |

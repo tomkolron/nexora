@@ -55,7 +55,7 @@ async fn a_build_is_refused_while_the_device_is_updating() {
         "POST",
         &format!("/devices/{d}/ota/upload?version=1.0.0"),
         As::Bearer(&a),
-        Some(&json!("bin")),
+        Some(&json!("esp32-image:bin")),
     )
     .await;
     assert_eq!(s, 200, "{upload}");
