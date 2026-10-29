@@ -358,7 +358,9 @@ users
 | `POST` | `/auth/signup` | Email + password sign-up `{email, password, name?, code}` → `{token, user}` + session cookie (`code` required while email is on) |
 | `POST` | `/auth/password/forgot` | Emails a reset code to `{email}` if it has an account (`202` either way; `503 email_unavailable` when email is off) |
 | `POST` | `/auth/password/reset` | `{email, code, new_password}` → sets the password, signs out every other session, `{token, user}` + session cookie |
-| `POST` | `/auth/login` | Email + password sign-in `{email, password}` → `{token, user}` + session cookie |
+| `POST` | `/auth/login` | Email + password sign-in `{email, password, remember?, trusted_token?}` → `{token, user}` + session cookie. A device that isn't remembered gets `202 {verification: "email_code", challenge}` and a 6-digit code by email instead (not when email is off) |
+| `POST` | `/auth/login/verify` | `{challenge, code, remember}` → signed in; with `remember`, also a 14-day "remember this device" token (`nexora_trusted` cookie / `trusted_token`) that skips the code. Not extended by use; a password change or "sign out everywhere" ends it |
+| `POST` | `/auth/login/resend` | `{challenge}` → a new code (once a minute, 5 an hour) |
 | `GET` | `/auth/signout` | Clear session, redirect to /login |
 | `GET` | `/exchange` | Exchange one-time code for session token (mobile) |
 

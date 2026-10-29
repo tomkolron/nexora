@@ -145,6 +145,74 @@ pub fn verify_device_token(token: &str) -> Result<DeviceToken, &'static str> {
     })
 }
 
+const TRUSTED_PURPOSE: &str = "trusted_device";
+/// How long "Remember this device" skips the emailed sign-in code. Counted
+/// from the sign-in that ticked it; using the device doesn't extend it.
+pub const TRUSTED_DEVICE_DAYS: i64 = 14;
+
+const LOGIN_CHALLENGE_PURPOSE: &str = "login_challenge";
+/// How long the second step of a sign-in can follow the first (the emailed
+/// code's lifetime).
+pub const LOGIN_CHALLENGE_SECS: i64 = 10 * 60;
+
+/// A token bound to an account (email + `session_version`) for one purpose.
+pub struct AccountBound {
+    pub email: String,
+    pub session_version: i32,
+}
+
+fn create_bound(purpose: &str, email: &str, session_version: i32, ttl: Duration) -> String {
+    let payload = serde_json::json!({
+        "purpose": purpose,
+        "email": email,
+        "sv": session_version,
+        "jti": uuid::Uuid::new_v4().to_string(),
+        "exp": (Utc::now() + ttl).timestamp(),
+    });
+    sign_payload(&payload.to_string())
+}
+
+fn verify_bound(token: &str, purpose: &str) -> Result<AccountBound, &'static str> {
+    let v = verify_signed(token)?;
+    if v.get("purpose").and_then(|p| p.as_str()) != Some(purpose) {
+        return Err("Wrong token purpose");
+    }
+    match v.get("exp").and_then(|e| e.as_i64()) {
+        Some(exp) if exp >= Utc::now().timestamp() => {}
+        Some(_) => return Err("Token expired"),
+        None => return Err("Missing expiry"),
+    }
+    Ok(AccountBound {
+        email: v.get("email").and_then(|x| x.as_str()).ok_or("Missing email")?.to_string(),
+        session_version: v
+            .get("sv")
+            .and_then(|x| x.as_i64())
+            .and_then(|x| i32::try_from(x).ok())
+            .ok_or("Missing session version")?,
+    })
+}
+
+/// "Remember this device for 2 weeks": a password sign-in from a device that
+/// holds one for the account skips the emailed code. Withdrawn, like
+/// sessions, by a password change or "sign out of all devices".
+pub fn create_trusted_token(email: &str, session_version: i32) -> String {
+    create_bound(TRUSTED_PURPOSE, email, session_version, Duration::days(TRUSTED_DEVICE_DAYS))
+}
+
+pub fn verify_trusted_token(token: &str) -> Result<AccountBound, &'static str> {
+    verify_bound(token, TRUSTED_PURPOSE)
+}
+
+/// Proof that the first step of a sign-in (the password) succeeded, handed
+/// back with the emailed code so the password isn't sent twice.
+pub fn create_login_challenge(email: &str, session_version: i32) -> String {
+    create_bound(LOGIN_CHALLENGE_PURPOSE, email, session_version, Duration::seconds(LOGIN_CHALLENGE_SECS))
+}
+
+pub fn verify_login_challenge(token: &str) -> Result<AccountBound, &'static str> {
+    verify_bound(token, LOGIN_CHALLENGE_PURPOSE)
+}
+
 pub fn verify_token(token: &str) -> Result<SessionToken, &'static str> {
     let session: SessionToken =
         serde_json::from_value(verify_signed(token)?).map_err(|_| "Invalid payload")?;
