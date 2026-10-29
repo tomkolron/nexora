@@ -56,25 +56,137 @@ default:
   before_script:
     - docker info
     - echo "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
+  # deploy:production reads the image this job pushed from here; for an image
+  # that wasn't rebuilt it falls back to the :production tag.
+  artifacts:
+    reports:
+      dotenv: image.env
+
+# ── Path filters ──────────────────────────────────────────────────────────────
+# A job runs only when files it depends on changed. On main that's the files
+# the push changed; on other branches, everything the branch changed since it
+# left main (so a branch's first push doesn't run every job). Pipelines that
+# aren't pushes (Run pipeline, schedules) count every path as changed and run
+# everything. Editing this file counts as a change for every job.
+
+.changes:backend-image:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: &backend-image-paths
+        # Everything backend/Dockerfile copies (integration_runner/ is its own image).
+        - backend/src/**/*
+        - backend/migrations/**/*
+        - backend/Cargo.toml
+        - backend/Cargo.lock
+        - backend/Dockerfile
+        - .gitlab-ci.yml
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        paths: *backend-image-paths
+        compare_to: refs/heads/main
+
+.changes:backend-test:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: &backend-test-paths
+        - backend/src/**/*
+        - backend/migrations/**/*
+        - backend/tests/**/*
+        - backend/Cargo.toml
+        - backend/Cargo.lock
+        - shared/nexora-types/**/*
+        - Cargo.toml
+        - Cargo.lock
+        - .gitlab-ci.yml
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        paths: *backend-test-paths
+        compare_to: refs/heads/main
+
+.changes:integration-runner:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: &integration-runner-paths
+        - backend/integration_runner/**/*
+        - .gitlab-ci.yml
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        paths: *integration-runner-paths
+        compare_to: refs/heads/main
+
+.changes:frontend:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: &frontend-paths
+        # shared/ui is compiled into the web app.
+        - frontend/**/*
+        - shared/ui/**/*
+        - scripts/link-shared-ui.cjs
+        - .gitlab-ci.yml
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        paths: *frontend-paths
+        compare_to: refs/heads/main
+
+.changes:app-web:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: &app-web-paths
+        - app/**/*
+        - shared/ui/**/*
+        - scripts/link-shared-ui.cjs
+        - .gitlab-ci.yml
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        paths: *app-web-paths
+        compare_to: refs/heads/main
+
+.changes:app-rust:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: &app-rust-paths
+        - app/src-tauri/**/*
+        - shared/nexora-types/**/*
+        - Cargo.toml
+        - Cargo.lock
+        - .gitlab-ci.yml
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        paths: *app-rust-paths
+        compare_to: refs/heads/main
+
+.changes:nginx:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: &nginx-paths
+        - nginx.conf
+        - .gitlab-ci.yml
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        paths: *nginx-paths
+        compare_to: refs/heads/main
+
+.changes:firmware:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: &firmware-paths
+        - firmware/**/*
+        - .gitlab-ci.yml
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        paths: *firmware-paths
+        compare_to: refs/heads/main
 
 build:backend:
   stage: build
-  extends: [.docker-build-job]
-  rules:
-    - if: '$CI_COMMIT_BRANCH'
-      changes:
-        - backend/**/*
-        - docker-compose.yml
-        - docker-compose.dev.yml
-        - .gitlab-ci.yml
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - if: '$CI_COMMIT_TAG'
+  extends: [.docker-build-job, .changes:backend-image]
   script:
     - IMAGE="$CI_REGISTRY_IMAGE/backend"
     - TAG="$CI_COMMIT_SHA"
     - LABEL_ARGS="--label org.opencontainers.image.source=$CI_PROJECT_URL --label org.opencontainers.image.revision=$CI_COMMIT_SHA --label nexora.managed=true"
     - docker build --pull --network host $LABEL_ARGS -t "$IMAGE:$TAG" backend
     - docker push "$IMAGE:$TAG"
+    - echo "BACKEND_IMAGE=$IMAGE:$TAG" > image.env
     - |
       if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
         docker tag "$IMAGE:$TAG" "$IMAGE:production"
@@ -83,7 +195,7 @@ build:backend:
 
 build:frontend:
   stage: build
-  extends: [.docker-build-job]
+  extends: [.docker-build-job, .changes:frontend]
   variables:
     NEXT_PUBLIC_API_URL: https://mqtt.trackbudget.app/api
     NEXT_PUBLIC_MQTT_URL: wss://mqtt.trackbudget.app/mqtt
@@ -95,16 +207,6 @@ build:frontend:
     NEXT_PUBLIC_DEVICE_MQTT_BROKER: ""
     RELEASES_MANIFEST_URL: https://releases.nexora.app/releases/latest.json
     NEXT_PUBLIC_RELEASES_MANIFEST_URL: https://releases.nexora.app/releases/latest.json
-  rules:
-    - if: '$CI_COMMIT_BRANCH'
-      changes:
-        - frontend/**/*
-        - shared/ui/**/*
-        - docker-compose.yml
-        - docker-compose.dev.yml
-        - .gitlab-ci.yml
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - if: '$CI_COMMIT_TAG'
   script:
     - IMAGE="$CI_REGISTRY_IMAGE/frontend"
     - TAG="$CI_COMMIT_SHA"
@@ -112,6 +214,7 @@ build:frontend:
     - BUILD_ARGS="--build-arg NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL --build-arg NEXT_PUBLIC_MQTT_URL=$NEXT_PUBLIC_MQTT_URL --build-arg NEXT_PUBLIC_GOOGLE_CLIENT_ID=$NEXT_PUBLIC_GOOGLE_CLIENT_ID --build-arg NEXT_PUBLIC_REDIRECT_SIGN_IN=$NEXT_PUBLIC_REDIRECT_SIGN_IN --build-arg NEXT_PUBLIC_REDIRECT_SIGN_OUT=$NEXT_PUBLIC_REDIRECT_SIGN_OUT --build-arg NEXT_PUBLIC_FORCE_CONNECTED=$NEXT_PUBLIC_FORCE_CONNECTED --build-arg NEXT_PUBLIC_DEVICE_MQTT_PORT=$NEXT_PUBLIC_DEVICE_MQTT_PORT --build-arg NEXT_PUBLIC_DEVICE_MQTT_BROKER=$NEXT_PUBLIC_DEVICE_MQTT_BROKER --build-arg RELEASES_MANIFEST_URL=$RELEASES_MANIFEST_URL --build-arg NEXT_PUBLIC_RELEASES_MANIFEST_URL=$NEXT_PUBLIC_RELEASES_MANIFEST_URL"
     - docker build --pull --network host $LABEL_ARGS $BUILD_ARGS -f frontend/Dockerfile -t "$IMAGE:$TAG" .
     - docker push "$IMAGE:$TAG"
+    - echo "FRONTEND_IMAGE=$IMAGE:$TAG" > image.env
     - |
       if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
         docker tag "$IMAGE:$TAG" "$IMAGE:production"
@@ -120,22 +223,14 @@ build:frontend:
 
 build:integration-runner:
   stage: build
-  extends: [.docker-build-job]
-  rules:
-    - if: '$CI_COMMIT_BRANCH'
-      changes:
-        - backend/integration_runner/**/*
-        - docker-compose.yml
-        - docker-compose.dev.yml
-        - .gitlab-ci.yml
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - if: '$CI_COMMIT_TAG'
+  extends: [.docker-build-job, .changes:integration-runner]
   script:
     - IMAGE="$CI_REGISTRY_IMAGE/integration-runner"
     - TAG="$CI_COMMIT_SHA"
     - LABEL_ARGS="--label org.opencontainers.image.source=$CI_PROJECT_URL --label org.opencontainers.image.revision=$CI_COMMIT_SHA --label nexora.managed=true"
     - docker build --pull --network host $LABEL_ARGS -t "$IMAGE:$TAG" backend/integration_runner
     - docker push "$IMAGE:$TAG"
+    - echo "INTEGRATION_RUNNER_IMAGE=$IMAGE:$TAG" > image.env
     - |
       if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
         docker tag "$IMAGE:$TAG" "$IMAGE:production"
@@ -147,6 +242,7 @@ build:integration-runner:
 
 frontend:typecheck:
   stage: test
+  extends: [.changes:frontend]
   image: node:24-alpine
   cache:
     key: npm-$CI_COMMIT_REF_SLUG
@@ -161,19 +257,12 @@ frontend:typecheck:
     - npm run typecheck
     # Vitest unit tests for frontend/ and shared/ui (see frontend/vitest.config.mts).
     - npm test
-  rules:
-    # shared/ui is compiled into the web app, so its changes need this check too.
-    - changes:
-        - frontend/**/*
-        - shared/ui/**/*
-        - .gitlab-ci.yml
-      when: always
-    - when: never
 
 # The desktop app (Tauri) consumes the same shared/ui source. Not a deploy gate:
 # the server doesn't ship it, and release builds type-check as part of next build.
 app:typecheck:
   stage: test
+  extends: [.changes:app-web]
   image: node:24-alpine
   cache:
     key: npm-app-$CI_COMMIT_REF_SLUG
@@ -183,16 +272,10 @@ app:typecheck:
     - cd app
     - npm ci --prefer-offline
     - npm run typecheck
-  rules:
-    - changes:
-        - app/**/*
-        - shared/ui/**/*
-        - .gitlab-ci.yml
-      when: always
-    - when: never
 
 backend:test:
   stage: test
+  extends: [.changes:backend-test]
   image: rust:1.88-slim-bookworm
   variables:
     CARGO_HOME: $CI_PROJECT_DIR/.cargo
@@ -211,19 +294,12 @@ backend:test:
     - cargo test -p nexora-types --locked
     - git config --global --add safe.directory "$CI_PROJECT_DIR"
     - git diff --exit-code -- shared/nexora-types/bindings
-  rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - changes:
-        - backend/**/*
-        - shared/nexora-types/**/*
-        - Cargo.toml
-        - Cargo.lock
-        - .gitlab-ci.yml
 
 # The desktop app's Rust side: local SQLite, sync dirty-tracking, LAN crypto,
 # OAuth callback. Needs the webkit/gtk headers Tauri links against.
 app:rust-test:
   stage: test
+  extends: [.changes:app-rust]
   image: rust:1.88-bookworm
   variables:
     CARGO_HOME: $CI_PROJECT_DIR/.cargo
@@ -239,19 +315,12 @@ app:rust-test:
         libayatana-appindicator3-dev librsvg2-dev > /dev/null
   script:
     - cargo test -p nexora-app --locked --lib
-  rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - changes:
-        - app/src-tauri/**/*
-        - shared/nexora-types/**/*
-        - Cargo.toml
-        - Cargo.lock
-        - .gitlab-ci.yml
 
 # Validates nginx.conf before deploy instead of on the server after it.
 # Upstream hostnames must resolve and the TLS files must exist for `nginx -t`.
 nginx:config:
   stage: test
+  extends: [.changes:nginx]
   image: nginx:alpine
   script:
     - echo "127.0.0.1 backend frontend mosquitto" >> /etc/hosts
@@ -260,14 +329,10 @@ nginx:config:
     - openssl req -x509 -nodes -newkey rsa:2048 -subj /CN=ci -days 1
         -keyout /etc/nginx/certs/privkey.pem -out /etc/nginx/certs/fullchain.pem 2>/dev/null
     - nginx -t -c "$CI_PROJECT_DIR/nginx.conf"
-  rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - changes:
-        - nginx.conf
-        - .gitlab-ci.yml
 
 integration-runner:test:
   stage: test
+  extends: [.changes:integration-runner]
   image: python:3.12-slim
   variables:
     PIP_CACHE_DIR: $CI_PROJECT_DIR/.pip-cache
@@ -279,24 +344,15 @@ integration-runner:test:
     - cd backend/integration_runner
     - pip install -q -r requirements-dev.txt
     - python -m pytest -q
-  rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - changes:
-        - backend/integration_runner/**/*
-        - .gitlab-ci.yml
 
 # Host-side unit tests for firmware logic that doesn't need a board
 # (firmware/test/: the AUX cloud client's backoff + session-recovery rules).
 firmware:host-test:
   stage: test
+  extends: [.changes:firmware]
   image: gcc:13
   script:
     - firmware/test/run_host_tests.sh
-  rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - changes:
-        - firmware/**/*
-        - .gitlab-ci.yml
 
 # ── Deploy ────────────────────────────────────────────────────────────────────
 # Runs only on main. Requires these CI/CD variables (Settings → CI/CD → Variables):
@@ -315,16 +371,27 @@ firmware:host-test:
 deploy:production:
   stage: deploy
   image: alpine:3.20
+  # Each of these runs only when its paths changed. A build that didn't run
+  # leaves the server on that service's :production image (the last one main
+  # built). Never ship a commit whose tests fail.
   needs:
-    - build:backend
-    - build:frontend
-    - build:integration-runner
-    # Never ship a commit whose tests fail.
-    - backend:test
-    - integration-runner:test
+    - job: build:backend
+      optional: true
+    - job: build:frontend
+      optional: true
+    - job: build:integration-runner
+      optional: true
+    - job: backend:test
+      optional: true
+    - job: integration-runner:test
+      optional: true
     - job: frontend:typecheck
-      optional: true # only runs when frontend/ changed
-    - nginx:config
+      optional: true
+    - job: nginx:config
+      optional: true
+    # firmware/ is bind-mounted into the backend, which builds OTA images from it.
+    - job: firmware:host-test
+      optional: true
   before_script:
     - apk add --no-cache curl openssh-client
     - eval $(ssh-agent -s)
@@ -334,9 +401,11 @@ deploy:production:
   script:
     - *notify-ntfy
     - |
-      BACKEND_IMAGE="$CI_REGISTRY_IMAGE/backend:${CI_COMMIT_SHA}"
-      FRONTEND_IMAGE="$CI_REGISTRY_IMAGE/frontend:${CI_COMMIT_SHA}"
-      INTEGRATION_RUNNER_IMAGE="$CI_REGISTRY_IMAGE/integration-runner:${CI_COMMIT_SHA}"
+      # Set by the build jobs' dotenv reports when they ran.
+      BACKEND_IMAGE="${BACKEND_IMAGE:-$CI_REGISTRY_IMAGE/backend:production}"
+      FRONTEND_IMAGE="${FRONTEND_IMAGE:-$CI_REGISTRY_IMAGE/frontend:production}"
+      INTEGRATION_RUNNER_IMAGE="${INTEGRATION_RUNNER_IMAGE:-$CI_REGISTRY_IMAGE/integration-runner:production}"
+      echo "Deploying $BACKEND_IMAGE, $FRONTEND_IMAGE, $INTEGRATION_RUNNER_IMAGE"
       DEPLOY_DIR="$DEPLOY_PATH"
       REGISTRY_PASSWORD_B64="$(printf '%s' "$CI_REGISTRY_PASSWORD" | base64 | tr -d '\n')"
       ssh "$DEPLOY_USER@$DEPLOY_HOST" \
@@ -388,8 +457,20 @@ deploy:production:
         Pipeline: ${CI_PIPELINE_URL}" \
         "high" \
         "rocket" || echo "Phone notification failed; continuing."
+  # Only when something the server runs or mounts changed (docs, the desktop
+  # app and tooling don't need a deploy).
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
+      changes:
+        - backend/**/*
+        - frontend/**/*
+        - shared/ui/**/*
+        - firmware/**/*
+        - mosquitto/**/*
+        - scripts/**/*
+        - nginx.conf
+        - docker-compose.yml
+        - .gitlab-ci.yml
   environment:
     name: production
 
