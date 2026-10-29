@@ -307,6 +307,19 @@ diesel::joinable!(presence_people -> users (user_id));
 diesel::joinable!(lan_neighbors -> users (user_id));
 diesel::joinable!(presence_scanners -> managed_devices (device_id));
 
+diesel::table! {
+    email_codes (id) {
+        id -> Text,
+        email -> Text,
+        purpose -> Text,
+        code_hash -> Text,
+        attempts -> Integer,
+        created_at -> Timestamp,
+        expires_at -> Timestamp,
+        consumed_at -> Nullable<Timestamp>,
+    }
+}
+
 diesel::allow_tables_to_appear_in_same_query!(
     automation_settings,
     automations,
@@ -316,6 +329,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     device_health,
     device_sketch,
     device_states,
+    email_codes,
     firmware_builds,
     health_issues,
     integration_devices,

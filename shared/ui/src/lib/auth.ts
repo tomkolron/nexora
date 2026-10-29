@@ -91,26 +91,55 @@ async function clearApiCache() {
   await mutate(() => true, undefined, { revalidate: false });
 }
 
+/** Keeps the session (and device token) a sign-in, sign-up or password reset returned. */
+async function adoptSignIn(res: { data: SessionResponse }) {
+  rememberDeviceToken(res.data.user.email, res.data.device_token);
+  await adoptSession(res.data.token);
+  await clearApiCache();
+}
+
 export async function loginWithPassword(email: string, password: string): Promise<void> {
   const res = await api.post<SessionResponse>('/auth/login', {
     email: email.trim(),
     password,
     device_token: deviceTokenFor(email.trim().toLowerCase()),
   });
-  rememberDeviceToken(res.data.user.email, res.data.device_token);
-  await adoptSession(res.data.token);
-  await clearApiCache();
+  await adoptSignIn(res);
 }
 
-export async function signupWithPassword(name: string, email: string, password: string): Promise<void> {
+/**
+ * Step one of sign-up: the server emails a code to `email`. Resolves to
+ * `'none'` when the server doesn't verify addresses (email isn't set up
+ * there), in which case `signupWithPassword` needs no code.
+ */
+export async function startSignup(email: string): Promise<'email' | 'none'> {
+  const res = await api.post<{ verification?: string }>('/auth/signup/start', { email: email.trim() });
+  return res.data.verification === 'none' ? 'none' : 'email';
+}
+
+export async function signupWithPassword(name: string, email: string, password: string, code?: string): Promise<void> {
   const res = await api.post<SessionResponse>('/auth/signup', {
     name: name.trim() || undefined,
     email: email.trim(),
     password,
+    code: code?.trim() || undefined,
   });
-  rememberDeviceToken(res.data.user.email, res.data.device_token);
-  await adoptSession(res.data.token);
-  await clearApiCache();
+  await adoptSignIn(res);
+}
+
+/** Emails a reset code if `email` has an account (the answer is the same either way). */
+export async function requestPasswordReset(email: string): Promise<void> {
+  await api.post('/auth/password/forgot', { email: email.trim() });
+}
+
+/** Sets a new password with the emailed code, signs out every other session and signs in here. */
+export async function resetPassword(email: string, code: string, newPassword: string): Promise<void> {
+  const res = await api.post<SessionResponse>('/auth/password/reset', {
+    email: email.trim(),
+    code: code.trim(),
+    new_password: newPassword,
+  });
+  await adoptSignIn(res);
 }
 
 /**

@@ -71,7 +71,7 @@ export default function WebLocalFirstInit() {
     };
   }, []);
 
-  const isPublicRoute = pathname === '/login' || pathname === '/signup' || pathname === '/download' || pathname.startsWith('/releases');
+  const isPublicRoute = pathname === '/login' || pathname === '/signup' || pathname === '/reset-password' || pathname === '/download' || pathname.startsWith('/releases');
   return isPublicRoute ? null : <WebSyncEventListener runSyncRef={runSyncRef} />;
 }
 

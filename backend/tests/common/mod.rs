@@ -49,6 +49,9 @@ pub struct Ctx {
     pub pool: DbPool,
     /// Shared with the app so tests can plant link intents / completions.
     pub links: actix_web::web::Data<nexora::users::google_link::GoogleLinks>,
+    /// Emails the app "sent" (see `Ctx::with_email_off` for a server without email).
+    pub mailer: actix_web::web::Data<nexora::email::Mailer>,
+    pub outbox: std::sync::Arc<std::sync::Mutex<Vec<nexora::email::Email>>>,
     pub mqtt: AsyncClient,
     // Kept alive so publishes queue instead of failing; never polled, so
     // nothing reaches a broker.
@@ -73,15 +76,50 @@ impl Ctx {
             .unwrap()
             .run_pending_migrations(MIGRATIONS)
             .unwrap();
+        let (mailer, outbox) = nexora::email::Mailer::capture();
         let (mqtt, eventloop) =
             AsyncClient::new(MqttOptions::new("nexora-test", "127.0.0.1", 1), 10_000);
         Ctx {
             pool,
             links: actix_web::web::Data::new(nexora::users::google_link::GoogleLinks::new()),
+            mailer: actix_web::web::Data::new(mailer),
+            outbox,
             mqtt,
             _eventloop: eventloop,
             db_path,
         }
+    }
+
+    /// A server with email off: sign-up takes no code, reset is unavailable.
+    pub fn with_email_off(mut self) -> Self {
+        self.mailer = actix_web::web::Data::new(nexora::email::Mailer::Disabled);
+        self
+    }
+
+    /// Emails sent so far, oldest first.
+    pub fn sent(&self) -> Vec<nexora::email::Email> {
+        self.outbox.lock().unwrap().clone()
+    }
+
+    /// The six-digit code in the newest email to `to`, if it has one.
+    pub fn last_code(&self, to: &str) -> Option<String> {
+        let sent = self.sent();
+        let email = sent.iter().rev().find(|e| e.to == to)?;
+        email
+            .text
+            .split(|c: char| !c.is_ascii_digit())
+            .find(|w| w.len() == 6)
+            .map(str::to_string)
+    }
+
+    /// Moves every emailed code `secs` into the past (rate limits, expiry).
+    pub fn age_email_codes(&self, secs: i64) {
+        diesel::sql_query(format!(
+            "UPDATE email_codes SET created_at = datetime(created_at, '-{secs} seconds'), \
+             expires_at = datetime(expires_at, '-{secs} seconds')"
+        ))
+        .execute(&mut self.conn())
+        .unwrap();
     }
 
     pub fn conn(
@@ -141,6 +179,7 @@ macro_rules! app {
                     nexora::login_throttle::LoginThrottle::new(),
                 ))
                 .app_data($ctx.links.clone())
+                .app_data($ctx.mailer.clone())
                 // No per-IP governor here: tests share one peer address.
                 .service(actix_web::web::scope("/auth").configure(nexora::web::configure_auth))
                 .configure(nexora::web::configure_api),

@@ -5,6 +5,7 @@ pub mod commands;
 pub mod crypto;
 pub mod db;
 pub mod defaults;
+pub mod email;
 pub mod health;
 pub mod devices;
 pub mod integrations;

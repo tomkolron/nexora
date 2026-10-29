@@ -41,7 +41,8 @@ use crate::templates::{
 use crate::users::google_link::GoogleLinks;
 use crate::users::{
     change_password, complete_google_link, exchange_code, get_user_api, google_auth_callback,
-    google_auth_start, google_link_intent, login, revoke_sessions, signout, signup, update_profile,
+    forgot_password, google_auth_start, google_link_intent, login, reset_password, revoke_sessions,
+    signout, signup, signup_start, update_profile,
 };
 
 async fn health(pool: web::Data<DbPool>) -> HttpResponse {
@@ -72,6 +73,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     let pending_codes = web::Data::new(PendingCodes::new());
     let login_throttle = web::Data::new(LoginThrottle::new());
     let google_links = web::Data::new(GoogleLinks::new());
+    let mailer = web::Data::new(crate::email::Mailer::from_env());
 
     // Rate limit: max ~10 requests/minute per client IP on auth endpoints.
     let auth_governor = GovernorConfigBuilder::default()
@@ -197,6 +199,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
             .app_data(pending_codes.clone())
             .app_data(login_throttle.clone())
             .app_data(google_links.clone())
+            .app_data(mailer.clone())
             // Raw bodies (only firmware uploads take one): one app image, no more.
             .app_data(web::PayloadConfig::new(crate::ota::web::MAX_IMAGE_BYTES + 64 * 1024))
             // Auth — rate-limited per client IP (OAuth and password sign-in).
@@ -220,7 +223,10 @@ pub fn configure_auth(cfg: &mut web::ServiceConfig) {
         .route("/google/login", web::get().to(google_auth_start))
         .route("/google/signup", web::get().to(google_auth_start))
         .route("/google/callback", web::get().to(google_auth_callback))
+        .route("/signup/start", web::post().to(signup_start))
         .route("/signup", web::post().to(signup))
+        .route("/password/forgot", web::post().to(forgot_password))
+        .route("/password/reset", web::post().to(reset_password))
         .route("/login", web::post().to(login))
         .route("/signout", web::get().to(signout));
 }

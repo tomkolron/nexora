@@ -255,3 +255,48 @@
     padding: 32px 22px;
   }
 }
+
+.codeInput {
+  text-align: center;
+  font-family: var(--font-geist-mono, ui-monospace, monospace);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0.4em;
+  padding-left: calc(14px + 0.4em);
+}
+
+.labelRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.labelLink {
+  font-size: 13px;
+  font-weight: 600;
+  color: #b197fc;
+  text-decoration: none;
+  font-family: var(--font-onest, system-ui, sans-serif);
+}
+
+.labelLink:hover {
+  text-decoration: underline;
+}
+
+.notice {
+  margin: 0;
+  width: 100%;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #7ccf9a;
+  font-family: var(--font-onest, system-ui, sans-serif);
+  text-align: center;
+}
+
+.secondaryRow {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}

@@ -9,8 +9,9 @@ import { googleAuthOpensBrowser, startGoogleAuth } from '@/lib/googleAuth';
 import { isNative } from '@/lib/mobileSession';
 import {
   OAUTH_ERROR_MESSAGES, SIGNED_IN_EVENT, authErrorMessage, loginWithPassword, signupWithPassword,
-  takeReturnPath,
+  startSignup, takeReturnPath,
 } from '../lib/auth';
+import EmailCodeField from './EmailCodeField';
 import { PASSWORD_MAX_LENGTH, passwordProblem } from '../lib/passwordPolicy';
 import styles from './LoginSignup.module.css';
 
@@ -36,6 +37,10 @@ export default function LoginSignup({ mode = 'login' }: { mode?: AuthMode }) {
   const [submitting, setSubmitting] = useState(false);
   const [waitingForGoogle, setWaitingForGoogle] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  // Sign-up, step two: the code emailed to the address (when the server verifies addresses).
+  const [codeStep, setCodeStep] = useState(false);
+  const [code, setCode] = useState('');
 
   useEffect(() => {
     // TauriInit fires this when the Google code exchange fails.
@@ -65,35 +70,111 @@ export default function LoginSignup({ mode = 'login' }: { mode?: AuthMode }) {
     }
   };
 
+  /** Off to the app once a sign-in, or a sign-up, has succeeded. */
+  const goToApp = () => {
+    const next = takeReturnPath() ?? '/dashboard';
+    if (isNative()) {
+      window.dispatchEvent(new CustomEvent(SIGNED_IN_EVENT));
+      router.replace(next);
+    } else {
+      // Full navigation, like the Google redirect, so every provider starts
+      // from the new session.
+      window.location.href = next;
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
     setError(null);
-    if (!email.trim()) return setError('Enter your email address.');
-    if (!password) return setError('Enter your password.');
-    if (isSignup) {
-      const problem = passwordProblem(password, email);
-      if (problem) return setError(problem);
+    setNotice(null);
+    if (codeStep) {
+      if (code.length !== 6) return setError('Enter the 6-digit code from the email.');
+    } else {
+      if (!email.trim()) return setError('Enter your email address.');
+      if (!password) return setError('Enter your password.');
+      if (isSignup) {
+        const problem = passwordProblem(password, email);
+        if (problem) return setError(problem);
+      }
     }
     setSubmitting(true);
     try {
-      if (isSignup) await signupWithPassword(name, email, password);
-      else await loginWithPassword(email, password);
-      const next = takeReturnPath() ?? '/dashboard';
-      if (isNative()) {
-        window.dispatchEvent(new CustomEvent(SIGNED_IN_EVENT));
-        router.replace(next);
+      if (!isSignup) {
+        await loginWithPassword(email, password);
+      } else if (codeStep) {
+        await signupWithPassword(name, email, password, code);
+      } else if ((await startSignup(email)) === 'email') {
+        setCodeStep(true);
+        setCode('');
+        setSubmitting(false);
+        return;
       } else {
-        // Full navigation, like the Google redirect, so every provider starts
-        // from the new session.
-        window.location.href = next;
+        // This server doesn't verify addresses: sign up in one step.
+        await signupWithPassword(name, email, password);
       }
+      goToApp();
     } catch (err) {
       setError(authErrorMessage(err));
-      setPassword('');
+      // Sign-up keeps the password so a wrong code doesn't mean typing it again.
+      if (!isSignup) setPassword('');
       setSubmitting(false);
     }
   };
+
+  const resendCode = async () => {
+    if (busy) return;
+    setError(null);
+    setNotice(null);
+    setSubmitting(true);
+    try {
+      await startSignup(email);
+      setCode('');
+      setNotice('We sent a new code. Only the newest one works.');
+    } catch (err) {
+      setError(authErrorMessage(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const changeEmail = () => {
+    setCodeStep(false);
+    setCode('');
+    setError(null);
+    setNotice(null);
+  };
+
+  if (codeStep) {
+    return (
+      <div className={styles.root}>
+        <div className={styles.card}>
+          <div className={styles.logo}>
+            <NexoraLogo size="lg" />
+          </div>
+          <div className={styles.heading}>
+            <h1 className={styles.title}>Check your email</h1>
+            <p className={styles.description}>
+              We sent a 6-digit code to <strong>{email.trim()}</strong>. Enter it to finish creating your account.
+            </p>
+          </div>
+          <form className={styles.form} onSubmit={handleSubmit} noValidate>
+            <EmailCodeField value={code} onChange={setCode} disabled={busy} autoFocus />
+            {error && <p className={styles.error} role="alert">{error}</p>}
+            {notice && <p className={styles.notice} role="status">{notice}</p>}
+            <button type="submit" className={styles.primary} disabled={busy} aria-busy={submitting}>
+              {submitting ? 'Working…' : 'Create account'}
+            </button>
+          </form>
+          <div className={styles.secondaryRow}>
+            <button type="button" className={styles.linkButton} onClick={resendCode} disabled={busy}>Send a new code</button>
+            <button type="button" className={styles.linkButton} onClick={changeEmail} disabled={busy}>Use a different email</button>
+          </div>
+          <p className={styles.hint}>Can’t find it? Check your spam folder. The code expires in 10 minutes.</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={styles.root}>
@@ -149,7 +230,10 @@ export default function LoginSignup({ mode = 'login' }: { mode?: AuthMode }) {
             />
           </div>
           <div className={styles.field}>
-            <label className={styles.label} htmlFor="auth-password">Password</label>
+            <div className={styles.labelRow}>
+              <label className={styles.label} htmlFor="auth-password">Password</label>
+              {!isSignup && <NextLink href="/reset-password" className={styles.labelLink}>Forgot password?</NextLink>}
+            </div>
             <div className={styles.inputWrap}>
               <input
                 id="auth-password" className={styles.input}
@@ -174,8 +258,8 @@ export default function LoginSignup({ mode = 'login' }: { mode?: AuthMode }) {
 
           <button type="submit" className={styles.primary} disabled={busy} aria-busy={submitting}>
             {submitting
-              ? (isSignup ? 'Creating account…' : 'Signing in…')
-              : (isSignup ? 'Create account' : 'Sign in')}
+              ? (isSignup ? 'Continuing…' : 'Signing in…')
+              : (isSignup ? 'Continue' : 'Sign in')}
           </button>
         </form>
 
