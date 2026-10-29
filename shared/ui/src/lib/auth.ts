@@ -23,6 +23,8 @@ type SessionResponse = {
   token: string;
   user: { id: string; name: string; email: string };
   device_token?: string;
+  /** "Remember this device for 2 weeks" (see rememberTrustedToken). */
+  trusted_token?: string;
 };
 
 /** The server's user-facing message for a failed auth request. */
@@ -82,6 +84,30 @@ function rememberDeviceToken(email: string, token: string | undefined) {
 
 const deviceTokenFor = (email: string) => (isNative() ? deviceTokens()[email] : undefined);
 
+// "Remember this device for 2 weeks": a password sign-in from here skips the
+// emailed code until it expires. A credential, unlike the device token: the
+// web app gets it as an httpOnly cookie; the native app keeps it here.
+const TRUSTED_TOKEN_KEY = 'nexora:trusted-tokens';
+
+function trustedTokens(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(TRUSTED_TOKEN_KEY) ?? '{}') as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+function rememberTrustedToken(email: string, token: string | undefined) {
+  if (!isNative() || !token) return;
+  try {
+    localStorage.setItem(TRUSTED_TOKEN_KEY, JSON.stringify({ ...trustedTokens(), [email]: token }));
+  } catch {
+    /* storage unavailable: the code is just asked for again */
+  }
+}
+
+const trustedTokenFor = (email: string) => (isNative() ? trustedTokens()[email] : undefined);
+
 async function adoptSession(token: string) {
   if (isNative()) await storeSessionToken(token);
 }
@@ -94,17 +120,41 @@ async function clearApiCache() {
 /** Keeps the session (and device token) a sign-in, sign-up or password reset returned. */
 async function adoptSignIn(res: { data: SessionResponse }) {
   rememberDeviceToken(res.data.user.email, res.data.device_token);
+  rememberTrustedToken(res.data.user.email, res.data.trusted_token);
   await adoptSession(res.data.token);
   await clearApiCache();
 }
 
-export async function loginWithPassword(email: string, password: string): Promise<void> {
-  const res = await api.post<SessionResponse>('/auth/login', {
+/** The second step of a sign-in: the code emailed to the account. */
+export type LoginChallenge = { challenge: string };
+
+/**
+ * Signs in with a password. Resolves to `null` when signed in, or to a
+ * challenge when this device isn't remembered and the server emailed a code
+ * (finish with `verifyLoginCode`). `remember` asks to skip the code on this
+ * device for two weeks.
+ */
+export async function loginWithPassword(email: string, password: string, remember = false): Promise<LoginChallenge | null> {
+  const key = email.trim().toLowerCase();
+  const res = await api.post<SessionResponse | { verification: 'email_code'; challenge: string }>('/auth/login', {
     email: email.trim(),
     password,
-    device_token: deviceTokenFor(email.trim().toLowerCase()),
+    remember,
+    device_token: deviceTokenFor(key),
+    trusted_token: trustedTokenFor(key),
   });
+  if (res.status === 202 && 'challenge' in res.data) return { challenge: res.data.challenge };
+  await adoptSignIn(res as { data: SessionResponse });
+  return null;
+}
+
+export async function verifyLoginCode(challenge: LoginChallenge, code: string, remember: boolean): Promise<void> {
+  const res = await api.post<SessionResponse>('/auth/login/verify', { challenge: challenge.challenge, code, remember });
   await adoptSignIn(res);
+}
+
+export async function resendLoginCode(challenge: LoginChallenge): Promise<void> {
+  await api.post('/auth/login/resend', { challenge: challenge.challenge });
 }
 
 /**

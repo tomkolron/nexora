@@ -106,6 +106,29 @@ pub fn password_reset_code(to: &str, code: &str, ttl_secs: i64) -> Email {
     }
 }
 
+pub fn login_code(to: &str, code: &str, ttl_secs: i64) -> Email {
+    let m = mins(ttl_secs);
+    Email {
+        to: to.to_string(),
+        subject: format!("{code} is your Nexora sign-in code"),
+        text: format!(
+            "Your Nexora sign-in code is {code}.\n\n\
+             Someone signed in to your account with your password from a new device. Enter the code there to finish \
+             signing in. It expires in {m} minutes.\n\n\
+             If this wasn't you, change your password now: whoever it was knows it, but can't get in without this code."
+        ),
+        html: layout(
+            "Your sign-in code",
+            &format!(
+                "Enter this code to finish signing in to Nexora on a new device.{}\
+                 It expires in {m} minutes.<br><br><b>If this wasn't you</b>, change your password now: \
+                 whoever it was knows it, but can't get in without this code.",
+                code_block(code)
+            ),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
