@@ -28,6 +28,9 @@ struct World {
     build: String,
     automation: String,
     person: String,
+    /// Someone A invited into A's home, and an invite still pending.
+    member: String,
+    invite: String,
 }
 
 impl World {
@@ -42,6 +45,8 @@ impl World {
             .replace("{build}", &self.build)
             .replace("{automation}", &self.automation)
             .replace("{person}", &self.person)
+            .replace("{member}", &self.member)
+            .replace("{invite}", &self.invite)
     }
 
     /// Strings that must never appear in a response to B.
@@ -57,6 +62,8 @@ impl World {
             &self.build,
             &self.automation,
             &self.person,
+            &self.member,
+            &self.invite,
             "A-room",
             "A-lamp",
             "A-device",
@@ -200,7 +207,20 @@ async fn seed<S: Svc<B>, B: MessageBody>(ctx: &Ctx, app: &S) -> World {
         .unwrap()
         .to_string();
 
+    let carol = ctx.user("carol");
+    let token = ok(app, "POST", "/home/invites", As::Bearer(&a), json!({"role": "member"})).await["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ok(app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&carol), Value::Null).await;
+    let invite = ok(app, "POST", "/home/invites", As::Bearer(&a), json!({"role": "guest"})).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
     World {
+        member: carol.id,
+        invite,
         a,
         b,
         room,
@@ -231,6 +251,8 @@ async fn fingerprint<S: Svc<B>, B: MessageBody>(app: &S, w: &World) -> String {
         "/automations".to_string(),
         "/automations/settings".to_string(),
         "/presence/people".to_string(),
+        "/home/members".to_string(),
+        "/home/invites".to_string(),
     ] {
         let (status, mut json) = send(app, "GET", &uri, who, None).await;
         if let Some(obj) = json.as_object_mut() {
@@ -577,6 +599,30 @@ static ROUTES: &[Route] = &[
         "/automations/{id}/run",
         "/automations/{automation}/run",
         Authed
+    ),
+    r!("GET", "/home/members", "/home/members", Authed),
+    r!(
+        "PUT",
+        "/home/members/{user_id}",
+        "/home/members/{member}",
+        Authed,
+        || json!({"role": "guest"})
+    ),
+    r!("DELETE", "/home/members/{user_id}", "/home/members/{member}", Authed),
+    r!("GET", "/home/invites", "/home/invites", Authed),
+    r!("POST", "/home/invites", "/home/invites", Authed, || json!({"role": "member"})),
+    r!("DELETE", "/home/invites/{id}", "/home/invites/{invite}", Authed),
+    r!(
+        "GET",
+        "/invites/{token}",
+        "/invites/x",
+        Unauthed("public preview; the token is the secret (tests/shared_homes.rs)")
+    ),
+    r!(
+        "POST",
+        "/invites/{token}/accept",
+        "/invites/x/accept",
+        Unauthed("holding the link is the invitation (tests/shared_homes.rs)")
     ),
     r!("GET", "/presence/people", "/presence/people", Authed),
     r!(

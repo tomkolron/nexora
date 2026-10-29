@@ -12,13 +12,13 @@ use super::models::{
 };
 use super::sidecar;
 use crate::db::{DbPool, db_conn};
-use crate::users::require_auth;
+use crate::homes::require_home;
 
 // ── List available plugins (from sidecar) ────────────────────────────────────
 
 pub async fn list_plugins_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    if let Err(r) = require_auth(&req, conn) {
+    if let Err(r) = require_home(&req, conn) {
         return r;
     }
     match sidecar::list_plugins().await {
@@ -34,11 +34,11 @@ pub async fn list_plugins_api(pool: web::Data<DbPool>, req: HttpRequest) -> Http
 
 pub async fn list_integrations_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    match list_integrations(conn, &user.id) {
+    match list_integrations(conn, &home.home_id) {
         Ok(rows) => HttpResponse::Ok().json(
             rows.into_iter()
                 .map(IntegrationSummary::from)
@@ -59,10 +59,13 @@ pub async fn create_integration_api(
     body: web::Json<CreateIntegrationBody>,
 ) -> HttpResponse {
     let mut conn = db_conn!(pool);
-    let user = match require_auth(&req, &mut conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, &mut conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
     // Don't hold a pooled connection across the sidecar calls below.
     drop(conn);
 
@@ -73,7 +76,7 @@ pub async fn create_integration_api(
 
     let mut config = body.config.clone();
     // Always strip any caller-supplied bridge_user_id to prevent impersonation,
-    // then inject the authenticated user's own ID when a bridge device is configured.
+    // then inject the home's ID when a bridge device is configured.
     if let Some(obj) = config.as_object_mut() {
         obj.remove("bridge_user_id");
     }
@@ -83,7 +86,8 @@ pub async fn create_integration_api(
         .map(|s| !s.is_empty())
         .unwrap_or(false)
     {
-        config["bridge_user_id"] = serde_json::Value::String(user.id.clone());
+        // The bridge ESP32 talks on the home's topics (it logs in as the owner).
+        config["bridge_user_id"] = serde_json::Value::String(home.home_id.clone());
     }
 
     // Validate credentials via sidecar before saving
@@ -97,7 +101,7 @@ pub async fn create_integration_api(
         if let Err(e) = create_integration(
             &mut conn,
             &id,
-            &user.id,
+            &home.home_id,
             &body.kind,
             name,
             &config.to_string(),
@@ -131,12 +135,15 @@ pub async fn delete_integration_api(
     path: web::Path<String>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
     let id = path.into_inner();
-    match delete_integration(conn, &id, &user.id) {
+    match delete_integration(conn, &id, &home.home_id) {
         Ok(_) => HttpResponse::Ok().finish(),
         Err(e) => {
             log::error!("{e}");
@@ -153,13 +160,13 @@ pub async fn list_integration_devices_api(
     path: web::Path<String>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
     let integration_id = path.into_inner();
 
-    match get_integration(conn, &integration_id, &user.id) {
+    match get_integration(conn, &integration_id, &home.home_id) {
         Ok(None) => return HttpResponse::NotFound().finish(),
         Err(e) => {
             log::error!("{e}");
@@ -169,7 +176,10 @@ pub async fn list_integration_devices_api(
     }
 
     match list_integration_devices(conn, &integration_id) {
-        Ok(rows) => HttpResponse::Ok().json(rows),
+        Ok(mut rows) => {
+            rows.retain(|d| home.integration_device_level(&d.id, d.room_id.as_deref()).visible());
+            HttpResponse::Ok().json(rows)
+        },
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -187,11 +197,14 @@ pub async fn sync_integration_api(
     let integration_id = path.into_inner();
     let integration = {
         let mut conn = db_conn!(pool);
-        let user = match require_auth(&req, &mut conn) {
-            Ok(u) => u,
+        let home = match require_home(&req, &mut conn) {
+            Ok(h) => h,
             Err(r) => return r,
         };
-        match get_integration(&mut conn, &integration_id, &user.id) {
+        if let Err(r) = home.require_manage() {
+            return r;
+        }
+        match get_integration(&mut conn, &integration_id, &home.home_id) {
             Ok(None) => return HttpResponse::NotFound().finish(),
             Err(e) => {
                 log::error!("{e}");
@@ -228,13 +241,16 @@ pub async fn assign_device_room_api(
     body: web::Json<AssignRoomBody>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
     let (integration_id, external_id) = path.into_inner();
 
-    match get_integration(conn, &integration_id, &user.id) {
+    match get_integration(conn, &integration_id, &home.home_id) {
         Ok(None) => return HttpResponse::NotFound().finish(),
         Err(e) => {
             log::error!("{e}");
@@ -248,7 +264,7 @@ pub async fn assign_device_room_api(
         use crate::schema::templates;
         use diesel::prelude::*;
         let owned: bool = templates::table
-            .filter(templates::id.eq(rid).and(templates::user_id.eq(&user.id)))
+            .filter(templates::id.eq(rid).and(templates::user_id.eq(&home.home_id)))
             .count()
             .get_result::<i64>(conn)
             .map(|c| c > 0)
@@ -274,12 +290,15 @@ pub async fn list_all_integration_devices_api(
     req: HttpRequest,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    match list_all_integration_devices_for_user(conn, &user.id) {
-        Ok(rows) => HttpResponse::Ok().json(rows),
+    match list_all_integration_devices_for_user(conn, &home.home_id) {
+        Ok(mut rows) => {
+            rows.retain(|d| home.integration_device_level(&d.id, d.room_id.as_deref()).visible());
+            HttpResponse::Ok().json(rows)
+        },
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -296,12 +315,15 @@ pub async fn reorder_room_integration_devices_api(
     body: web::Json<ReorderDevicesBody>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
     let room_id = path.into_inner();
-    match reorder_integration_devices_for_user(conn, &user.id, &room_id, &body.ids) {
+    match reorder_integration_devices_for_user(conn, &home.home_id, &room_id, &body.ids) {
         Ok(_) => HttpResponse::NoContent().finish(),
         Err(diesel::result::Error::NotFound) => HttpResponse::Forbidden().finish(),
         Err(e) => {
@@ -319,8 +341,8 @@ pub async fn list_room_integration_devices_api(
     path: web::Path<String>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
     let room_id = path.into_inner();
@@ -331,17 +353,20 @@ pub async fn list_room_integration_devices_api(
         .filter(
             templates::id
                 .eq(&room_id)
-                .and(templates::user_id.eq(&user.id)),
+                .and(templates::user_id.eq(&home.home_id)),
         )
         .count()
         .get_result::<i64>(conn)
         .map(|c| c > 0)
         .unwrap_or(false);
-    if !exists {
+    if !exists || !home.room_level(&room_id).visible() {
         return HttpResponse::NotFound().finish();
     }
     match list_integration_devices_for_room(conn, &room_id) {
-        Ok(rows) => HttpResponse::Ok().json(rows),
+        Ok(mut rows) => {
+            rows.retain(|d| home.integration_device_level(&d.id, d.room_id.as_deref()).visible());
+            HttpResponse::Ok().json(rows)
+        },
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -358,13 +383,13 @@ pub async fn send_device_command_api(
     body: web::Json<SendCommandBody>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
     let (integration_id, external_id) = path.into_inner();
 
-    let integration = match get_integration(conn, &integration_id, &user.id) {
+    let integration = match get_integration(conn, &integration_id, &home.home_id) {
         Ok(None) => return HttpResponse::NotFound().finish(),
         Err(e) => {
             log::error!("{e}");
@@ -372,6 +397,30 @@ pub async fn send_device_command_api(
         }
         Ok(Some(i)) => i,
     };
+
+    if !home.unrestricted() {
+        use crate::schema::integration_devices as idev;
+        use diesel::prelude::*;
+        let device: Option<(String, Option<String>)> = match idev::table
+            .filter(idev::integration_id.eq(&integration_id))
+            .filter(idev::external_id.eq(&external_id))
+            .select((idev::id, idev::room_id))
+            .first(conn)
+            .optional()
+        {
+            Ok(d) => d,
+            Err(e) => {
+                log::error!("{e}");
+                return HttpResponse::InternalServerError().finish();
+            }
+        };
+        let allowed = device.is_some_and(|(id, room)| {
+            home.integration_device_level(&id, room.as_deref()) == crate::homes::Level::Control
+        });
+        if !allowed {
+            return crate::homes::forbidden(crate::homes::NOT_ALLOWED_DEVICE);
+        }
+    }
 
     let cfg: serde_json::Value = serde_json::from_str(&integration.config).unwrap_or_default();
 

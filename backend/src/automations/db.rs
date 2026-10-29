@@ -270,6 +270,13 @@ pub fn create_person(conn: &mut SqliteConnection, user_id: &str, name: &str, mac
     presence_people::table.find(&id).select(Person::as_select()).first(conn)
 }
 
+/// Links a person to a home member (or unlinks with `None`).
+pub fn set_person_member(conn: &mut SqliteConnection, id: &str, user_id: &str, member: Option<&str>) -> QueryResult<usize> {
+    diesel::update(presence_people::table.filter(presence_people::id.eq(id).and(presence_people::user_id.eq(user_id))))
+        .set(presence_people::member_user_id.eq(member))
+        .execute(conn)
+}
+
 pub fn update_person(conn: &mut SqliteConnection, id: &str, user_id: &str, name: &str, mac: &str) -> QueryResult<usize> {
     diesel::update(presence_people::table.filter(presence_people::id.eq(id).and(presence_people::user_id.eq(user_id))))
         .set((

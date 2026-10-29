@@ -3,7 +3,8 @@ use serde::Deserialize;
 
 use super::db::get_sensor_readings;
 use crate::db::{DbPool, db_conn};
-use crate::users::{db::get_user_by_id_and_mqtt_secret, require_auth};
+use crate::homes::require_home;
+use crate::users::db::get_user_by_id_and_mqtt_secret;
 
 // ── MQTT auth endpoints (called by mosquitto-go-auth plugin) ──────────────────
 
@@ -70,13 +71,81 @@ pub async fn mqtt_superuser_api(body: web::Json<MqttSuperuserRequest>) -> HttpRe
     }
 }
 
-pub async fn mqtt_acl_api(body: web::Json<MqttAclRequest>) -> HttpResponse {
-    // Allow if the topic starts with home/{username}/
-    let allowed_prefix = format!("home/{}/", body.username);
-    if body.topic.starts_with(&allowed_prefix) {
-        HttpResponse::Ok().finish()
+pub async fn mqtt_acl_api(pool: web::Data<DbPool>, body: web::Json<MqttAclRequest>) -> HttpResponse {
+    // A user's own home (and its devices, which log in as the owner).
+    let own_prefix = format!("home/{}/", body.username);
+    if body.topic.starts_with(&own_prefix) {
+        return HttpResponse::Ok().finish();
+    }
+    // Members of a shared home: its topics, within their limits.
+    let conn = &mut db_conn!(pool);
+    match member_acl(conn, &body.username, &body.topic, body.acc.unwrap_or(1)) {
+        Ok(true) => HttpResponse::Ok().finish(),
+        Ok(false) => HttpResponse::Unauthorized().finish(),
+        Err(e) => {
+            log::error!("[mqtt] acl check failed: {e}");
+            HttpResponse::Unauthorized().finish()
+        }
+    }
+}
+
+/// What a member of someone else's home may do on `topic` (`acc`: 1 read,
+/// 2 write, 3 read+write, 4 subscribe).
+///
+/// Admins get the whole home. Members and guests may subscribe anywhere in
+/// it: the broker checks read access again for every message it delivers, so
+/// a hidden device's topics never reach them. They may only publish commands
+/// (`…_cmd`) to devices they control, liveness pings to devices they can
+/// see, and the app's own connection probe.
+pub fn member_acl(
+    conn: &mut diesel::SqliteConnection,
+    username: &str,
+    topic: &str,
+    acc: i32,
+) -> diesel::QueryResult<bool> {
+    use crate::homes::{Access, Level, Role};
+    let Some(m) = crate::homes::db::membership(conn, username)? else {
+        return Ok(false);
+    };
+    let Some(rest) = topic.strip_prefix(&format!("home/{}/", m.home_id)) else {
+        return Ok(false);
+    };
+    let role = Role::parse_member(&m.role).unwrap_or(Role::Guest);
+    if role.can_manage() {
+        return Ok(true);
+    }
+    if acc == 4 {
+        return Ok(true);
+    }
+    let access = Access::from_rules(crate::homes::db::access_rules(conn, username)?);
+    let device = rest.strip_prefix("devices/").and_then(|r| r.split_once('/'));
+    let mut level_of = |device_id: &str| -> diesel::QueryResult<Level> {
+        if access.is_empty() {
+            return Ok(Level::Control);
+        }
+        let room = crate::templates::db::get_managed_device(conn, device_id, &m.home_id)?
+            .and_then(|d| d.template_id);
+        Ok(access.device(device_id, room.as_deref()))
+    };
+    let write = acc == 2 || acc == 3;
+    if !write {
+        return match device {
+            Some((id, _)) => Ok(level_of(id)?.visible()),
+            None => Ok(true),
+        };
+    }
+    if rest == "app/probe" {
+        return Ok(true);
+    }
+    let Some((id, sub)) = device else {
+        return Ok(false);
+    };
+    if sub == "ping" {
+        Ok(level_of(id)?.visible())
+    } else if sub.ends_with("_cmd") {
+        Ok(level_of(id)? == Level::Control)
     } else {
-        HttpResponse::Unauthorized().finish()
+        Ok(false)
     }
 }
 
@@ -96,18 +165,28 @@ pub async fn get_readings_api(
     query: web::Query<ReadingsQuery>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
     let device_id = path.into_inner();
+    // Readings of a device this member can't see are hidden like the device.
+    if !home.unrestricted() {
+        let room = crate::templates::db::get_managed_device(conn, &device_id, &home.home_id)
+            .ok()
+            .flatten()
+            .and_then(|d| d.template_id);
+        if !home.device_level(&device_id, room.as_deref()).visible() {
+            return HttpResponse::NotFound().finish();
+        }
+    }
     let since = query.since.as_deref().and_then(|s| {
         chrono::DateTime::parse_from_rfc3339(s)
             .ok()
             .map(|dt| dt.naive_utc())
     });
     let limit = query.limit.unwrap_or(5000).min(5000);
-    match get_sensor_readings(conn, &user.id, &device_id, &query.topic, since, limit) {
+    match get_sensor_readings(conn, &home.home_id, &device_id, &query.topic, since, limit) {
         Ok(rows) => HttpResponse::Ok().json(rows),
         Err(e) => {
             log::error!("{e}");

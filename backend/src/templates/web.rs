@@ -13,7 +13,7 @@ use super::db::{
 use crate::db::{DbPool, db_conn};
 use crate::devices::db::get_device_states_for_device;
 use crate::sync::notify::publish_sync_available;
-use crate::users::require_auth;
+use crate::homes::require_home;
 use crate::sync::db::record_tombstone;
 use chrono::Utc;
 
@@ -102,12 +102,15 @@ fn reject_foreign_room(
 
 pub async fn list_templates_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    match list_templates(conn, &user.id) {
-        Ok(ts) => HttpResponse::Ok().json(ts),
+    match list_templates(conn, &home.home_id) {
+        Ok(mut ts) => {
+            ts.retain(|t| home.room_level(&t.id).visible());
+            HttpResponse::Ok().json(ts)
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -122,13 +125,16 @@ pub async fn create_template_api(
     body: web::Json<CreateTemplateBody>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    match create_template(conn, &user.id, &body.name) {
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
+    match create_template(conn, &home.home_id, &body.name) {
         Ok(t) => {
-            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::Created().json(t)
         }
         Err(e) => {
@@ -145,13 +151,16 @@ pub async fn reorder_templates_api(
     body: web::Json<ReorderTemplatesBody>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    match reorder_home(conn, &user.id, &body.ids) {
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
+    match reorder_home(conn, &home.home_id, &body.ids) {
         Ok(()) => {
-            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::NoContent().finish()
         }
         Err(e) => {
@@ -178,12 +187,12 @@ pub async fn set_template_hidden_api(
     use crate::schema::users;
     use diesel::prelude::*;
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
     let id = path.into_inner();
-    match super::db::get_template(conn, &id, &user.id) {
+    match super::db::get_template(conn, &id, &home.home_id) {
         Ok(Some(_)) => {}
         Ok(None) => return HttpResponse::NotFound().finish(),
         Err(e) => {
@@ -191,13 +200,13 @@ pub async fn set_template_hidden_api(
             return HttpResponse::InternalServerError().finish();
         }
     }
-    let mut ids = user.hidden_rooms();
+    let mut ids = home.user.hidden_rooms();
     ids.retain(|x| x != &id);
     if body.hidden {
         ids.push(id);
     }
     let json = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into());
-    match diesel::update(users::table.find(&user.id)).set(users::hidden_room_ids.eq(&json)).execute(conn) {
+    match diesel::update(users::table.find(&home.user.id)).set(users::hidden_room_ids.eq(&json)).execute(conn) {
         Ok(_) => HttpResponse::Ok().json(json!({ "hidden_room_ids": ids })),
         Err(e) => {
             log::error!("{e}");
@@ -212,16 +221,24 @@ pub async fn get_template_api(
     path: web::Path<String>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
     let id = path.into_inner();
-    match get_template(conn, &id, &user.id) {
-        Ok(Some(t)) => {
+    match get_template(conn, &id, &home.home_id) {
+        Ok(Some(t)) if home.room_level(&t.id).visible() => {
             let components = list_components(conn, &t.id).unwrap_or_default();
+            let components = match home.visible_components(conn, components) {
+                Ok(c) => c,
+                Err(e) => {
+                    log::error!("{e}");
+                    return HttpResponse::InternalServerError().finish();
+                }
+            };
             HttpResponse::Ok().json(json!({ "template": t, "components": components }))
         }
+        Ok(Some(_)) => HttpResponse::NotFound().finish(),
         Ok(None) => HttpResponse::NotFound().finish(),
         Err(e) => {
             log::error!("{e}");
@@ -238,14 +255,17 @@ pub async fn update_template_api(
     body: web::Json<CreateTemplateBody>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    match update_template(conn, &path.into_inner(), &user.id, &body.name) {
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
+    match update_template(conn, &path.into_inner(), &home.home_id, &body.name) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {
-            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::NoContent().finish()
         }
         Err(e) => {
@@ -262,16 +282,19 @@ pub async fn delete_template_api(
     path: web::Path<String>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
     let template_id = path.into_inner();
     // delete_template unassigns attached devices + integration devices itself.
-    match delete_template(conn, &template_id, &user.id) {
+    match delete_template(conn, &template_id, &home.home_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {
-            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::NoContent().finish()
         }
         Err(e) => {
@@ -291,13 +314,16 @@ pub async fn create_component_api(
     body: web::Json<CreateComponentBody>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
     let template_id = path.into_inner();
     // Verify template belongs to user
-    match get_template(conn, &template_id, &user.id) {
+    match get_template(conn, &template_id, &home.home_id) {
         Ok(None) => return HttpResponse::NotFound().finish(),
         Err(e) => {
             log::error!("{e}");
@@ -320,7 +346,7 @@ pub async fn create_component_api(
         b.grid_h,
     ) {
         Ok(c) => {
-            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::Created().json(c)
         }
         Err(e) => {
@@ -338,13 +364,16 @@ pub async fn update_component_api(
     body: web::Json<UpdateComponentBody>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
     let component_id = path.into_inner();
     // Verify the component belongs to a template owned by this user.
-    match get_component_for_user(conn, &component_id, &user.id) {
+    match get_component_for_user(conn, &component_id, &home.home_id) {
         Ok(None) => return HttpResponse::NotFound().finish(),
         Err(e) => {
             log::error!("{e}");
@@ -368,7 +397,7 @@ pub async fn update_component_api(
     ) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {
-            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::NoContent().finish()
         }
         Err(e) => {
@@ -385,13 +414,16 @@ pub async fn delete_component_api(
     path: web::Path<String>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
     let component_id = path.into_inner();
     // Verify the component belongs to a template owned by this user.
-    match get_component_for_user(conn, &component_id, &user.id) {
+    match get_component_for_user(conn, &component_id, &home.home_id) {
         Ok(None) => return HttpResponse::NotFound().finish(),
         Err(e) => {
             log::error!("{e}");
@@ -402,11 +434,11 @@ pub async fn delete_component_api(
     match delete_component(conn, &component_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {
-            if let Err(e) = record_tombstone(conn, &user.id, "components", &component_id, Utc::now().naive_utc()) {
+            if let Err(e) = record_tombstone(conn, &home.home_id, "components", &component_id, Utc::now().naive_utc()) {
                 log::error!("{e}");
                 return HttpResponse::InternalServerError().finish();
             }
-            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::NoContent().finish()
         }
         Err(e) => {
@@ -420,12 +452,15 @@ pub async fn delete_component_api(
 
 pub async fn list_devices_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    match list_managed_devices(conn, &user.id) {
-        Ok(ds) => HttpResponse::Ok().json(ds),
+    match list_managed_devices(conn, &home.home_id) {
+        Ok(mut ds) => {
+            ds.retain(|d| home.device_level(&d.id, d.template_id.as_deref()).visible());
+            HttpResponse::Ok().json(ds)
+        }
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
@@ -440,16 +475,19 @@ pub async fn create_device_api(
     body: web::Json<CreateDeviceBody>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    if let Some(resp) = reject_foreign_room(conn, body.template_id.as_deref(), &user.id) {
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
+    if let Some(resp) = reject_foreign_room(conn, body.template_id.as_deref(), &home.home_id) {
         return resp;
     }
-    match create_managed_device(conn, &user.id, body.template_id.as_deref(), &body.name) {
+    match create_managed_device(conn, &home.home_id, body.template_id.as_deref(), &body.name) {
         Ok(d) => {
-            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::Created().json(d)
         }
         Err(e) => {
@@ -465,22 +503,22 @@ pub async fn get_device_api(
     path: web::Path<String>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
     let device_id = path.into_inner();
 
-    let device = match get_managed_device(conn, &device_id, &user.id) {
-        Ok(Some(d)) => d,
-        Ok(None) => return HttpResponse::NotFound().finish(),
+    let device = match get_managed_device(conn, &device_id, &home.home_id) {
+        Ok(Some(d)) if home.device_level(&d.id, d.template_id.as_deref()).visible() => d,
+        Ok(_) => return HttpResponse::NotFound().finish(),
         Err(e) => {
             log::error!("{e}");
             return HttpResponse::InternalServerError().finish();
         }
     };
 
-    let raw_states = get_device_states_for_device(conn, &user.id, &device.id).unwrap_or_default();
+    let raw_states = get_device_states_for_device(conn, &home.home_id, &device.id).unwrap_or_default();
     let prefix = format!("{}/", device.id);
     let states: HashMap<String, String> = raw_states
         .into_iter()
@@ -493,11 +531,18 @@ pub async fn get_device_api(
 
     match &device.template_id {
         Some(tid) => {
-            let template = match get_template(conn, tid, &user.id) {
+            let template = match get_template(conn, tid, &home.home_id) {
                 Ok(Some(t)) => t,
                 _ => return HttpResponse::InternalServerError().finish(),
             };
             let components = list_components(conn, &template.id).unwrap_or_default();
+            let components = match home.visible_components(conn, components) {
+                Ok(c) => c,
+                Err(e) => {
+                    log::error!("{e}");
+                    return HttpResponse::InternalServerError().finish();
+                }
+            };
             HttpResponse::Ok().json(json!({ "device": device, "template": template, "components": components, "states": states }))
         }
         None => HttpResponse::Ok().json(
@@ -514,23 +559,26 @@ pub async fn update_device_api(
     body: web::Json<UpdateDeviceBody>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    if let Some(resp) = reject_foreign_room(conn, body.template_id.as_deref(), &user.id) {
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
+    if let Some(resp) = reject_foreign_room(conn, body.template_id.as_deref(), &home.home_id) {
         return resp;
     }
     match update_managed_device(
         conn,
         &path.into_inner(),
-        &user.id,
+        &home.home_id,
         &body.name,
         body.template_id.as_deref(),
     ) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {
-            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::NoContent().finish()
         }
         Err(e) => {
@@ -547,13 +595,16 @@ pub async fn decommission_device_api(
     path: web::Path<String>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
     let device_id_str = path.into_inner();
     // Fetch device first so we have the user_id for the MQTT topic.
-    let device = match get_managed_device(conn, &device_id_str, &user.id) {
+    let device = match get_managed_device(conn, &device_id_str, &home.home_id) {
         Ok(Some(d)) => d,
         Ok(None) => return HttpResponse::NotFound().finish(),
         Err(e) => {
@@ -562,14 +613,14 @@ pub async fn decommission_device_api(
         }
     };
     // Publish nvs_clear so the device erases its NVS credentials and restarts.
-    let topic = format!("home/{}/devices/{}/nvs_clear", user.id, device.id);
+    let topic = format!("home/{}/devices/{}/nvs_clear", home.home_id, device.id);
     mqtt.publish(&topic, QoS::AtLeastOnce, false, b"1")
         .await
         .ok();
-    match decommission_managed_device(conn, &device_id_str, &user.id) {
+    match decommission_managed_device(conn, &device_id_str, &home.home_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {
-            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::NoContent().finish()
         }
         Err(e) => {
@@ -586,14 +637,17 @@ pub async fn delete_device_api(
     path: web::Path<String>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    match delete_managed_device(conn, &path.into_inner(), &user.id) {
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
+    match delete_managed_device(conn, &path.into_inner(), &home.home_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {
-            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::NoContent().finish()
         }
         Err(e) => {

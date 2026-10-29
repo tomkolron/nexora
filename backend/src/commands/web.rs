@@ -7,7 +7,7 @@ use super::db::{create_command, delete_command, list_commands, update_command};
 use super::models::Command;
 use crate::db::{DbPool, db_conn};
 use crate::sync::notify::publish_sync_available;
-use crate::users::require_auth;
+use crate::homes::require_home;
 
 #[derive(Deserialize)]
 pub struct CommandBody {
@@ -49,11 +49,11 @@ fn to_json(c: &Command) -> Value {
 
 pub async fn list_commands_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    match list_commands(conn, &user.id) {
+    match list_commands(conn, &home.home_id) {
         Ok(cs) => HttpResponse::Ok().json(cs.iter().map(to_json).collect::<Vec<_>>()),
         Err(e) => {
             log::error!("{e}");
@@ -69,13 +69,16 @@ pub async fn create_command_api(
     body: web::Json<CommandBody>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
+    if let Err(r) = home.require_author() {
+        return r;
+    }
     match create_command(
         conn,
-        &user.id,
+        &home.home_id,
         &body.name,
         &body.icon,
         &body.color,
@@ -83,7 +86,7 @@ pub async fn create_command_api(
         body.show_on_home,
     ) {
         Ok(c) => {
-            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::Created().json(to_json(&c))
         }
         Err(e) => {
@@ -101,14 +104,17 @@ pub async fn update_command_api(
     body: web::Json<CommandBody>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
+    if let Err(r) = home.require_author() {
+        return r;
+    }
     match update_command(
         conn,
         &path.into_inner(),
-        &user.id,
+        &home.home_id,
         &body.name,
         &body.icon,
         &body.color,
@@ -117,7 +123,7 @@ pub async fn update_command_api(
     ) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {
-            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::NoContent().finish()
         }
         Err(e) => {
@@ -134,14 +140,17 @@ pub async fn delete_command_api(
     path: web::Path<String>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    match delete_command(conn, &path.into_inner(), &user.id) {
+    if let Err(r) = home.require_author() {
+        return r;
+    }
+    match delete_command(conn, &path.into_inner(), &home.home_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {
-            publish_sync_available(mqtt.get_ref(), &user.id).await;
+            publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::NoContent().finish()
         }
         Err(e) => {

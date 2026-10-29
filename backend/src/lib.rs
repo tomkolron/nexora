@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod db;
 pub mod defaults;
 pub mod health;
+pub mod homes;
 pub mod devices;
 pub mod integrations;
 pub mod login_throttle;

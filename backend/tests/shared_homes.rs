@@ -1,0 +1,452 @@
+//! Shared homes: invites, roles, per-room / per-device limits, and the MQTT
+//! ACL for members.
+
+mod common;
+
+use common::*;
+use serde_json::{Value, json};
+
+async fn invite<S: Svc<B>, B: actix_web::body::MessageBody>(
+    app: &S,
+    by: &TestUser,
+    body: Value,
+) -> (u16, Value) {
+    send(app, "POST", "/home/invites", As::Bearer(by), Some(&body)).await
+}
+
+/// Invites `who` into `owner`'s home with `role` (and limits) and accepts.
+async fn join<S: Svc<B>, B: actix_web::body::MessageBody>(
+    app: &S,
+    owner: &TestUser,
+    who: &TestUser,
+    role: &str,
+    access: Value,
+) {
+    let (status, inv) = invite(app, owner, json!({"role": role, "access": access})).await;
+    assert_eq!(status, 201, "{inv}");
+    let token = inv["token"].as_str().unwrap();
+    let (status, body) = send(app, "POST", &format!("/invites/{token}/accept"), As::Bearer(who), None).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+async fn room<S: Svc<B>, B: actix_web::body::MessageBody>(app: &S, owner: &TestUser, name: &str) -> String {
+    let (status, r) = send(app, "POST", "/templates", As::Bearer(owner), Some(&json!({"name": name}))).await;
+    assert_eq!(status, 201);
+    r["id"].as_str().unwrap().to_string()
+}
+
+async fn device<S: Svc<B>, B: actix_web::body::MessageBody>(
+    app: &S,
+    owner: &TestUser,
+    room: &str,
+    name: &str,
+) -> String {
+    let (status, d) =
+        send(app, "POST", "/devices", As::Bearer(owner), Some(&json!({"name": name, "template_id": room}))).await;
+    assert_eq!(status, 201);
+    d["id"].as_str().unwrap().to_string()
+}
+
+async fn component<S: Svc<B>, B: actix_web::body::MessageBody>(
+    app: &S,
+    owner: &TestUser,
+    room: &str,
+    label: &str,
+) -> String {
+    let (status, c) = send(
+        app,
+        "POST",
+        &format!("/templates/{room}/components"),
+        As::Bearer(owner),
+        Some(&json!({"component_type": "toggle", "label": label, "topic_suffix": label, "cmd_suffix": format!("{label}_cmd"), "config": "{\"pin\":4}"})),
+    )
+    .await;
+    assert_eq!(status, 201, "{c}");
+    c["id"].as_str().unwrap().to_string()
+}
+
+/// Asks the broker's ACL hook (acc: 1 read, 2 write, 4 subscribe).
+async fn acl<S: Svc<B>, B: actix_web::body::MessageBody>(app: &S, user: &TestUser, topic: &str, acc: i32) -> bool {
+    let (status, _) = send(
+        app,
+        "POST",
+        "/mqtt/acl",
+        As::Anonymous,
+        Some(&json!({"username": user.id, "topic": topic, "acc": acc})),
+    )
+    .await;
+    status == 200
+}
+
+fn ids(v: &Value) -> Vec<String> {
+    v.as_array().unwrap().iter().map(|x| x["id"].as_str().unwrap().to_string()).collect()
+}
+
+// ── Invites ──────────────────────────────────────────────────────────────────
+
+#[actix_web::test]
+async fn an_invited_account_uses_the_home_it_joined() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let dana = ctx.user("dana");
+    let kitchen = room(&app, &owner, "Kitchen").await;
+
+    let (status, inv) = invite(&app, &owner, json!({"role": "member"})).await;
+    assert_eq!(status, 201);
+    assert!(inv["url"].as_str().unwrap().contains("/invite?token="));
+    let token = inv["token"].as_str().unwrap();
+
+    // The link can be previewed signed out.
+    let (status, preview) = send(&app, "GET", &format!("/invites/{token}"), As::Anonymous, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(preview["home_name"], "olivia's home");
+    assert_eq!(preview["role"], "member");
+
+    let (status, joined) = send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&dana), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(joined["home_id"], owner.id);
+
+    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&dana), None).await;
+    assert_eq!(me["id"], dana.id, "still signs in as herself");
+    assert_eq!(me["home"]["id"], owner.id);
+    assert_eq!(me["home"]["role"], "member");
+    assert_eq!(me["home"]["owner_name"], "olivia");
+    let (_, rooms) = send(&app, "GET", "/templates", As::Bearer(&dana), None).await;
+    assert_eq!(ids(&rooms), vec![kitchen]);
+
+    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&owner), None).await;
+    assert_eq!((me["home"]["role"].as_str(), me["home"]["shared"].as_bool()), (Some("owner"), Some(true)));
+
+    // Single use.
+    let (status, _) = send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&ctx.user("eve")), None).await;
+    assert_eq!(status, 410);
+    assert_eq!(send(&app, "GET", &format!("/invites/{token}"), As::Anonymous, None).await.0, 410);
+}
+
+#[actix_web::test]
+async fn an_invite_for_an_email_only_works_for_that_account() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let (_, inv) = invite(&app, &owner, json!({"role": "guest", "email": "Dana@Example.com"})).await;
+    let token = inv["token"].as_str().unwrap();
+    let (_, preview) = send(&app, "GET", &format!("/invites/{token}"), As::Anonymous, None).await;
+    assert_eq!(preview["email_hint"], "d***@example.com");
+
+    let eve = ctx.user("eve");
+    assert_eq!(send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&eve), None).await.0, 403);
+    let dana = ctx.user("dana");
+    assert_eq!(send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&dana), None).await.0, 200);
+}
+
+#[actix_web::test]
+async fn revoked_and_expired_invites_stop_working() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let (_, a) = invite(&app, &owner, json!({"role": "member"})).await;
+    let (_, b) = invite(&app, &owner, json!({"role": "member"})).await;
+    let (_, pending) = send(&app, "GET", "/home/invites", As::Bearer(&owner), None).await;
+    assert_eq!(pending.as_array().unwrap().len(), 2);
+    assert!(pending[0].get("token").is_none(), "tokens are only shown once");
+
+    let id = a["id"].as_str().unwrap();
+    assert_eq!(send(&app, "DELETE", &format!("/home/invites/{id}"), As::Bearer(&owner), None).await.0, 200);
+    let accept = |t: &Value| format!("/invites/{}/accept", t["token"].as_str().unwrap());
+    assert_eq!(send(&app, "POST", &accept(&a), As::Bearer(&ctx.user("dana")), None).await.0, 410);
+
+    diesel::sql_query("UPDATE home_invites SET expires_at = datetime('now', '-1 minute')")
+        .execute(&mut ctx.conn())
+        .unwrap();
+    assert_eq!(send(&app, "POST", &accept(&b), As::Bearer(&ctx.user("eve")), None).await.0, 410);
+}
+
+#[actix_web::test]
+async fn an_account_with_its_own_home_or_a_home_cannot_join_another() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let other = ctx.user("oscar");
+    room(&app, &other, "Oscar's room").await;
+    let (_, inv) = invite(&app, &owner, json!({"role": "member"})).await;
+    let token = inv["token"].as_str().unwrap();
+    let (status, body) = send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&other), None).await;
+    assert_eq!((status, body["error"].as_str()), (409, Some("has_own_home")));
+    let (status, body) = send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&owner), None).await;
+    assert_eq!((status, body["error"].as_str()), (409, Some("own_home")));
+
+    // Already in a home: leave it first.
+    let dana = ctx.user("dana");
+    join(&app, &other, &dana, "guest", json!([])).await;
+    let (status, body) = send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&dana), None).await;
+    assert_eq!((status, body["error"].as_str()), (409, Some("already_member")));
+}
+
+// ── Roles ────────────────────────────────────────────────────────────────────
+
+#[actix_web::test]
+async fn roles_decide_who_can_change_what() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let (admin, member, guest) = (ctx.user("ada"), ctx.user("max"), ctx.user("gus"));
+    join(&app, &owner, &admin, "admin", json!([])).await;
+    join(&app, &owner, &member, "member", json!([])).await;
+    join(&app, &owner, &guest, "guest", json!([])).await;
+    let kitchen = room(&app, &owner, "Kitchen").await;
+
+    let new_room = json!({"name": "Attic"});
+    assert_eq!(send(&app, "POST", "/templates", As::Bearer(&admin), Some(&new_room)).await.0, 201);
+    assert_eq!(send(&app, "POST", "/templates", As::Bearer(&member), Some(&new_room)).await.0, 403);
+    assert_eq!(send(&app, "POST", "/templates", As::Bearer(&guest), Some(&new_room)).await.0, 403);
+    let rename = json!({"name": "Galley"});
+    assert_eq!(send(&app, "PUT", &format!("/templates/{kitchen}"), As::Bearer(&member), Some(&rename)).await.0, 403);
+    let new_device = json!({"name": "ESP", "template_id": kitchen});
+    assert_eq!(send(&app, "POST", "/devices", As::Bearer(&member), Some(&new_device)).await.0, 403);
+
+    let cmd = json!({"name": "Movie", "icon": "film", "color": "#fff", "actions": []});
+    assert_eq!(send(&app, "POST", "/commands", As::Bearer(&member), Some(&cmd)).await.0, 201);
+    assert_eq!(send(&app, "POST", "/commands", As::Bearer(&guest), Some(&cmd)).await.0, 403);
+
+    // Commands and rooms are shared: everyone sees the same home.
+    let (_, cmds) = send(&app, "GET", "/commands", As::Bearer(&guest), None).await;
+    assert_eq!(cmds.as_array().unwrap().len(), 1);
+
+    // Only the owner hands out admin.
+    assert_eq!(invite(&app, &admin, json!({"role": "admin"})).await.0, 403);
+    assert_eq!(invite(&app, &admin, json!({"role": "member"})).await.0, 201);
+    assert_eq!(invite(&app, &member, json!({"role": "guest"})).await.0, 403);
+    let promote = json!({"role": "admin"});
+    assert_eq!(send(&app, "PUT", &format!("/home/members/{}", guest.id), As::Bearer(&admin), Some(&promote)).await.0, 403);
+    assert_eq!(send(&app, "PUT", &format!("/home/members/{}", guest.id), As::Bearer(&owner), Some(&promote)).await.0, 200);
+    // Admins can't demote or remove another admin.
+    let demote = json!({"role": "guest"});
+    assert_eq!(send(&app, "PUT", &format!("/home/members/{}", guest.id), As::Bearer(&admin), Some(&demote)).await.0, 403);
+    assert_eq!(send(&app, "DELETE", &format!("/home/members/{}", guest.id), As::Bearer(&admin), None).await.0, 403);
+    assert_eq!(send(&app, "DELETE", &format!("/home/members/{}", owner.id), As::Bearer(&admin), None).await.0, 403);
+}
+
+#[actix_web::test]
+async fn removing_or_leaving_takes_the_home_away() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let (dana, max) = (ctx.user("dana"), ctx.user("max"));
+    join(&app, &owner, &dana, "member", json!([])).await;
+    join(&app, &owner, &max, "member", json!([])).await;
+    room(&app, &owner, "Kitchen").await;
+
+    let (_, people) = send(&app, "GET", "/home/members", As::Bearer(&dana), None).await;
+    assert_eq!(people["members"].as_array().unwrap().len(), 3, "owner + two members");
+    assert_eq!(people["members"][0]["role"], "owner");
+
+    assert_eq!(send(&app, "DELETE", &format!("/home/members/{}", dana.id), As::Bearer(&owner), None).await.0, 200);
+    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&dana), None).await;
+    assert_eq!(me["home"]["id"], dana.id, "back to her own (empty) home");
+    let (_, rooms) = send(&app, "GET", "/templates", As::Bearer(&dana), None).await;
+    assert!(rooms.as_array().unwrap().is_empty());
+    assert!(!acl(&app, &dana, &format!("home/{}/devices/x/led_cmd", owner.id), 2).await);
+
+    assert_eq!(send(&app, "DELETE", "/home/members/me", As::Bearer(&max), None).await.0, 200);
+    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&max), None).await;
+    assert_eq!(me["home"]["id"], max.id);
+}
+
+// ── Limits ───────────────────────────────────────────────────────────────────
+
+#[actix_web::test]
+async fn hidden_rooms_and_devices_disappear_for_that_member() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let kid = ctx.user("kid");
+    let (living, study) = (room(&app, &owner, "Living").await, room(&app, &owner, "Study").await);
+    let lamp = device(&app, &owner, &living, "Lamp ESP").await;
+    let heater = device(&app, &owner, &living, "Heater ESP").await;
+    let pc = device(&app, &owner, &study, "Study ESP").await;
+    join(
+        &app,
+        &owner,
+        &kid,
+        "guest",
+        json!([
+            {"kind": "room", "id": study, "level": "none"},
+            {"kind": "device", "id": heater, "level": "none"},
+            {"kind": "device", "id": lamp, "level": "view"},
+        ]),
+    )
+    .await;
+
+    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&kid), None).await;
+    assert_eq!(me["home"]["restricted"], true);
+    let (_, rooms) = send(&app, "GET", "/templates", As::Bearer(&kid), None).await;
+    assert_eq!(ids(&rooms), vec![living.clone()]);
+    assert_eq!(send(&app, "GET", &format!("/templates/{study}"), As::Bearer(&kid), None).await.0, 404);
+    let (_, devices) = send(&app, "GET", "/devices", As::Bearer(&kid), None).await;
+    assert_eq!(ids(&devices), vec![lamp.clone()]);
+    assert_eq!(send(&app, "GET", &format!("/devices/{pc}"), As::Bearer(&kid), None).await.0, 404);
+
+    let (_, snap) = send(&app, "GET", "/sync/snapshot", As::Bearer(&kid), None).await;
+    assert_eq!(ids(&snap["templates"]), vec![living.clone()]);
+    assert_eq!(ids(&snap["devices"]), vec![lamp.clone()]);
+
+    // The owner sees everything.
+    let (_, devices) = send(&app, "GET", "/devices", As::Bearer(&owner), None).await;
+    assert_eq!(devices.as_array().unwrap().len(), 3);
+
+    // The owner can open a device back up inside a hidden room.
+    let body = json!({"access": [
+        {"kind": "room", "id": study, "level": "none"},
+        {"kind": "device", "id": pc, "level": "control"},
+    ]});
+    assert_eq!(send(&app, "PUT", &format!("/home/members/{}", kid.id), As::Bearer(&owner), Some(&body)).await.0, 200);
+    let (_, devices) = send(&app, "GET", "/devices", As::Bearer(&kid), None).await;
+    assert!(ids(&devices).contains(&pc));
+}
+
+#[actix_web::test]
+async fn components_follow_the_device_they_run_on() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let kid = ctx.user("kid");
+    let living = room(&app, &owner, "Living").await;
+    let esp = device(&app, &owner, &living, "Living ESP").await;
+    component(&app, &owner, &living, "lamp").await;
+    join(&app, &owner, &kid, "guest", json!([{"kind": "device", "id": esp, "level": "none"}])).await;
+    let (status, r) = send(&app, "GET", &format!("/templates/{living}"), As::Bearer(&kid), None).await;
+    assert_eq!(status, 200, "the room itself is visible");
+    assert!(r["components"].as_array().unwrap().is_empty(), "but not the hidden device's tiles");
+}
+
+#[actix_web::test]
+async fn the_broker_applies_the_same_limits() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let (kid, admin, stranger) = (ctx.user("kid"), ctx.user("ada"), ctx.user("eve"));
+    let living = room(&app, &owner, "Living").await;
+    let (lamp, heater, tv) = (
+        device(&app, &owner, &living, "Lamp").await,
+        device(&app, &owner, &living, "Heater").await,
+        device(&app, &owner, &living, "TV").await,
+    );
+    join(
+        &app,
+        &owner,
+        &kid,
+        "guest",
+        json!([{"kind": "device", "id": heater, "level": "none"}, {"kind": "device", "id": tv, "level": "view"}]),
+    )
+    .await;
+    join(&app, &owner, &admin, "admin", json!([])).await;
+    let t = |d: &str, rest: &str| format!("home/{}/devices/{d}/{rest}", owner.id);
+
+    // Owner (and the devices, which log in as the owner): everything.
+    assert!(acl(&app, &owner, &t(&heater, "ota/cmd"), 2).await);
+    // Members subscribe to the home; delivery is checked per message.
+    assert!(acl(&app, &kid, &format!("home/{}/#", owner.id), 4).await);
+    assert!(acl(&app, &kid, &t(&lamp, "led"), 1).await);
+    assert!(!acl(&app, &kid, &t(&heater, "led"), 1).await, "hidden device's state");
+    assert!(acl(&app, &kid, &t(&tv, "power"), 1).await, "view-only is readable");
+    // Commands only to devices they control.
+    assert!(acl(&app, &kid, &t(&lamp, "led_cmd"), 2).await);
+    assert!(acl(&app, &kid, &t(&lamp, "ac/ac_cmd"), 2).await);
+    assert!(!acl(&app, &kid, &t(&tv, "power_cmd"), 2).await, "view-only");
+    assert!(!acl(&app, &kid, &t(&heater, "led_cmd"), 2).await, "hidden");
+    assert!(acl(&app, &kid, &t(&tv, "ping"), 2).await, "liveness ping to a visible device");
+    assert!(!acl(&app, &kid, &t(&heater, "ping"), 2).await);
+    // Nothing that isn't a command: no faking states, OTA, wipes or restarts.
+    for rest in ["led", "ota/cmd", "nvs_clear", "restart"] {
+        assert!(!acl(&app, &kid, &t(&lamp, rest), 2).await, "{rest}");
+    }
+    assert!(acl(&app, &kid, &format!("home/{}/app/probe", owner.id), 2).await);
+    assert!(!acl(&app, &kid, &format!("home/{}/sync", owner.id), 2).await);
+    // Admins: the whole home. Strangers: nothing.
+    assert!(acl(&app, &admin, &t(&heater, "restart"), 2).await);
+    assert!(!acl(&app, &stranger, &t(&lamp, "led"), 1).await);
+    assert!(!acl(&app, &stranger, &format!("home/{}/#", owner.id), 4).await);
+}
+
+#[actix_web::test]
+async fn automations_cannot_reach_past_a_members_limits() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let max = ctx.user("max");
+    let living = room(&app, &owner, "Living").await;
+    let study = room(&app, &owner, "Study").await;
+    device(&app, &owner, &living, "Living ESP").await;
+    device(&app, &owner, &study, "Study ESP").await;
+    let lamp = component(&app, &owner, &living, "lamp").await;
+    let heater = component(&app, &owner, &study, "heater").await;
+    join(&app, &owner, &max, "member", json!([{"kind": "room", "id": study, "level": "view"}])).await;
+
+    let auto = |target: &str| {
+        json!({
+            "name": "Morning",
+            "enabled": true,
+            "trigger": {"type": "weekly", "time": "07:00", "days": [1, 2, 3, 4, 5]},
+            "actions": [{"target": {"kind": "component", "id": target}, "state": "on"}],
+        })
+    };
+    let (status, mine) = send(&app, "POST", "/automations", As::Bearer(&max), Some(&auto(&lamp))).await;
+    assert_eq!(status, 201, "{mine}");
+    assert_eq!(send(&app, "POST", "/automations", As::Bearer(&max), Some(&auto(&heater))).await.0, 403);
+
+    // One the owner made for the study: max can see it but not run, pause,
+    // change or delete it.
+    let (_, theirs) = send(&app, "POST", "/automations", As::Bearer(&owner), Some(&auto(&heater))).await;
+    let id = theirs["id"].as_str().unwrap();
+    let (_, list) = send(&app, "GET", "/automations", As::Bearer(&max), None).await;
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(send(&app, "POST", &format!("/automations/{id}/run"), As::Bearer(&max), None).await.0, 403);
+    assert_eq!(send(&app, "DELETE", &format!("/automations/{id}"), As::Bearer(&max), None).await.0, 403);
+    let off = json!({"enabled": false});
+    assert_eq!(send(&app, "PUT", &format!("/automations/{id}/enabled"), As::Bearer(&max), Some(&off)).await.0, 403);
+    assert_eq!(send(&app, "PUT", &format!("/automations/{id}"), As::Bearer(&max), Some(&auto(&lamp))).await.0, 403);
+}
+
+#[actix_web::test]
+async fn firmware_always_carries_the_owners_login() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let admin = ctx.user("ada");
+    join(&app, &owner, &admin, "admin", json!([])).await;
+    let living = room(&app, &owner, "Living").await;
+    let esp = device(&app, &admin, &living, "ESP").await;
+    let (status, sketch) = send(&app, "GET", &format!("/devices/{esp}/sketch"), As::Bearer(&admin), None).await;
+    assert_eq!(status, 200, "{sketch}");
+    let text = sketch.to_string();
+    assert!(text.contains(&owner.id) && text.contains(&owner.mqtt_secret), "owner's MQTT login");
+    assert!(!text.contains(&admin.mqtt_secret), "never the admin's");
+
+    let member = ctx.user("max");
+    join(&app, &owner, &member, "member", json!([])).await;
+    assert_eq!(send(&app, "GET", &format!("/devices/{esp}/sketch"), As::Bearer(&member), None).await.0, 403);
+}
+
+#[actix_web::test]
+async fn a_presence_person_can_be_a_member() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let dana = ctx.user("dana");
+    join(&app, &owner, &dana, "member", json!([])).await;
+    let outsider = ctx.user("eve");
+
+    let person = |member: &str| json!({"name": "Dana's phone", "mac": "aa:bb:cc:dd:ee:01", "member_user_id": member});
+    assert_eq!(send(&app, "POST", "/presence/people", As::Bearer(&owner), Some(&person(&outsider.id))).await.0, 400);
+    let (status, p) = send(&app, "POST", "/presence/people", As::Bearer(&owner), Some(&person(&dana.id))).await;
+    assert_eq!(status, 201, "{p}");
+    assert_eq!(p["member_user_id"], dana.id);
+
+    // Removing her from the home unlinks the phone, which stays tracked.
+    send(&app, "DELETE", &format!("/home/members/{}", dana.id), As::Bearer(&owner), None).await;
+    let (_, people) = send(&app, "GET", "/presence/people", As::Bearer(&owner), None).await;
+    assert_eq!(people[0]["member_user_id"], Value::Null);
+}
+
+use diesel::RunQueryDsl;

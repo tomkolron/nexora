@@ -376,6 +376,21 @@ wait for the backoff (up to ~30 s between attempts, with `Retry-After`); devices
 that signed in before are unaffected.
 Attempts are reserved before the Argon2 check, so parallel guesses count.
 
+### Shared homes
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/home/members` | Owner and members of the caller's home, with roles (limits shown to owner/admins and to each member for themselves) |
+| `PUT` | `/home/members/{user_id}` | Change a member's `role` and/or `access` limits (owner/admin; only the owner touches admins) |
+| `DELETE` | `/home/members/{user_id}` | Remove a member (owner/admin), or `me` to leave |
+| `GET` | `/home/invites` | Pending invites (owner/admin) |
+| `POST` | `/home/invites` | `{role, email?, access?}` → single-use link `{url, token}` valid 7 days; with `email`, only that account can accept |
+| `DELETE` | `/home/invites/{id}` | Cancel an invite |
+| `GET` | `/invites/{token}` | Public preview: home name, inviter, role, masked email |
+| `POST` | `/invites/{token}/accept` | Join (signed in; not for accounts that already have rooms/devices or a home) |
+
+`GET /users/me` includes `home: {id, role, owner_name, shared, restricted}`.
+
 ### Users
 
 | Method | Path | Purpose |
@@ -623,9 +638,29 @@ Every 30 seconds (background Tokio task):
 
 ### Authorization
 
-- No role-based access control; all authenticated users are equal
-- Resource ownership enforced by `user_id` filtering in every DB query
-- MQTT ACL restricts each user to `home/{their_user_id}/#`
+- A **home** is identified by its owner's user id: rooms, devices, commands,
+  automations, MQTT topics (`home/{home_id}/…`) and flashed firmware are all
+  keyed by it. Other accounts join through invite links (`home_members`, one
+  home per account) and then see that home instead of their own.
+- Roles: **owner** (everything), **admin** (everything but changing the owner
+  or other admins), **member** (use devices, create commands and automations),
+  **guest** (use devices and run commands). Members and guests can further be
+  limited per room, ESP32 or integration device to `view` or `none` (hidden);
+  a device's own limit beats its room's (`member_access`).
+- Every handler resolves `homes::require_home` (user + home + role + limits),
+  filters every query by the home id, checks `require_manage` /
+  `require_author` before changes, and hides what a limited member can't see
+  (lists, room components, sync snapshots, health, readings).
+- Automations run with the home's rights, so a member can only create, change,
+  run, pause or delete one whose every target they control.
+- Firmware always carries the **owner's** MQTT login, whoever builds it.
+- MQTT ACL: a user may use `home/{their_user_id}/#` (devices log in as the
+  owner). A member of another home may subscribe within it; the broker
+  re-checks read access per delivered message, so hidden devices' topics never
+  reach them. Members and guests may publish only `…_cmd` to devices they
+  control, `ping` to devices they can see, and `app/probe`. Admins get the
+  whole home. LAN (direct-to-device) control stays owner-only: it is signed
+  with the owner's device secret.
 
 ### MQTT Auth
 

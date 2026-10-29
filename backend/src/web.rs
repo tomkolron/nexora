@@ -244,6 +244,15 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
             "/users/me/google/link/complete",
             web::post().to(complete_google_link),
         )
+        // Shared homes (crate::homes)
+        .route("/home/members", web::get().to(crate::homes::web::list_members))
+        .route("/home/members/{user_id}", web::put().to(crate::homes::web::update_member))
+        .route("/home/members/{user_id}", web::delete().to(crate::homes::web::remove_member))
+        .route("/home/invites", web::get().to(crate::homes::web::list_invites))
+        .route("/home/invites", web::post().to(crate::homes::web::create_invite))
+        .route("/home/invites/{id}", web::delete().to(crate::homes::web::revoke_invite))
+        .route("/invites/{token}", web::get().to(crate::homes::web::preview_invite))
+        .route("/invites/{token}/accept", web::post().to(crate::homes::web::accept_invite))
         // Templates
         .route("/templates", web::get().to(list_templates_api))
         .route("/templates", web::post().to(create_template_api))

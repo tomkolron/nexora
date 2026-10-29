@@ -16,7 +16,7 @@ use crate::templates::db::{get_managed_device, list_components, list_devices_for
 use crate::templates::models::{ManagedDevice, TemplateComponent};
 use crate::tokens::{create_download_token, verify_download_token};
 use crate::users::models::User;
-use crate::users::require_auth;
+use crate::homes::require_home;
 
 // Serialise concurrent firmware builds: only one pio invocation may write to the
 // sketch directory at a time to avoid corrupting nexora_device.ino mid-compile.
@@ -71,6 +71,19 @@ pub struct BuildBody {
     /// for it is closed or navigated away from mid-build.
     #[serde(default)]
     pub deploy: bool,
+}
+
+/// The home owner's account (firmware always carries the owner's MQTT login).
+macro_rules! owner_of {
+    ($home:expr, $conn:expr) => {
+        match $home.owner($conn) {
+            Ok(o) => o,
+            Err(e) => {
+                log::error!("[ota] home owner lookup failed: {e}");
+                return HttpResponse::InternalServerError().finish();
+            }
+        }
+    };
 }
 
 fn build_config_json(
@@ -273,12 +286,15 @@ pub async fn build_firmware_api(
     // Gather everything from DB, then release the connection before spawning.
     let (source, benv, build_id, user_id, version) = {
         let conn = &mut db_conn!(pool);
-        let user = match require_auth(&req, conn) {
-            Ok(u) => u,
-            Err(r) => return r,
-        };
+        let home = match require_home(&req, conn) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
 
-        let device = match get_managed_device(conn, &device_id, &user.id) {
+        let device = match get_managed_device(conn, &device_id, &home.home_id) {
             Ok(Some(d)) => d,
             Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
             Err(e) => {
@@ -286,7 +302,7 @@ pub async fn build_firmware_api(
                 return HttpResponse::InternalServerError().finish();
             }
         };
-        let components = device_components(conn, &device, &device_id, &user.id);
+        let components = device_components(conn, &device, &device_id, &home.home_id);
 
         let version = body
             .version
@@ -300,8 +316,10 @@ pub async fn build_firmware_api(
             );
         }
 
+        let owner = owner_of!(home, conn);
+
         let cfg = build_config_json(
-            &user,
+            &owner,
             &device,
             &components,
             &wifi_ssid,
@@ -357,7 +375,7 @@ pub async fn build_firmware_api(
             if !busy.is_idle() {
                 return Ok(Err(busy.phase));
             }
-            db::create_build(conn, &user.id, &device_id, &version, Some(&board_id)).map(Ok)
+            db::create_build(conn, &home.home_id, &device_id, &version, Some(&board_id)).map(Ok)
         });
         let build = match claimed {
             Ok(Ok(b)) => b,
@@ -374,9 +392,9 @@ pub async fn build_firmware_api(
                 return HttpResponse::InternalServerError().finish();
             }
         };
-        state::publish(conn, mqtt.get_ref(), &user.id, &device_id).await;
+        state::publish(conn, mqtt.get_ref(), &home.home_id, &device_id).await;
 
-        (source, benv, build.id, user.id, version)
+        (source, benv, build.id, home.home_id, version)
     };
 
     // Spawn compile in the background; publish outcome via MQTT.
@@ -716,11 +734,14 @@ pub async fn upload_firmware_api(
 ) -> HttpResponse {
     let device_id = path.into_inner();
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    if get_managed_device(conn, &device_id, &user.id)
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
+    if get_managed_device(conn, &device_id, &home.home_id)
         .ok()
         .flatten()
         .is_none()
@@ -735,7 +756,7 @@ pub async fn upload_firmware_api(
         .version
         .clone()
         .unwrap_or_else(default_version);
-    let build = match db::create_build(conn, &user.id, &device_id, &version, None) {
+    let build = match db::create_build(conn, &home.home_id, &device_id, &version, None) {
         Ok(b) => b,
         Err(e) => {
             log::error!("{e}");
@@ -795,12 +816,15 @@ pub async fn trigger_ota_api(
 ) -> HttpResponse {
     let device_id = path.into_inner();
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
 
-    if get_managed_device(conn, &device_id, &user.id)
+    if get_managed_device(conn, &device_id, &home.home_id)
         .ok()
         .flatten()
         .is_none()
@@ -815,7 +839,7 @@ pub async fn trigger_ota_api(
     let Some(build) = build else {
         return HttpResponse::BadRequest().json(json!({"error": "no successful build to deploy"}));
     };
-    if build.device_id != device_id || build.user_id != user.id {
+    if build.device_id != device_id || build.user_id != home.home_id {
         return HttpResponse::Forbidden().finish();
     }
     if build.sha256.is_none() || build.size.is_none() {
@@ -831,7 +855,7 @@ pub async fn trigger_ota_api(
             .json(json!({"error": "build artifact no longer on disk — rebuild first"}));
     }
 
-    match deploy_build(conn, mqtt.get_ref(), &user.id, &device_id, &build).await {
+    match deploy_build(conn, mqtt.get_ref(), &home.home_id, &device_id, &build).await {
         Ok(url) => HttpResponse::Ok().json(json!({"ok": true, "version": build.version, "url": url})),
         Err(e) => {
             log::error!("MQTT publish failed: {e}");
@@ -882,11 +906,11 @@ pub async fn ota_status_api(
 ) -> HttpResponse {
     let device_id = path.into_inner();
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    if get_managed_device(conn, &device_id, &user.id)
+    if get_managed_device(conn, &device_id, &home.home_id)
         .ok()
         .flatten()
         .is_none()
@@ -956,11 +980,14 @@ pub async fn get_sketch_api(
 ) -> HttpResponse {
     let device_id = path.into_inner();
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    let device = match get_managed_device(conn, &device_id, &user.id) {
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
+    let device = match get_managed_device(conn, &device_id, &home.home_id) {
         Ok(Some(d)) => d,
         Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
         Err(e) => {
@@ -973,7 +1000,8 @@ pub async fn get_sketch_api(
         Ok(Some(s)) => s,
         Ok(None) => {
             // Seed a fresh managed sketch from the current components.
-            let cfg = current_cfg(conn, &user, &device, &device_id);
+            let owner = owner_of!(home, conn);
+            let cfg = current_cfg(conn, &owner, &device, &device_id);
             let source = sketch::render(&cfg);
             let board = boards::default_id();
             match db::upsert_sketch(conn, &device_id, board, &source, "managed") {
@@ -1012,11 +1040,14 @@ pub async fn save_sketch_api(
 ) -> HttpResponse {
     let device_id = path.into_inner();
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    if get_managed_device(conn, &device_id, &user.id)
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
+    if get_managed_device(conn, &device_id, &home.home_id)
         .ok()
         .flatten()
         .is_none()
@@ -1050,11 +1081,14 @@ pub async fn merge_preview_api(
 ) -> HttpResponse {
     let device_id = path.into_inner();
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    let device = match get_managed_device(conn, &device_id, &user.id) {
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
+    let device = match get_managed_device(conn, &device_id, &home.home_id) {
         Ok(Some(d)) => d,
         Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
         Err(e) => {
@@ -1062,7 +1096,8 @@ pub async fn merge_preview_api(
             return HttpResponse::InternalServerError().finish();
         }
     };
-    let cfg = current_cfg(conn, &user, &device, &device_id);
+    let owner = owner_of!(home, conn);
+    let cfg = current_cfg(conn, &owner, &device, &device_id);
     let base = db::get_sketch(conn, &device_id)
         .ok()
         .flatten()
@@ -1087,11 +1122,14 @@ pub async fn sketch_settings_api(
 ) -> HttpResponse {
     let device_id = path.into_inner();
     let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    let device = match get_managed_device(conn, &device_id, &user.id) {
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
+    let device = match get_managed_device(conn, &device_id, &home.home_id) {
         Ok(Some(d)) => d,
         Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
         Err(e) => {
@@ -1101,7 +1139,8 @@ pub async fn sketch_settings_api(
     };
     // Ensure a row exists to update.
     if db::get_sketch(conn, &device_id).ok().flatten().is_none() {
-        let cfg = current_cfg(conn, &user, &device, &device_id);
+        let owner = owner_of!(home, conn);
+        let cfg = current_cfg(conn, &owner, &device, &device_id);
         db::upsert_sketch(
             conn,
             &device_id,
