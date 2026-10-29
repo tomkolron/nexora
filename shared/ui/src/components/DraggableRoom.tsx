@@ -158,14 +158,12 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
         margin: 0, fontFamily: FONT.display, fontSize: 22, fontWeight: 600, letterSpacing: '-0.02em', color: T.text,
         lineHeight: 1.15, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
       }}>{room.name}</h2>
-      <span style={{ fontFamily: FONT.mono, fontSize: 12, color: T.muted, whiteSpace: 'nowrap' }}>
-        {controllable.length > 0 && `${onCount} of ${controllable.length} on`}
-        {health && (
-          <span className={connecting ? 'nx-pulse' : undefined} style={{ color: health === 'Updating' ? T.warn : T.reconnecting }}>
-            {controllable.length > 0 ? ' · ' : ''}{health}
-          </span>
-        )}
-      </span>
+      {health && (
+        <span
+          className={connecting ? 'nx-pulse' : undefined}
+          style={{ fontFamily: FONT.mono, fontSize: 12, whiteSpace: 'nowrap', color: health === 'Updating' ? T.warn : T.reconnecting }}
+        >{health}</span>
+      )}
       {hidden && (
         <span style={{ fontSize: 12, fontWeight: 500, color: T.muted, background: T.surface2, borderRadius: 6, padding: '2px 8px' }}>Hidden</span>
       )}
