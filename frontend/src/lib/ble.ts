@@ -26,12 +26,21 @@ export interface BleSession {
 
 // ── Public entry point ────────────────────────────────────────────────────────
 
-export async function bleConnect(): Promise<BleSession> {
-  return connectWeb();
+/** Pick a Nexora device nearby. With `name` ("Nexora DDEEFF", from a unit's
+ *  QR label) the browser's picker lists only that unit. */
+export async function bleConnect(name?: string): Promise<BleSession> {
+  return connectWeb(name);
 }
 
 export function isBleAvailable(): boolean {
   return typeof navigator !== 'undefined' && 'bluetooth' in navigator;
+}
+
+/** Why Bluetooth setup can't run here, or null if it can. */
+export function bleUnavailableReason(): string | null {
+  return isBleAvailable()
+    ? null
+    : 'This browser can’t use Bluetooth. Open this page in Chrome on an Android phone or a computer.';
 }
 
 // ── WiFi credential storage ───────────────────────────────────────────────────
@@ -54,11 +63,11 @@ export async function loadProvWifi(): Promise<{ ssid: string; pass: string }> {
 
 // ── Web Bluetooth ─────────────────────────────────────────────────────────────
 
-async function connectWeb(): Promise<BleSession> {
+async function connectWeb(name?: string): Promise<BleSession> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const bt = (navigator as any).bluetooth;
   const device = await bt.requestDevice({
-    filters: [{ services: [PROV_SVC] }],
+    filters: [name ? { name, services: [PROV_SVC] } : { services: [PROV_SVC] }],
     optionalServices: [PROV_SVC],
   });
   const server = await device.gatt.connect();

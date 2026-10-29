@@ -411,7 +411,7 @@ public: sign up or in, join, get the app).
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/units/lookup` | Public. `{code}` → `{model, name, ble_name, claimed}`. Wrong codes count against the caller's network (10 per 15 minutes) |
-| `POST` | `/units/claim` | Owner/admin. `{code, room_id \| room_name, name?}` → adds the unit as a device in that room, with its components tied to it (`201`); again from the same home returns the same device (`200`); `409 claimed_elsewhere` while it's in another home. Deleting the device frees the unit |
+| `POST` | `/units/claim` | Owner/admin. `{code, room_id \| room_name, name?}` → adds the unit as a device in that room, with its components tied to it (`201`); again from the same home returns the same device (`200`), with no room needed; `409 claimed_elsewhere` while it's in another home. Deleting the device frees the unit |
 | `POST` | `/factory/units` | `Authorization: Bearer $NEXORA_FACTORY_TOKEN` (404 when unset). `{model, mac, force?}` → `{serial, code, setup_url, ble_name}`; registering a chip again issues a new code |
 
 A unit's serial is its chip MAC. The factory flashes one image per model (`firmware/sketch/product.cpp`,
@@ -419,6 +419,13 @@ A unit's serial is its chip MAC. The factory flashes one image per model (`firmw
 baked in, so it boots into Bluetooth setup as `Nexora DDEEFF` (last 3 MAC bytes).
 `firmware/build/factory.py` flashes, registers and writes each unit's QR label
 (`{FRONTEND_URL}/setup?c=<code>`).
+
+App side: `/setup` (`shared/ui/src/screens/SetupScreen.tsx`, public) reads the code from the link, or
+from the camera (BarcodeDetector) or typing when opened from **Devices → Add device**. It gets the
+person signed up or in, adds the unit to a room, connects over Bluetooth to that unit's name only,
+sends Wi-Fi plus the device id and the home owner's device login, then waits for it on `/home-health`.
+Bluetooth works in Chrome (Android, desktop) and the desktop app; the phone apps have no Bluetooth
+plugin yet, so the page says to use one of those.
 
 ### Users
 

@@ -90,7 +90,8 @@ pub struct CodeBody {
 }
 
 /// What a setup code is for, before signing in: the label's QR opens the
-/// setup page for anyone.
+/// setup page for anyone. Signed in, it also says whether the unit is
+/// already in the caller's home (never whose home it's in otherwise).
 pub async fn lookup_unit(
     pool: web::Data<DbPool>,
     throttle: web::Data<LoginThrottle>,
@@ -106,19 +107,25 @@ pub async fn lookup_unit(
         error!("[products] unit {} has unknown model {}", unit.serial, unit.model);
         return internal();
     };
-    let claimed = try_db!(db::claimed_device(conn, &unit), "claim lookup").is_some();
+    let device = try_db!(db::claimed_device(conn, &unit), "claim lookup");
+    let in_your_home = match (&device, require_home(&req, conn)) {
+        (Some(d), Ok(home)) => d.user_id == home.home_id,
+        _ => false,
+    };
     HttpResponse::Ok().json(json!({
         "model": m.id,
         "name": m.name,
         "ble_name": ble_name(&unit.serial),
-        "claimed": claimed,
+        "claimed": device.is_some(),
+        "in_your_home": in_your_home,
     }))
 }
 
 #[derive(Deserialize)]
 pub struct ClaimBody {
     pub code: String,
-    /// An existing room of the home…
+    /// An existing room of the home… (neither: only for a unit that's
+    /// already in this home)
     pub room_id: Option<String>,
     /// …or a new one by this name.
     pub room_name: Option<String>,
@@ -148,10 +155,11 @@ pub async fn claim_unit(
         return r;
     }
     let room_name = clean_name(body.room_name.as_deref());
+    // Optional only for a unit already in this home (setting it up again).
     let room = match (body.room_id.as_deref().filter(|s| !s.is_empty()), room_name.as_deref()) {
-        (Some(id), _) => RoomChoice::Existing(id),
-        (None, Some(name)) => RoomChoice::New(name),
-        (None, None) => return bad_request("Choose a room for the device."),
+        (Some(id), _) => Some(RoomChoice::Existing(id)),
+        (None, Some(name)) => Some(RoomChoice::New(name)),
+        (None, None) => None,
     };
     let unit = match unit_for_code(&req, &throttle, conn, &body.code) {
         Ok(u) => u,
@@ -175,6 +183,7 @@ pub async fn claim_unit(
             return error(actix_web::http::StatusCode::CONFLICT, "claimed_elsewhere", CLAIMED_ELSEWHERE);
         }
         ClaimOutcome::NoSuchRoom => return bad_request("That room isn't in your home."),
+        ClaimOutcome::NeedsRoom => return bad_request("Choose a room for the device."),
     };
     HttpResponse::build(status).json(json!({
         "device": device,

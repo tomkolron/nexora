@@ -105,6 +105,8 @@ pub enum ClaimOutcome {
     Elsewhere,
     /// `RoomChoice::Existing` isn't a room of this home.
     NoSuchRoom,
+    /// New to this home, and no room was chosen.
+    NeedsRoom,
 }
 
 /// Adds `serial` to `home_id`: a device named `name` in the chosen room, with
@@ -115,7 +117,7 @@ pub fn claim(
     serial: &str,
     model: &Model,
     home_id: &str,
-    room: RoomChoice,
+    room: Option<RoomChoice>,
     name: &str,
 ) -> QueryResult<ClaimOutcome> {
     conn.immediate_transaction(|conn| {
@@ -133,6 +135,9 @@ pub fn claim(
             return Ok(ClaimOutcome::AlreadyHere { device, room });
         }
 
+        let Some(room) = room else {
+            return Ok(ClaimOutcome::NeedsRoom);
+        };
         let room = match room {
             RoomChoice::Existing(id) => match get_template(conn, id, home_id)? {
                 Some(t) => t,

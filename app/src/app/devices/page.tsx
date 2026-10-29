@@ -4,8 +4,9 @@ import { useRouter } from 'next/navigation';
 import {
   Box, Button, FormControl, FormLabel, Input, Modal, ModalBody,
   ModalCloseButton, ModalFooter, ModalHeader,
-  ModalOverlay, Select, useDisclosure,
+  ModalOverlay, Select, Text, useDisclosure,
 } from '@chakra-ui/react';
+import NextLink from 'next/link';
 import SheetModalContent from '@nexora/ui/components/SheetModalContent';
 import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
@@ -404,6 +405,14 @@ export default function DevicesPage() {
           <ModalHeader>Add device</ModalHeader>
           <ModalCloseButton />
           <ModalBody>
+            <Box
+              as={NextLink} href="/setup" display="block" mb={5} p={4} borderRadius="12px"
+              border="1px solid #3a2f63" bg="#1c1828" _hover={{ borderColor: '#b197fc' }}
+            >
+              <Text fontWeight={700} color="#f4f2f8">Bought a Nexora product?</Text>
+              <Text fontSize="sm" color="#938f9e" mt={1}>Scan its QR code or enter its setup code. It sets itself up →</Text>
+            </Box>
+            <Text fontSize="xs" color="#6a6775" fontWeight={700} letterSpacing="0.06em" mb={3}>OR ADD A DEVICE YOU BUILT</Text>
             <FormControl mb={4} isRequired>
               <FormLabel>Device name</FormLabel>
               <Input placeholder="e.g. Living Room ESP32" value={newName} onChange={e => setNewName(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleCreate()} autoFocus />

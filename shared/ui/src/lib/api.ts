@@ -64,7 +64,7 @@ export const useGetUser = () => {
           // '/login/' as well as '/login' — compare loosely or this reloads
           // to '/login' while already there, forever.
           const path = typeof window !== 'undefined' ? window.location.pathname.replace(/\/+$/, '') : '';
-          if (typeof window !== 'undefined' && path !== '/login' && path !== '/signup' && path !== '/invite') {
+          if (typeof window !== 'undefined' && path !== '/login' && path !== '/signup' && path !== '/invite' && path !== '/setup') {
             window.location.replace('/login');
           }
         }

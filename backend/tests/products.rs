@@ -74,7 +74,10 @@ async fn factory_registers_units_and_prints_a_setup_link() {
     // Anyone holding the label can see what it is, not who has it.
     let (status, info) = lookup(&app, code).await;
     assert_eq!(status, 200, "{info}");
-    assert_eq!(info, json!({"model": "smart_socket", "name": "Smart Socket", "ble_name": "Nexora DDEE0F", "claimed": false}));
+    assert_eq!(
+        info,
+        json!({"model": "smart_socket", "name": "Smart Socket", "ble_name": "Nexora DDEE0F", "claimed": false, "in_your_home": false})
+    );
     // Typed loosely off the label.
     let (status, _) = lookup(&app, &code.to_lowercase().replace('-', " ")).await;
     assert_eq!(status, 200);
@@ -138,6 +141,10 @@ async fn claiming_adds_the_device_and_its_tile_to_a_room() {
     assert_eq!(again["room"]["id"], room);
     let (_, rooms) = send(&app, "GET", "/templates", As::Bearer(&ann), None).await;
     assert_eq!(rooms.as_array().unwrap().len(), 1, "no second room made");
+    // …and needs no room at all.
+    let (status, again) = claim(&app, &ann, json!({"code": code})).await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["device"]["id"], device);
 }
 
 #[actix_web::test]
@@ -175,6 +182,8 @@ async fn units_join_an_existing_room_below_whats_there() {
     assert_eq!(status, 400);
     let (status, _) = claim(&app, &bob, json!({"code": c})).await;
     assert_eq!(status, 400, "a room is required");
+    let (_, rooms) = send(&app, "GET", "/templates", As::Bearer(&bob), None).await;
+    assert!(rooms.as_array().unwrap().is_empty());
 }
 
 #[actix_web::test]
@@ -188,6 +197,11 @@ async fn a_unit_belongs_to_one_home_until_it_is_removed() {
 
     let (_, mine) = claim(&app, &ann, json!({"code": code, "room_name": "Hall"})).await;
     let device = mine["device"]["id"].as_str().unwrap().to_string();
+
+    let (_, theirs) = send(&app, "POST", "/units/lookup", As::Bearer(&bob), Some(&json!({"code": code}))).await;
+    assert_eq!((theirs["claimed"].clone(), theirs["in_your_home"].clone()), (json!(true), json!(false)));
+    let (_, ours) = send(&app, "POST", "/units/lookup", As::Bearer(&ann), Some(&json!({"code": code}))).await;
+    assert_eq!(ours["in_your_home"], true);
 
     let (status, body) = claim(&app, &bob, json!({"code": code, "room_name": "Mine now"})).await;
     assert_eq!(status, 409, "{body}");
