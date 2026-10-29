@@ -1240,7 +1240,22 @@ function RoomPageContent() {
 
   const totalCount = orderedComponents.length + pendingAddComponents.length + intDevices.length;
 
-  const layoutTab = isWide ? (
+  // Mirrors the Devices tab's empty state so a fresh room says what to do next.
+  const layoutEmpty = (
+    <div style={{ maxWidth: 820 }}>
+      <div style={{ marginBottom: 16 }}>
+        <div style={{ fontSize: isWide ? 18 : 16, fontWeight: 600, color: '#fff' }}>Components</div>
+        <div style={{ fontSize: 13, color: '#85818e', marginTop: 3 }}>The tiles this room shows on your home screen, in the order you arrange them here.</div>
+      </div>
+      <div style={{ border: '1px dashed #2d2c33', borderRadius: 14, padding: '34px 18px', textAlign: 'center' }}>
+        <div style={{ color: '#c4c1cc', fontSize: 15, fontWeight: 600, marginBottom: 6 }}>No components yet</div>
+        <div style={{ color: '#85818e', fontSize: 13, marginBottom: 16 }}>Add a switch, dimmer, sensor, AC or TV — each one becomes a tile and is built into the room’s ESP32 firmware.</div>
+        <button onClick={onCompOpen} style={{ background: '#b197fc', color: '#16141c', border: 'none', borderRadius: 11, padding: '10px 16px', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>Add component</button>
+      </div>
+    </div>
+  );
+
+  const layoutTab = totalCount === 0 ? layoutEmpty : isWide ? (
     <>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 12, marginBottom: 18 }}>
         <div>
