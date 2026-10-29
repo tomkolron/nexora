@@ -358,6 +358,19 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    email_codes (id) {
+        id -> Text,
+        email -> Text,
+        purpose -> Text,
+        code_hash -> Text,
+        attempts -> Integer,
+        created_at -> Timestamp,
+        expires_at -> Timestamp,
+        consumed_at -> Nullable<Timestamp>,
+    }
+}
+
 diesel::allow_tables_to_appear_in_same_query!(
     automation_settings,
     automations,
@@ -368,6 +381,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     device_sketch,
     device_states,
     device_units,
+    email_codes,
     firmware_builds,
     health_issues,
     home_invites,

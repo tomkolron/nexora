@@ -3,7 +3,7 @@
 import { useEffect, useRef, type MutableRefObject } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { rememberLocalFirstUserId, setupIndexedDbMutations, syncIndexedDbNow } from '@/lib/indexedDbMutations';
-import { useGetUser } from '@/lib/api';
+import { isPublicPath, useGetUser } from '@/lib/api';
 import { takeReturnPath } from '@nexora/ui/lib/auth';
 import { useMqtt } from '@/hooks/useMqtt';
 import { homeIdOf, rememberedHomeId } from '@nexora/ui/lib/home';
@@ -78,8 +78,7 @@ export default function WebLocalFirstInit() {
     };
   }, []);
 
-  const isPublicRoute = pathname === '/login' || pathname === '/signup' || pathname === '/invite' || pathname === '/setup' || pathname === '/download' || pathname.startsWith('/releases');
-  return isPublicRoute ? null : <WebSyncEventListener runSyncRef={runSyncRef} />;
+  return isPublicPath(pathname) ? null : <WebSyncEventListener runSyncRef={runSyncRef} />;
 }
 
 function WebSyncEventListener({ runSyncRef }: { runSyncRef: MutableRefObject<(() => void) | null> }) {
