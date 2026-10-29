@@ -11,6 +11,7 @@ pub mod devices;
 pub mod integrations;
 pub mod login_throttle;
 pub mod ota;
+pub mod products;
 pub mod rate_limit;
 pub mod schema;
 pub mod sync;

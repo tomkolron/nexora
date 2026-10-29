@@ -1,0 +1,23 @@
+{
+  "$comment": "Products we sell, ready to set up from their QR label. `pioEnv` is the factory firmware env in firmware/platformio.ini; its NEXORA_PRODUCT_* build flags must match `components` here (backend/tests/products.rs checks). A claimed unit gets these components in its room, keyed so the factory firmware drives them with no build.",
+  "models": [
+    {
+      "id": "smart_socket",
+      "name": "Smart Socket",
+      "board": "c3_supermini",
+      "pioEnv": "product_socket",
+      "components": [
+        { "type": "toggle", "key": "power", "pin": 4, "activeLow": false }
+      ]
+    },
+    {
+      "id": "smart_dimmer",
+      "name": "Smart Dimmer Socket",
+      "board": "c3_supermini",
+      "pioEnv": "product_dimmer",
+      "components": [
+        { "type": "dimmer", "key": "level", "pin": 4 }
+      ]
+    }
+  ]
+}

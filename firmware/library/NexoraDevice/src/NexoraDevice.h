@@ -169,6 +169,7 @@ private:
   void setLed(bool on);
   void updateStatusLed();
   void startBleFallback();
+  static String bleName();
   void pollButtons();
 
   DeviceOptions    _opts;

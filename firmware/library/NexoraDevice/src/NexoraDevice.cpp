@@ -383,12 +383,7 @@ void NexoraDevice::begin() {
     // operator can push all credentials via the Nexora Provision page.
     // NexoraBLEProv saves to NVS and calls ESP.restart(); this never returns.
     Serial.println("[nexora] credentials incomplete — entering BLE provisioning mode");
-    // Name: "Nexora AABBCC" where AABBCC = lower 3 bytes of chip MAC.
-    // Short enough to fit in the BLE advertisement alongside the service UUID,
-    // and unique so the user can identify their device in the browser picker.
-    char suffix[7];
-    snprintf(suffix, sizeof(suffix), "%06llX", (unsigned long long)(ESP.getEfuseMac() & 0xFFFFFF));
-    String name = String("Nexora ") + suffix;
+    String name = bleName();
     Serial.printf("[nexora] BLE name: %s\n", name.c_str());
     setLed(true); // solid ON while waiting for BLE provisioning
     NexoraBLEProv prov(name);
@@ -472,10 +467,22 @@ void NexoraDevice::loop() {
   }
 }
 
+// The name the device advertises while it waits for Wi-Fi: "Nexora DDEEFF"
+// for MAC AA:BB:CC:DD:EE:FF. Short enough to fit in the advertisement next to
+// the service UUID, and unique per unit: the factory registers the MAC as the
+// unit's serial, and the setup page connects only to this name.
+// getEfuseMac() packs the MAC's first byte lowest, so its low 3 bytes are the
+// vendor prefix every board of a batch shares; the last 3 are the high ones.
+String NexoraDevice::bleName() {
+  const uint64_t mac = ESP.getEfuseMac();
+  char name[14];
+  snprintf(name, sizeof(name), "Nexora %02X%02X%02X",
+           (unsigned)((mac >> 24) & 0xFF), (unsigned)((mac >> 32) & 0xFF), (unsigned)((mac >> 40) & 0xFF));
+  return String(name);
+}
+
 void NexoraDevice::startBleFallback() {
-  char suffix[7];
-  snprintf(suffix, sizeof(suffix), "%06llX", (unsigned long long)(ESP.getEfuseMac() & 0xFFFFFF));
-  String name = String("Nexora ") + suffix;
+  String name = bleName();
   Serial.printf("[nexora] BLE fallback: advertising as '%s' — re-provision via app\n", name.c_str());
   if (!_bleProv) _bleProv = new NexoraBLEProv(name);
   _bleProv->begin();

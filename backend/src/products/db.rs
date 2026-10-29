@@ -1,0 +1,178 @@
+use chrono::{NaiveDateTime, Utc};
+use diesel::prelude::*;
+use diesel::sqlite::SqliteConnection;
+use serde::Serialize;
+
+use super::Model;
+use crate::schema::{device_units, managed_devices};
+use crate::templates::db::{create_component, create_managed_device, create_template, get_template, list_components};
+use crate::templates::models::{ManagedDevice, Template};
+
+#[derive(Queryable, Selectable, Debug, Clone)]
+#[diesel(table_name = device_units)]
+pub struct Unit {
+    pub serial: String,
+    pub model: String,
+    pub code_hash: String,
+    pub created_at: NaiveDateTime,
+    pub updated_at: NaiveDateTime,
+    pub home_id: Option<String>,
+    pub device_id: Option<String>,
+    pub claimed_at: Option<NaiveDateTime>,
+}
+
+pub fn unit_by_code_hash(conn: &mut SqliteConnection, code_hash: &str) -> QueryResult<Option<Unit>> {
+    device_units::table
+        .filter(device_units::code_hash.eq(code_hash))
+        .select(Unit::as_select())
+        .first(conn)
+        .optional()
+}
+
+pub fn unit_by_serial(conn: &mut SqliteConnection, serial: &str) -> QueryResult<Option<Unit>> {
+    device_units::table.find(serial).select(Unit::as_select()).first(conn).optional()
+}
+
+/// The device a unit was added as, if it's still in that home. A unit whose
+/// device was deleted is free again.
+pub fn claimed_device(conn: &mut SqliteConnection, unit: &Unit) -> QueryResult<Option<ManagedDevice>> {
+    let (Some(device_id), Some(home_id)) = (&unit.device_id, &unit.home_id) else {
+        return Ok(None);
+    };
+    managed_devices::table
+        .find(device_id)
+        .filter(managed_devices::user_id.eq(home_id))
+        .first(conn)
+        .optional()
+}
+
+/// Registers a unit at the factory, or gives an existing one a new code (a
+/// re-flash or a new label). Clears any claim: the caller has checked it's
+/// free or been told to take it back.
+pub fn register_unit(conn: &mut SqliteConnection, serial: &str, model: &str, code_hash: &str) -> QueryResult<bool> {
+    let now = Utc::now().naive_utc();
+    let none: Option<String> = None;
+    let none_at: Option<NaiveDateTime> = None;
+    let updated = diesel::update(device_units::table.find(serial))
+        .set((
+            device_units::model.eq(model),
+            device_units::code_hash.eq(code_hash),
+            device_units::updated_at.eq(now),
+            device_units::home_id.eq(&none),
+            device_units::device_id.eq(&none),
+            device_units::claimed_at.eq(none_at),
+        ))
+        .execute(conn)?;
+    if updated > 0 {
+        return Ok(false);
+    }
+    diesel::insert_into(device_units::table)
+        .values((
+            device_units::serial.eq(serial),
+            device_units::model.eq(model),
+            device_units::code_hash.eq(code_hash),
+            device_units::created_at.eq(now),
+            device_units::updated_at.eq(now),
+        ))
+        .execute(conn)?;
+    Ok(true)
+}
+
+/// Where a claimed unit goes.
+pub enum RoomChoice<'a> {
+    Existing(&'a str),
+    New(&'a str),
+}
+
+#[derive(Serialize)]
+pub struct RoomRef {
+    pub id: String,
+    pub name: String,
+}
+
+impl From<Template> for RoomRef {
+    fn from(t: Template) -> Self {
+        RoomRef { id: t.id, name: t.name }
+    }
+}
+
+pub enum ClaimOutcome {
+    /// Added now.
+    Added { device: ManagedDevice, room: RoomRef },
+    /// Already in this home: setting it up again (new Wi-Fi, a reset).
+    AlreadyHere { device: ManagedDevice, room: Option<RoomRef> },
+    /// In someone else's home.
+    Elsewhere,
+    /// `RoomChoice::Existing` isn't a room of this home.
+    NoSuchRoom,
+}
+
+/// Adds `serial` to `home_id`: a device named `name` in the chosen room, with
+/// the model's components appended to the room's layout and tied to it.
+/// One transaction, so two people entering the same code can't both get it.
+pub fn claim(
+    conn: &mut SqliteConnection,
+    serial: &str,
+    model: &Model,
+    home_id: &str,
+    room: RoomChoice,
+    name: &str,
+) -> QueryResult<ClaimOutcome> {
+    conn.immediate_transaction(|conn| {
+        let Some(unit) = unit_by_serial(conn, serial)? else {
+            return Err(diesel::result::Error::NotFound);
+        };
+        if let Some(device) = claimed_device(conn, &unit)? {
+            if device.user_id != home_id {
+                return Ok(ClaimOutcome::Elsewhere);
+            }
+            let room = match &device.template_id {
+                Some(tid) => get_template(conn, tid, home_id)?.map(RoomRef::from),
+                None => None,
+            };
+            return Ok(ClaimOutcome::AlreadyHere { device, room });
+        }
+
+        let room = match room {
+            RoomChoice::Existing(id) => match get_template(conn, id, home_id)? {
+                Some(t) => t,
+                None => return Ok(ClaimOutcome::NoSuchRoom),
+            },
+            RoomChoice::New(room_name) => create_template(conn, home_id, room_name)?,
+        };
+        let device = create_managed_device(conn, home_id, Some(&room.id), name)?;
+
+        // Below whatever the room already has (the layout sorts by grid_y).
+        let first_y = list_components(conn, &room.id)?
+            .iter()
+            .map(|c| c.grid_y + 1)
+            .max()
+            .unwrap_or(0);
+        for (y, part) in (first_y..).zip(&model.components) {
+            let label = if model.components.len() == 1 { name.to_string() } else { format!("{name} {}", part.key) };
+            create_component(
+                conn,
+                &room.id,
+                &part.kind,
+                &label,
+                &part.key,
+                Some(&format!("{}_cmd", part.key)),
+                &part.config(&device.id).to_string(),
+                0,
+                y,
+                2,
+                2,
+            )?;
+        }
+
+        diesel::update(device_units::table.find(serial))
+            .set((
+                device_units::home_id.eq(home_id),
+                device_units::device_id.eq(&device.id),
+                device_units::claimed_at.eq(Utc::now().naive_utc()),
+                device_units::updated_at.eq(Utc::now().naive_utc()),
+            ))
+            .execute(conn)?;
+        Ok(ClaimOutcome::Added { device, room: room.into() })
+    })
+}

@@ -624,6 +624,26 @@ static ROUTES: &[Route] = &[
         "/invites/x/accept",
         Unauthed("holding the link is the invitation (tests/shared_homes.rs)")
     ),
+    r!(
+        "POST",
+        "/units/lookup",
+        "/units/lookup",
+        Unauthed("public: the setup code on the label is the secret (tests/products.rs)"),
+        || json!({"code": "0000-0000-0000"})
+    ),
+    r!(
+        "POST",
+        "/units/claim",
+        "/units/claim",
+        AuthedOwnerSkipped("needs a unit registered at the factory (tests/products.rs)"),
+        || json!({"code": "0000-0000-0000", "room_id": "{room}"})
+    ),
+    r!(
+        "POST",
+        "/factory/units",
+        "/factory/units",
+        Unauthed("factory token, not a session; off unless NEXORA_FACTORY_TOKEN is set (tests/products.rs)")
+    ),
     r!("GET", "/presence/people", "/presence/people", Authed),
     r!(
         "POST",
