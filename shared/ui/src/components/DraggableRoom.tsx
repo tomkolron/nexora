@@ -58,7 +58,16 @@ type Props = {
   onDeleteRoom?: (room: Template) => void;
   /** Show the drag grip (off while Home is filtered to one room). */
   reorderable?: boolean;
+  /** Whether this account may operate a device's tiles. Shared homes can make
+   *  some devices view-only for a member (lib/home). Default: yes. */
+  canControlDevice?: (deviceId: string) => boolean;
+  canControlIntegration?: (dev: IntegrationDevice) => boolean;
+  /** Offer timers on tiles. They're server-side automations, so not for guests. Default: yes. */
+  timers?: boolean;
 };
+
+/** A view-only tile: shows its state, takes no taps. */
+const LOCKED_STYLE: React.CSSProperties = { opacity: 0.55, pointerEvents: 'none' };
 
 /** Placeholder tiles while a room's controls load. */
 export function TileSkeletons({ count }: { count: number; wide?: boolean }) {
@@ -80,7 +89,7 @@ export function tileGrid(wide: boolean): React.CSSProperties {
 const sortByGrid = (cs: TemplateComponent[]) =>
   [...cs].sort((a, b) => a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x);
 
-export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], roomDevices, deviceConnected, deviceUpdating, deviceConnecting, boardError = false, onRetry, layout, online, connected, getState, onCommand, onRoomAction, onEditRoom, hidden = false, onToggleHidden, onDeleteRoom, reorderable = true }: Props) {
+export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], roomDevices, deviceConnected, deviceUpdating, deviceConnecting, boardError = false, onRetry, layout, online, connected, getState, onCommand, onRoomAction, onEditRoom, hidden = false, onToggleHidden, onDeleteRoom, reorderable = true, canControlDevice, canControlIntegration, timers = true }: Props) {
   const controls = useDragControls();
   const [menuOpen, setMenuOpen] = usePopover(`room:${room.id}`);
   const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
@@ -91,6 +100,8 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
 
   // "1 of 2 on" counts what Turn all on/off would switch.
   const controllable = sortedComponents.filter(c => CONTROLLABLE.includes(c.component_type));
+  // "Turn all on/off" only when this account may switch something here.
+  const canSwitchAny = controllable.some(c => !canControlDevice || canControlDevice(devFor(c)));
   const onCount = controllable.filter(c => {
     const s = (suffix: string) => getState(devFor(c), suffix);
     switch (c.component_type) {
@@ -171,7 +182,7 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
       )}
       <span style={{ flex: 1 }} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-        {controllable.length > 0 && (
+        {canSwitchAny && (
           <button
             type="button"
             disabled={!connected}
@@ -207,13 +218,14 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
             const stateKey = `${dev.integration_id}:${dev.external_id}`;
             const effectiveState = stateKey in intOptimistic ? intOptimistic[stateKey] : dev.state;
             const ls = dev.device_type === 'light' ? parseLightState(effectiveState) : null;
-            return (
+            const locked = canControlIntegration ? !canControlIntegration(dev) : false;
+            const tile = (
               <IntegrationDeviceTile
                 key={stateKey}
                 dev={dev}
                 effectiveState={effectiveState}
                 onCommand={handleIntCommand(dev)}
-                corner={TIMEABLE_INTEGRATION.includes(dev.device_type) ? (
+                corner={timers && !locked && TIMEABLE_INTEGRATION.includes(dev.device_type) ? (
                   <TimerCorner
                     target={{ kind: 'integration_device', id: dev.id }}
                     name={dev.name}
@@ -222,6 +234,13 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
                   />
                 ) : undefined}
               />
+            );
+            if (!locked) return tile;
+            return (
+              <div key={stateKey} title="View only" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...LOCKED_STYLE }}
+                ref={el => { el?.toggleAttribute('inert', true); }}>
+                {tile}
+              </div>
             );
           });
 
@@ -277,6 +296,7 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
             // a sensor's history stays openable. Controls always are wrapped, so
             // a reconnect doesn't remount them.
             const waiting = !live && Boolean(deviceConnecting?.(devId));
+            const locked = canControlDevice ? !canControlDevice(devId) : false;
             const tile = (
               <DeviceWidget
                 key={c.id}
@@ -287,7 +307,7 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
                 onCommand={(cmd, val) => onCommand(devId, cmd, val)}
                 layout={layout}
                 deviceId={devId}
-                timerTarget={TIMEABLE.includes(c.component_type) ? { kind: 'component', id: c.id } : undefined}
+                timerTarget={timers && !locked && TIMEABLE.includes(c.component_type) ? { kind: 'component', id: c.id } : undefined}
               />
             );
             if (READ_ONLY.includes(c.component_type)) return tile;
@@ -295,10 +315,11 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
               <div
                 key={c.id}
                 className={waiting ? 'nx-pulse' : undefined}
-                style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(waiting ? { pointerEvents: 'none' } : {}) }}
+                title={locked ? 'View only' : undefined}
+                style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(waiting ? { pointerEvents: 'none' } : {}), ...(locked ? LOCKED_STYLE : {}) }}
                 aria-busy={waiting || undefined}
-                // inert (no taps, no keyboard) while waiting; React 18 has no prop for it.
-                ref={el => { el?.toggleAttribute('inert', waiting); }}
+                // inert (no taps, no keyboard) while waiting or view-only; React 18 has no prop for it.
+                ref={el => { el?.toggleAttribute('inert', waiting || locked); }}
               >
                 {tile}
               </div>

@@ -389,7 +389,15 @@ Attempts are reserved before the Argon2 check, so parallel guesses count.
 | `GET` | `/invites/{token}` | Public preview: home name, inviter, role, masked email |
 | `POST` | `/invites/{token}/accept` | Join (signed in; not for accounts that already have rooms/devices or a home) |
 
-`GET /users/me` includes `home: {id, role, owner_name, shared, restricted}`.
+`GET /users/me` includes `home: {id, role, owner_name, shared, restricted, access, device_login}`:
+`access` is the caller's own limits; `device_login` is the owner's MQTT login for Bluetooth device
+setup, sent to the owner and admins only (devices always log in as the owner).
+
+App side (`shared/ui/src/lib/home.ts`): MQTT topics use `home.id` while the MQTT login stays the
+account's own; LAN direct control is owner-only; the local-first copies (IndexedDB, SQLite) are kept
+per account *and* home, so joining or leaving starts from a full snapshot. Pages: **People**
+(`/people`: members, roles, limits, invite links) and the invite landing page (`/invite?token=…`,
+public: sign up or in, join, get the app).
 
 ### Users
 

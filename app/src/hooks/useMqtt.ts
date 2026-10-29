@@ -22,13 +22,15 @@ interface MqttMessagePayload {
 const RELEASE_AFTER_MS = 3_000;
 /** Back in the foreground after this long quiet: check the connection. */
 const QUIET_AFTER_MS = 20_000;
-/** The broker echoes our own probe back (we subscribe to home/{user}/#). */
+/** The broker echoes our own probe back (we subscribe to home/{home}/#). */
 const PROBE_TIMEOUT_MS = 3_000;
 
 interface Shared {
   key: string;
   url: string;
   userId: string;
+  /** The home to subscribe to (a shared home's owner id). */
+  homeId: string;
   secret: string;
   users: number;
   connected: boolean;
@@ -46,13 +48,13 @@ const listeners = new Set<() => void>();
 const notify = () => { version++; listeners.forEach(l => l()); };
 
 function connectNative(s: Shared) {
-  invoke('mqtt_connect', { url: s.url, userId: s.userId, mqttSecret: s.secret })
+  invoke('mqtt_connect', { url: s.url, userId: s.userId, homeId: s.homeId, mqttSecret: s.secret })
     .catch(e => console.error('[MQTT] connect error:', e));
 }
 
-function open(key: string, url: string, userId: string, secret: string): Shared {
+function open(key: string, url: string, userId: string, homeId: string, secret: string): Shared {
   const s: Shared = {
-    key, url, userId, secret, users: 0, connected: false,
+    key, url, userId, homeId, secret, users: 0, connected: false,
     messages: {}, timestamps: {}, lastHeard: Date.now(), unlisten: [], releaseTimer: null, closed: false,
   };
   shared = s;
@@ -88,7 +90,7 @@ function open(key: string, url: string, userId: string, secret: string): Shared 
   return s;
 }
 
-const probeTopic = (s: Shared) => `home/${s.userId}/app/probe`;
+const probeTopic = (s: Shared) => `home/${s.homeId}/app/probe`;
 
 /** `disconnect: false` when a new connection replaces it: mqtt_connect already
  *  drops the old one, and a separate disconnect could land after the connect. */
@@ -102,10 +104,10 @@ function close(s: Shared, disconnect = true) {
   notify();
 }
 
-function acquire(key: string, url: string, userId: string, secret: string) {
+function acquire(key: string, url: string, userId: string, homeId: string, secret: string) {
   let s = shared;
   if (s && s.key !== key) { close(s, false); s = null; }
-  if (!s) s = open(key, url, userId, secret);
+  if (!s) s = open(key, url, userId, homeId, secret);
   if (s.releaseTimer) { clearTimeout(s.releaseTimer); s.releaseTimer = null; }
   s.users++;
   return s;
@@ -157,16 +159,19 @@ export function useMqtt(
   brokerPort?: number,
   brokerTls?: boolean,
   mqttUrl?: string,
+  /** The home whose topics to follow (a shared home's owner id); defaults to `userId`. */
+  homeId?: string,
 ) {
   const brokerUrl = mqttUrl
     ?? (brokerHost
       ? `${brokerTls ? 'mqtts' : 'mqtt'}://${brokerHost}:${brokerPort ?? 1883}`
       : (process.env.NEXT_PUBLIC_MQTT_URL ?? 'mqtt://localhost:1883'));
-  const key = userId && mqttSecret ? `${brokerUrl}|${userId}|${mqttSecret}` : '';
+  const home = homeId ?? userId;
+  const key = userId && mqttSecret ? `${brokerUrl}|${userId}|${home}|${mqttSecret}` : '';
 
   useEffect(() => {
-    if (!key || !userId || !mqttSecret) return;
-    const s = acquire(key, brokerUrl, userId, mqttSecret);
+    if (!key || !userId || !home || !mqttSecret) return;
+    const s = acquire(key, brokerUrl, userId, home, mqttSecret);
     return () => release(s);
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
 

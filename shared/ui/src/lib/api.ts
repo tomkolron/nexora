@@ -4,6 +4,7 @@ import axios from 'axios';
 import useSWR, { mutate as globalMutate } from 'swr';
 import { isNative, getSessionToken } from '@/lib/mobileSession';
 import { mutations } from './localMutations';
+import type { HomeInfo } from './home';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
 
@@ -46,6 +47,8 @@ export type User = {
   created_at: string;
   /** How this account can sign in. */
   auth_methods: { google: boolean; password: boolean };
+  /** The home this account uses (missing from older servers: its own). See lib/home. */
+  home?: HomeInfo;
 };
 
 export const useGetUser = () => {
@@ -61,7 +64,7 @@ export const useGetUser = () => {
           // '/login/' as well as '/login' — compare loosely or this reloads
           // to '/login' while already there, forever.
           const path = typeof window !== 'undefined' ? window.location.pathname.replace(/\/+$/, '') : '';
-          if (typeof window !== 'undefined' && path !== '/login' && path !== '/signup') {
+          if (typeof window !== 'undefined' && path !== '/login' && path !== '/signup' && path !== '/invite') {
             window.location.replace('/login');
           }
         }

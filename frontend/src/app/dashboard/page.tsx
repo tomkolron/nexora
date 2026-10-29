@@ -25,12 +25,13 @@ import { activeOta, otaStateTopic } from '@/lib/otaState';
 import { useLocalDevices } from '@/hooks/useLocalDevices';
 import { sendDeviceCommand, TransportContext } from '@/lib/transport';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
+import { canAuthor, canManage, deviceLevel, integrationDeviceLevel, homeIdOf, lanSecretOf } from '@nexora/ui/lib/home';
 
 export default function DashboardPage() {
   const router = useRouter();
   const { user, isLoading } = useGetUser();
-  const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret);
-  const { localDevices, stateUpdates } = useLocalDevices(user?.id, user?.mqtt_secret);
+  const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret, homeIdOf(user));
+  const { localDevices, stateUpdates } = useLocalDevices(homeIdOf(user), lanSecretOf(user));
   const [, setTick] = useState(0);
   useEffect(() => {
     const id = setInterval(() => setTick(t => t + 1), STATUS_TICK_MS);
@@ -118,7 +119,7 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!stateUpdates || !user) return;
     const { deviceId, entries } = stateUpdates;
-    const topicPrefix = `home/${user.id}/devices/${deviceId}`;
+    const topicPrefix = `home/${homeIdOf(user)}/devices/${deviceId}`;
     setLanMessages(prev => ({
       ...prev,
       ...Object.fromEntries(
@@ -156,17 +157,17 @@ export default function DashboardPage() {
   useEffect(() => () => { if (appliedTimer.current) clearTimeout(appliedTimer.current); }, []);
 
   const getState = (deviceId: string, topicSuffix: string) =>
-    lanMessages[`home/${user?.id}/devices/${deviceId}/${topicSuffix}`]
-    ?? messages[`home/${user?.id}/devices/${deviceId}/${topicSuffix}`]
+    lanMessages[`home/${homeIdOf(user)}/devices/${deviceId}/${topicSuffix}`]
+    ?? messages[`home/${homeIdOf(user)}/devices/${deviceId}/${topicSuffix}`]
     ?? optimisticStates[`${deviceId}/${topicSuffix}`]
     ?? deviceSeedStates[deviceId]?.[topicSuffix];
 
   const isDeviceUpdating = (deviceId: string) =>
-    Boolean(user) && activeOta(messages[otaStateTopic(user!.id, deviceId)])?.phase === 'deploying';
+    Boolean(user) && activeOta(messages[otaStateTopic(homeIdOf(user!), deviceId)])?.phase === 'deploying';
 
   const getDeviceStatus = (deviceId: string): 'online' | 'offline' => {
     if (FORCE_CONNECTED) return 'online';
-    const pongTs = timestamps[`home/${user?.id}/devices/${deviceId}/pong`];
+    const pongTs = timestamps[`home/${homeIdOf(user)}/devices/${deviceId}/pong`];
     if (!pongTs) return 'offline';
     return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
   };
@@ -190,13 +191,13 @@ export default function DashboardPage() {
   }, [managedDevices]);
   useEffect(() => {
     if (!user || !connected || deviceIds.length === 0) return;
-    deviceIds.forEach(id => publish(`home/${user.id}/devices/${id}/ping`, '1'));
+    deviceIds.forEach(id => publish(`home/${homeIdOf(user)}/devices/${id}/ping`, '1'));
   }, [connected, deviceIds.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!user || deviceIds.length === 0) return;
     const interval = setInterval(() => {
-      if (connected) deviceIds.forEach(id => publish(`home/${user.id}/devices/${id}/ping`, '1'));
+      if (connected) deviceIds.forEach(id => publish(`home/${homeIdOf(user)}/devices/${id}/ping`, '1'));
     }, PING_INTERVAL_MS);
     return () => clearInterval(interval);
   }, [deviceIds.join(','), connected]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -206,7 +207,7 @@ export default function DashboardPage() {
     sendDeviceCommand(deviceId, cmdSuffix, value, {
       localDevices,
       publish,
-      userId: user.id,
+      userId: homeIdOf(user),
     });
     // AC sends its whole state as one JSON ac_cmd — expand it into the individual
     // state topics so the UI reflects every field immediately.
@@ -281,6 +282,8 @@ export default function DashboardPage() {
 
   const lightsOn = Object.values(catalog).filter(d => isLight(d) && isDeviceOn(d, getState)).length;
 
+  // Shared homes: only the owner and admins change rooms (lib/home).
+  const manager = canManage(user);
   const renderRoom = (room: Template, { reorderable }: RoomRenderOptions) => {
     const board = dashboards[room.id] ?? null;
     const roomDevs = roomDevicesByTemplate[room.id] ?? [];
@@ -307,11 +310,14 @@ export default function DashboardPage() {
         getState={getState}
         onCommand={handleCommand}
         onRoomAction={runRoomAction}
-        onEditRoom={(roomId) => router.push(`/rooms/view?id=${roomId}`)}
+        onEditRoom={manager ? (roomId) => router.push(`/rooms/view?id=${roomId}`) : undefined}
         hidden={hiddenIds.has(room.id)}
         onToggleHidden={toggleHidden}
-        onDeleteRoom={setDeletingRoom}
-        reorderable={reorderable}
+        onDeleteRoom={manager ? setDeletingRoom : undefined}
+        reorderable={reorderable && manager}
+        canControlDevice={(devId) => deviceLevel(user, devId, room.id) === 'control'}
+        canControlIntegration={(dev) => integrationDeviceLevel(user, dev.id, dev.room_id) === 'control'}
+        timers={canAuthor(user)}
       />
     );
   };
@@ -363,7 +369,7 @@ export default function DashboardPage() {
       onToggleShowHidden={() => setShowHidden(v => !v)}
       lightsOn={lightsOn}
       onReorder={handleReorder}
-      onAddRoom={() => setNewRoomOpen(true)}
+      onAddRoom={manager ? () => setNewRoomOpen(true) : undefined}
     >
       <NewRoomSheet
         open={newRoomOpen}

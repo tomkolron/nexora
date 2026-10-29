@@ -100,7 +100,7 @@ async fn an_invited_account_uses_the_home_it_joined() {
     // The link can be previewed signed out.
     let (status, preview) = send(&app, "GET", &format!("/invites/{token}"), As::Anonymous, None).await;
     assert_eq!(status, 200);
-    assert_eq!(preview["home_name"], "olivia's home");
+    assert_eq!(preview["home_name"], "olivia's Home");
     assert_eq!(preview["role"], "member");
 
     let (status, joined) = send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&dana), None).await;
@@ -280,6 +280,9 @@ async fn hidden_rooms_and_devices_disappear_for_that_member() {
 
     let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&kid), None).await;
     assert_eq!(me["home"]["restricted"], true);
+    assert_eq!(me["home"]["access"].as_array().unwrap().len(), 3, "their own limits");
+    assert_eq!(me["home"]["device_login"], Value::Null, "guests can't set up devices");
+    assert!(!me.to_string().contains(&owner.mqtt_secret));
     let (_, rooms) = send(&app, "GET", "/templates", As::Bearer(&kid), None).await;
     assert_eq!(ids(&rooms), vec![living.clone()]);
     assert_eq!(send(&app, "GET", &format!("/templates/{study}"), As::Bearer(&kid), None).await.0, 404);
@@ -419,6 +422,8 @@ async fn firmware_always_carries_the_owners_login() {
     let esp = device(&app, &admin, &living, "ESP").await;
     let (status, sketch) = send(&app, "GET", &format!("/devices/{esp}/sketch"), As::Bearer(&admin), None).await;
     assert_eq!(status, 200, "{sketch}");
+    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&admin), None).await;
+    assert_eq!(me["home"]["device_login"], json!({"user": owner.id, "secret": owner.mqtt_secret}));
     let text = sketch.to_string();
     assert!(text.contains(&owner.id) && text.contains(&owner.mqtt_secret), "owner's MQTT login");
     assert!(!text.contains(&admin.mqtt_secret), "never the admin's");

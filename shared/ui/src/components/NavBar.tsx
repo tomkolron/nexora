@@ -7,10 +7,11 @@ import { useEffect } from 'react';
 import NextLink from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import useSWR from 'swr';
-import { Blocks, Cpu, Download, House, Settings, Sparkles, Timer, type LucideIcon } from 'lucide-react';
+import { Blocks, Cpu, Download, House, Settings, Sparkles, Timer, Users, type LucideIcon } from 'lucide-react';
 import NexoraLogo from '@/components/NexoraLogo';
 import { listTemplates, useGetUser } from '@/lib/api';
 import { signOut } from '../lib/auth';
+import { pageAllowed } from '../lib/home';
 import { FONT, T } from '../tokens';
 
 export const SIDEBAR_WIDTH = 244;
@@ -21,6 +22,7 @@ const allLinks: NavLink[] = [
   { href: '/commands', label: 'Commands', icon: Sparkles },
   { href: '/devices', label: 'Devices', icon: Cpu },
   { href: '/integrations', label: 'Integrations', icon: Blocks },
+  { href: '/people', label: 'People', icon: Users },
   { href: '/download', label: 'Download', icon: Download },
 ];
 
@@ -59,10 +61,12 @@ export default function NavBar({ hideDownload = false, extraLinks = [] }: {
   const links = [
     ...(hideDownload ? allLinks.filter(l => l.href !== '/download') : allLinks),
     ...extraLinks,
-  ];
+  ].filter(l => pageAllowed(user, l.href));
   // A room's page belongs to Home, where rooms are managed.
   const isActive = (href: string) => pathname.startsWith(href) || (href === '/dashboard' && pathname.startsWith('/rooms'));
   const firstName = user?.name?.split(' ')[0] ?? '';
+  // A shared home is named after its owner, whoever is looking.
+  const ownerFirstName = (user?.home?.owner_name ?? user?.name ?? '').split(' ')[0];
   const city = cityOf(Intl.DateTimeFormat().resolvedOptions().timeZone);
 
   return (
@@ -84,7 +88,7 @@ export default function NavBar({ hideDownload = false, extraLinks = [] }: {
         }}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 14, fontWeight: 600, color: T.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {firstName ? `${firstName}'s Home` : 'Home'}
+              {ownerFirstName ? `${ownerFirstName}'s Home` : 'Home'}
             </div>
             <div style={{ fontFamily: FONT.mono, fontSize: 11, color: T.muted, marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {city}{rooms ? ` · ${rooms.length} room${rooms.length === 1 ? '' : 's'}` : ''}

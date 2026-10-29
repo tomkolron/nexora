@@ -110,6 +110,10 @@ pub async fn get_sync_status(state: State<'_, SyncState>) -> Result<SyncStatus, 
 pub async fn sync_now(
     api_base: String,
     token: String,
+    // The home whose data to keep locally: a shared home's owner id. Local rows
+    // carry the server's `user_id`, which is the home's id. Defaults to the
+    // account's own home.
+    home_id: Option<String>,
     pool: State<'_, DbPool>,
     sync_state: State<'_, SyncState>,
 ) -> Result<SyncStatus, String> {
@@ -136,17 +140,25 @@ pub async fn sync_now(
         }
     };
 
+    let home = home_scope(home_id, &user_id);
+
     // Push dirty records first so the server has our local changes before we
     // overwrite anything with the pull.
-    if let Err(e) = push_dirty_to_backend(&client, &api_base, &token, &pool).await {
+    if let Err(e) = push_dirty_to_backend(&client, &api_base, &token, &pool, &home).await {
         log::warn!("[sync] push failed (continuing with pull): {e}");
         *sync_state.status.lock().await = SyncStatus::Offline;
         return Ok(SyncStatus::Offline);
     }
 
-    let sync_key = format!("last_synced_at:{user_id}");
+    // Per account and home: joining or leaving a shared home starts from a full
+    // snapshot instead of a cursor from the other home.
+    let sync_key = if home == user_id {
+        format!("last_synced_at:{user_id}")
+    } else {
+        format!("last_synced_at:{user_id}:{home}")
+    };
     let since = db::get_meta(&pool, &sync_key).await;
-    let mut result = pull_from_backend(&client, &api_base, &token, &pool, since.as_deref()).await;
+    let mut result = pull_from_backend(&client, &api_base, &token, &pool, &home, since.as_deref()).await;
 
     // A failed pull never advances last_synced_at, so an incremental request the
     // local database can't apply would fail identically on every future sync and
@@ -154,7 +166,7 @@ pub async fn sync_now(
     // self-consistent, so fall back to one instead of retrying the same window.
     if let (Err(e), Some(_)) = (&result, &since) {
         log::warn!("[sync] incremental pull failed ({e}); retrying with a full snapshot");
-        result = pull_from_backend(&client, &api_base, &token, &pool, None).await;
+        result = pull_from_backend(&client, &api_base, &token, &pool, &home, None).await;
     }
 
     let status = match result {
@@ -178,6 +190,8 @@ pub async fn sync_now(
 pub async fn push_dirty(
     api_base: String,
     token: String,
+    // See `sync_now`.
+    home_id: Option<String>,
     pool: State<'_, DbPool>,
 ) -> Result<(), String> {
     let pool = pool.0.clone();
@@ -185,7 +199,8 @@ pub async fn push_dirty(
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
-    push_dirty_to_backend(&client, &api_base, &token, &pool)
+    let home = home_scope(home_id, &user_id_from_token(&token)?);
+    push_dirty_to_backend(&client, &api_base, &token, &pool, &home)
         .await
         .map_err(|e| e.to_string())
 }
@@ -197,8 +212,9 @@ async fn push_dirty_to_backend(
     api_base: &str,
     token: &str,
     pool: &sqlx::Pool<sqlx::Sqlite>,
+    home: &str,
 ) -> Result<(), String> {
-    let user_id = user_id_from_token(token)?;
+    let user_id = home.to_string();
     let rooms = db::get_dirty_rooms(pool, &user_id)
         .await
         .map_err(|e| e.to_string())?;
@@ -272,9 +288,10 @@ async fn pull_from_backend(
     api_base: &str,
     token: &str,
     pool: &sqlx::Pool<sqlx::Sqlite>,
+    home: &str,
     since: Option<&str>,
 ) -> Result<String, String> {
-    let user_id = user_id_from_token(token)?;
+    let user_id = home.to_string();
     let request = if let Some(since) = since {
         client
             .get(format!("{api_base}/sync/changes"))
@@ -425,6 +442,12 @@ async fn pull_from_backend(
     }
 
     Ok(snap.server_time)
+}
+
+/// Whose rows the local database holds: the shared home's id, else the
+/// account's own (its user id).
+fn home_scope(home_id: Option<String>, user_id: &str) -> String {
+    home_id.filter(|h| !h.is_empty()).unwrap_or_else(|| user_id.to_string())
 }
 
 fn user_id_from_token(token: &str) -> Result<String, String> {

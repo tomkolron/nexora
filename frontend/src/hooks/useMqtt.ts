@@ -7,17 +7,23 @@ export type MqttPublish = (topic: string, message: string) => void;
 
 /** Back in the foreground after this long quiet: check the connection. */
 const QUIET_AFTER_MS = 20_000;
-/** The broker echoes our own probe back (we subscribe to home/{user}/#). */
+/** The broker echoes our own probe back (we subscribe to home/{home}/#). */
 const PROBE_TIMEOUT_MS = 3_000;
 
-export function useMqtt(userId: string | undefined, mqttSecret: string | undefined) {
+/**
+ * Live MQTT for the web app. Signs in as the account (`userId` +
+ * `mqttSecret`) and follows the home's topics: `homeId` is the shared home's
+ * owner id, defaulting to `userId` for an account's own home.
+ */
+export function useMqtt(userId: string | undefined, mqttSecret: string | undefined, homeId?: string) {
   const clientRef = useRef<MqttClient | null>(null);
   const [connected, setConnected] = useState(false);
   const [messages, setMessages] = useState<Messages>({});
   const [timestamps, setTimestamps] = useState<Timestamps>({});
 
   useEffect(() => {
-    if (!userId || !mqttSecret) return;
+    const home = homeId ?? userId;
+    if (!userId || !mqttSecret || !home) return;
 
     const brokerUrl = process.env.NEXT_PUBLIC_MQTT_URL!;
     const client = mqtt.connect(brokerUrl, {
@@ -31,12 +37,12 @@ export function useMqtt(userId: string | undefined, mqttSecret: string | undefin
     client.on('connect', () => {
       lastHeard = Date.now();
       setConnected(true);
-      client.subscribe(`home/${userId}/#`, (err) => {
+      client.subscribe(`home/${home}/#`, (err) => {
         if (err) console.error('[MQTT] subscribe error:', err);
       });
     });
 
-    const probeTopic = `home/${userId}/app/probe`;
+    const probeTopic = `home/${home}/app/probe`;
     client.on('message', (topic, payload) => {
       lastHeard = Date.now();
       if (topic === probeTopic) return;
@@ -79,7 +85,7 @@ export function useMqtt(userId: string | undefined, mqttSecret: string | undefin
       clientRef.current = null;
       setConnected(false);
     };
-  }, [userId]);
+  }, [userId, homeId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const publish = useCallback<MqttPublish>((topic: string, message: string) => {
     clientRef.current?.publish(topic, message, (err) => {

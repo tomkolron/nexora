@@ -19,6 +19,7 @@ import {
 } from '@/lib/api';
 import { apiErrorMessage } from '../lib/apiError';
 import { IntegrationDeviceTile, applyIntegrationCommand } from './IntegrationDeviceTile';
+import { useManagersOnly } from '../lib/homeGuard';
 
 // Accent colours keyed by plugin id — add any new plugin here, defaults to purple
 const ACCENTS: Record<string, string> = {
@@ -226,6 +227,8 @@ function DeviceList({ integration, onSynced }: { integration: Integration; onSyn
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 export default function IntegrationsPage() {
+  // Integrations are managed by the home's owner and admins.
+  useManagersOnly();
   const isWide = useIsWide();
 
   const [plugins, setPlugins] = useState<IntegrationPlugin[] | null>(null);

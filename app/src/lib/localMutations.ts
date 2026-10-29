@@ -7,27 +7,29 @@ import { configureMutations } from '@nexora/ui/lib/localMutations';
 import type { LocalMutationsAdapter, CommandInput, CommandRecord } from '@nexora/ui/lib/localMutations';
 import type { Template, TemplateComponent, ManagedDevice, CreateComponentInput } from '@nexora/ui/lib/api';
 import { getSessionToken } from '@/lib/mobileSession';
+import { rememberedHomeId } from '@nexora/ui/lib/home';
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/$/, '');
 
 async function pushDirtyBg() {
   const token = await getSessionToken();
   if (!token || !API_BASE) return;
-  invoke('push_dirty', { apiBase: API_BASE, token }).catch((e) =>
+  invoke('push_dirty', { apiBase: API_BASE, token, homeId: await currentHomeId() }).catch((e) =>
     console.warn('[sync] push_dirty failed (will retry on next sync):', e)
   );
 }
 
-async function currentUserId(): Promise<string> {
+/** Whose rows the local database holds: the account's home (see lib/home). */
+export async function currentHomeId(): Promise<string> {
   const token = await getSessionToken();
-  return token ? parseUserId(token) : '';
+  return token ? rememberedHomeId(parseUserId(token)) : '';
 }
 
 const tauriAdapter: LocalMutationsAdapter = {
   // ── Rooms ─────────────────────────────────────────────────────────────────
 
   async listTemplates(): Promise<Template[]> {
-    const userId = await currentUserId();
+    const userId = await currentHomeId();
     const rooms = await invoke<Array<{ id: string; user_id: string; name: string; position: number }>>('get_rooms', { userId });
     return rooms.map((room) => ({ ...room, created_at: '' }));
   },
@@ -48,7 +50,7 @@ const tauriAdapter: LocalMutationsAdapter = {
         grid_w: number;
         grid_h: number;
       }>
-    ]>('get_room_with_components', { roomId: id, userId: await currentUserId() });
+    ]>('get_room_with_components', { roomId: id, userId: await currentHomeId() });
 
     return {
       template: { ...room, created_at: '' },
@@ -72,7 +74,7 @@ const tauriAdapter: LocalMutationsAdapter = {
   async createTemplate(name): Promise<Template> {
     const id = crypto.randomUUID();
     // Get current max position so new room appears at the end.
-    const userId = await currentUserId();
+    const userId = await currentHomeId();
     const rooms = await invoke<Array<{ position: number }>>('get_rooms', { userId });
     const position = rooms.length > 0 ? Math.max(...rooms.map((r) => r.position)) + 1 : 0;
     await invoke('local_upsert_room', { id, userId, name, position });
@@ -81,7 +83,7 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async updateTemplate(id, name): Promise<void> {
-    const rooms = await invoke<Array<{ id: string; user_id: string; position: number }>>('get_rooms', { userId: await currentUserId() });
+    const rooms = await invoke<Array<{ id: string; user_id: string; position: number }>>('get_rooms', { userId: await currentHomeId() });
     const room = rooms.find((r) => r.id === id);
     if (!room) return;
     await invoke('local_upsert_room', { id, userId: room.user_id, name, position: room.position });
@@ -89,14 +91,14 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async deleteTemplate(id): Promise<void> {
-    await invoke('local_delete_room', { id, userId: await currentUserId() });
+    await invoke('local_delete_room', { id, userId: await currentHomeId() });
     pushDirtyBg();
   },
 
   async reorderHome(ids): Promise<void> {
     // Filter out the "commands" sentinel — only room IDs go into local_reorder_rooms.
     const roomIds = ids.filter((id) => id !== 'commands');
-    await invoke('local_reorder_rooms', { ids: roomIds, userId: await currentUserId() });
+    await invoke('local_reorder_rooms', { ids: roomIds, userId: await currentHomeId() });
     // Reorder also affects home_commands_position on the user — still needs the API.
     const { api } = await import('@nexora/ui/lib/api');
     api.put('/templates/reorder', { ids }).catch(() => {});
@@ -133,7 +135,7 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async updateComponent(id, input): Promise<void> {
-    const userId = await currentUserId();
+    const userId = await currentHomeId();
     const rooms = await invoke<Array<{ id: string }>>('get_rooms', { userId });
     let roomId = '';
     for (const room of rooms) {
@@ -165,14 +167,14 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async deleteComponent(id): Promise<void> {
-    await invoke('local_delete_component', { id, userId: await currentUserId() });
+    await invoke('local_delete_component', { id, userId: await currentHomeId() });
     pushDirtyBg();
   },
 
   // ── Devices ───────────────────────────────────────────────────────────────
 
   async listDevices(): Promise<ManagedDevice[]> {
-    const devices = await invoke<Array<{ id: string; user_id: string; room_id: string | null; name: string }>>('get_devices', { userId: await currentUserId() });
+    const devices = await invoke<Array<{ id: string; user_id: string; room_id: string | null; name: string }>>('get_devices', { userId: await currentHomeId() });
     return devices.map((device) => ({
       id: device.id,
       user_id: device.user_id,
@@ -184,14 +186,14 @@ const tauriAdapter: LocalMutationsAdapter = {
 
   async createDevice(name, templateId): Promise<ManagedDevice> {
     const id = crypto.randomUUID();
-    const userId = await currentUserId();
+    const userId = await currentHomeId();
     await invoke('local_upsert_device', { id, userId, name, roomId: templateId ?? null });
     pushDirtyBg();
     return { id, user_id: userId, name, template_id: templateId ?? null, created_at: new Date().toISOString() };
   },
 
   async updateDevice(id, name, templateId): Promise<void> {
-    const devices = await invoke<Array<{ id: string; user_id: string }>>('get_devices', { userId: await currentUserId() });
+    const devices = await invoke<Array<{ id: string; user_id: string }>>('get_devices', { userId: await currentHomeId() });
     const device = devices.find((d) => d.id === id);
     if (!device) return;
     await invoke('local_upsert_device', { id, userId: device.user_id, name, roomId: templateId ?? null });
@@ -199,12 +201,12 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async deleteDevice(id): Promise<void> {
-    await invoke('local_delete_device', { id, userId: await currentUserId() });
+    await invoke('local_delete_device', { id, userId: await currentHomeId() });
     pushDirtyBg();
   },
 
   async decommissionDevice(id): Promise<void> {
-    const devices = await invoke<Array<{ id: string; user_id: string; name: string }>>('get_devices', { userId: await currentUserId() });
+    const devices = await invoke<Array<{ id: string; user_id: string; name: string }>>('get_devices', { userId: await currentHomeId() });
     const device = devices.find((d) => d.id === id);
     if (!device) return;
     await invoke('local_upsert_device', { id, userId: device.user_id, name: device.name, roomId: null });
@@ -214,12 +216,12 @@ const tauriAdapter: LocalMutationsAdapter = {
   // ── Commands ──────────────────────────────────────────────────────────────
 
   async listCommands(): Promise<CommandRecord[]> {
-    return invoke<CommandRecord[]>('get_commands', { userId: await currentUserId() });
+    return invoke<CommandRecord[]>('get_commands', { userId: await currentHomeId() });
   },
 
   async createCommand(input: CommandInput): Promise<CommandRecord> {
     const id = crypto.randomUUID();
-    const userId = await currentUserId();
+    const userId = await currentHomeId();
     await invoke('local_upsert_command', {
       id,
       userId,
@@ -234,7 +236,7 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async updateCommand(id, input: CommandInput): Promise<void> {
-    const commands = await invoke<Array<{ id: string; user_id: string }>>('get_commands', { userId: await currentUserId() });
+    const commands = await invoke<Array<{ id: string; user_id: string }>>('get_commands', { userId: await currentHomeId() });
     const cmd = commands.find((c) => c.id === id);
     if (!cmd) return;
     await invoke('local_upsert_command', {
@@ -250,7 +252,7 @@ const tauriAdapter: LocalMutationsAdapter = {
   },
 
   async deleteCommand(id): Promise<void> {
-    await invoke('local_delete_command', { id, userId: await currentUserId() });
+    await invoke('local_delete_command', { id, userId: await currentHomeId() });
     pushDirtyBg();
   },
 };

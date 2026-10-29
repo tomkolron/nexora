@@ -39,6 +39,8 @@ fn parse_broker_url(url: &str) -> (String, u16, bool) {
 pub async fn mqtt_connect(
     url: String,
     user_id: String,
+    // The home to subscribe to (a shared home's owner id); defaults to `user_id`.
+    home_id: Option<String>,
     mqtt_secret: String,
     app: AppHandle,
     state: State<'_, MqttState>,
@@ -76,7 +78,8 @@ pub async fn mqtt_connect(
     }
 
     let (client, mut event_loop) = AsyncClient::new(mqtt_opts, 64);
-    let subscribe_topic = format!("home/{user_id}/#");
+    let home = home_id.filter(|h| !h.is_empty()).unwrap_or_else(|| user_id.clone());
+    let subscribe_topic = format!("home/{home}/#");
 
     {
         let mut guard = state.client.lock().await;

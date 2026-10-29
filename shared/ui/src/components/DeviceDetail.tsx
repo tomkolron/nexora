@@ -20,6 +20,7 @@ import { useStillConnecting } from '../lib/connecting';
 import { apiErrorMessage } from '../lib/apiError';
 import DeviceFirmwarePanel from './DeviceFirmwarePanel';
 import { CodeIcon, EditIcon, IconButton } from './IconButton';
+import { homeIdOf } from '../lib/home';
 
 export interface DeviceMqtt {
   messages: Record<string, string>;
@@ -112,16 +113,16 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
   }, []);
   useEffect(() => {
     if (!user || !connected || !id) return;
-    const ping = () => publish(`home/${user.id}/devices/${id}/ping`, '1');
+    const ping = () => publish(`home/${homeIdOf(user)}/devices/${id}/ping`, '1');
     ping();
     const t = setInterval(ping, PING_INTERVAL_MS);
     return () => clearInterval(t);
   }, [user?.id, connected, id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const pongTs = user ? timestamps[`home/${user.id}/devices/${id}/pong`] : undefined;
+  const pongTs = user ? timestamps[`home/${homeIdOf(user)}/devices/${id}/pong`] : undefined;
   const online = FORCE_CONNECTED || Boolean(isLocal?.(id)) || Boolean(pongTs && Date.now() - pongTs < PONG_TIMEOUT_MS);
-  const status = deviceStatus(online, user ? activeOta(messages[otaStateTopic(user.id, id)]) : null, stillConnecting);
-  const fwVersion = user ? messages[`home/${user.id}/devices/${id}/fw`] : undefined;
+  const status = deviceStatus(online, user ? activeOta(messages[otaStateTopic(homeIdOf(user), id)]) : null, stillConnecting);
+  const fwVersion = user ? messages[`home/${homeIdOf(user)}/devices/${id}/fw`] : undefined;
 
   // ── Rename / move ────────────────────────────────────────────────────────
   const [editing, setEditing] = useState(false);
