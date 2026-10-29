@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Activity, AirVent, Clapperboard, Lightbulb, Moon, Power, Sun } from 'lucide-react';
+import { Activity, AirVent, Clapperboard, Lightbulb, Moon, Power, Sun, Timer } from 'lucide-react';
 import styles from './Landing.module.css';
 
 // A self-contained copy of a room on the Home screen. Nothing here talks to a
@@ -145,6 +145,11 @@ export default function LandingDemo() {
               </div>
             </span>
           </div>
+        </div>
+
+        <div className={styles.demoAuto}>
+          <Timer size={15} strokeWidth={2} aria-hidden />
+          <span>Next: <b>Bedtime</b> at 23:30 turns everything off</span>
         </div>
 
         <p className={styles.demoCaption}>Go ahead, tap it. These are the same tiles you get at home.</p>

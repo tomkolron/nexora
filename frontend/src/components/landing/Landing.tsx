@@ -56,14 +56,13 @@ export default function Landing() {
         <section className={styles.hero}>
           <div className={`${styles.wrap} ${styles.heroGrid}`}>
             <div>
-              <div className={styles.eyebrow}><span className={styles.liveDot} aria-hidden />Smart home, local first</div>
+              <div className={styles.eyebrow}><span className={styles.liveDot} aria-hidden />Smart home, made simple</div>
               <h1 className={styles.h1}>
-                Design the room.<br /><em>Nexora writes the firmware.</em>
+                Your home,<br /><em>on autopilot.</em>
               </h1>
               <p className={styles.lede}>
-                Lay out the switches, dimmers, sensors and AC in a room. Nexora builds the firmware for your ESP32,
-                installs it over the air, and puts every device in one calm dashboard, next to your Hue, Govee and
-                Shelly gear.
+                Lights that come on when you walk in, an AC that cools the house before you’re back, and one tap
+                for movie night. Nexora puts every device in one simple app and runs your routines for you.
               </p>
               <div className={styles.heroCtas}>
                 <NextLink href="/signup" className={`${styles.btn} ${styles.btnPrimary} ${styles.btnLg}`}>
@@ -73,7 +72,7 @@ export default function Landing() {
                   Sign in
                 </NextLink>
               </div>
-              <p className={styles.heroNote}>Commands go over your Wi‑Fi first, and through the cloud only when you’re away.</p>
+              <p className={styles.heroNote}>Works with Hue, Govee, LIFX, SwitchBot and Shelly, and keeps working when the internet doesn’t.</p>
             </div>
             <LandingDemo />
           </div>
@@ -94,10 +93,9 @@ export default function Landing() {
           <div className={styles.wrap}>
             <div className={styles.sectionHead}>
               <div className={styles.kicker}>How it works</div>
-              <h2 className={styles.h2}>From a bare board to a working room, without writing a line of C++.</h2>
+              <h2 className={styles.h2}>Set it up once. Then forget about it.</h2>
               <p className={styles.sub}>
-                Tell Nexora what’s wired to which pin. It handles the code, the build and the update, and you can
-                still open the code and edit it yourself.
+                No hub to buy and nothing to configure by hand. Your phone does the setup, and Nexora does the rest.
               </p>
             </div>
 
@@ -105,43 +103,40 @@ export default function Landing() {
               <article className={styles.step}>
                 <div className={styles.stepBody}>
                   <div className={styles.stepNum}>01</div>
-                  <h3 className={styles.h3}>Draw the room</h3>
-                  <p className={styles.p}>Add components and choose a pin for each. Toggles, dimmers, RGB strips, sensors, IR air conditioners and TVs.</p>
+                  <h3 className={styles.h3}>Connect your devices</h3>
+                  <p className={styles.p}>Pair new devices from your phone over Bluetooth, or connect Hue, Govee and your other brands to bring in what you already own.</p>
                 </div>
                 <div className={styles.vignette} aria-hidden>
-                  <div className={styles.formRow}><b>Desk lamp</b><span>Toggle · GPIO 4</span></div>
-                  <div className={styles.formRow}><b>Ceiling</b><span>Dimmer · GPIO 5</span></div>
-                  <div className={styles.formRow}><b>Climate</b><span>SHTC3 · SDA 8 / SCL 9</span></div>
+                  <div className={styles.formRow}><b>Philips Hue</b><span className={styles.ok}>6 lights found</span></div>
+                  <div className={styles.formRow}><b>Living room switch</b><span className={styles.ok}>Connected</span></div>
+                  <div className={styles.formRow}><b>Wi‑Fi</b><span>Home‑5G · sent securely</span></div>
                 </div>
               </article>
 
               <article className={styles.step}>
                 <div className={styles.stepBody}>
                   <div className={styles.stepNum}>02</div>
-                  <h3 className={styles.h3}>Nexora writes the firmware</h3>
-                  <p className={styles.p}>Your layout becomes an Arduino sketch, built on our servers for your board. Open the code and edit it whenever you like.</p>
+                  <h3 className={styles.h3}>Put them in rooms</h3>
+                  <p className={styles.p}>Group devices by room and arrange them how you like. Everything shows up on one Home screen, on your phone and on the web.</p>
                 </div>
                 <div className={styles.vignette} aria-hidden>
-                  <pre className={styles.code}>
-                    <span className={styles.k}>void</span> setup() {'{'}{'\n'}
-                    {'  '}dev.addToggle(<span className={styles.s}>&quot;desk_lamp&quot;</span>, 4, false);{'\n'}
-                    {'  '}dev.addDimmer(<span className={styles.s}>&quot;ceiling&quot;</span>, 5);{'\n'}
-                    {'  '}<span className={styles.c}>{'// …'}</span>{'\n'}
-                    {'}'}
-                  </pre>
+                  <div className={styles.formRow}><b>Living room</b><span>4 devices · 2 on</span></div>
+                  <div className={styles.formRow}><b>Bedroom</b><span>3 devices · 23.1°</span></div>
+                  <div className={styles.formRow}><b>Kitchen</b><span>2 devices · off</span></div>
                 </div>
               </article>
 
               <article className={styles.step}>
                 <div className={styles.stepBody}>
                   <div className={styles.stepNum}>03</div>
-                  <h3 className={styles.h3}>Pair once, update over the air</h3>
-                  <p className={styles.p}>Send Wi‑Fi details over Bluetooth from your phone. After that, every change you make reaches the device over the air.</p>
+                  <h3 className={styles.h3}>Let it run</h3>
+                  <p className={styles.p}>Add schedules, “when I get home” rules and one-tap commands. Nexora runs them on time, even when your phone is off.</p>
                 </div>
                 <div className={styles.vignette} aria-hidden>
-                  <div className={styles.otaLine}><span>Office ESP32 · v14</span><span>64%</span></div>
-                  <div className={styles.bar}><i /></div>
-                  <div className={styles.muted}>Signed image · rolls back if it fails to boot</div>
+                  <div className={styles.miniList}>
+                    <div className={styles.miniRow}><span className={styles.when}>19:00</span>Porch light on</div>
+                    <div className={styles.miniRow}><span className={styles.when}>23:30</span>Everything off</div>
+                  </div>
                 </div>
               </article>
             </div>
@@ -153,19 +148,21 @@ export default function Landing() {
           <div className={styles.wrap}>
             <div className={styles.sectionHead}>
               <div className={styles.kicker}>Everything in one place</div>
-              <h2 className={styles.h2}>A home that runs itself, and tells you when it can’t.</h2>
+              <h2 className={styles.h2}>Everyday routines, handled.</h2>
+              <p className={styles.sub}>The things you do every day at the same time, done for you. And when something needs your attention, you’ll hear about it.</p>
             </div>
 
             <div className={styles.bento}>
               <article className={`${styles.card} ${styles.cardWide}`}>
                 <div className={styles.cardBody}>
                   <h3 className={styles.h3}>Automations</h3>
-                  <p className={styles.p}>One-off timers, weekly schedules, and rules for when someone arrives home or leaves. They run on the server, so they still fire when your phone is off.</p>
+                  <p className={styles.p}>Weekly schedules, one-off timers, and rules for when someone arrives or leaves. Set them up in a few taps; they run in the cloud, so they happen even when your phone is off.</p>
                 </div>
                 <div className={styles.vignette} aria-hidden>
                   <div className={styles.miniList}>
                     <div className={styles.miniRow}><span className={styles.when}>Mon–Fri</span>07:00 <span className={styles.arrow}>→</span> Bedroom lights on</div>
-                    <div className={styles.miniRow}><span className={styles.when}>Arrive</span>Phone joins Wi‑Fi <span className={styles.arrow}>→</span> Hallway on</div>
+                    <div className={styles.miniRow}><span className={styles.when}>Arrive</span>Dana gets home <span className={styles.arrow}>→</span> Hallway on</div>
+                    <div className={styles.miniRow}><span className={styles.when}>Leave</span>Everyone’s out <span className={styles.arrow}>→</span> AC off</div>
                   </div>
                 </div>
               </article>
@@ -173,13 +170,13 @@ export default function Landing() {
               <article className={`${styles.card} ${styles.cardWide}`}>
                 <div className={styles.cardBody}>
                   <h3 className={styles.h3}>Home health</h3>
-                  <p className={styles.p}>Nexora watches signal, restarts, power and memory on every device, and tells you what’s wrong in plain words before something stops working.</p>
+                  <p className={styles.p}>Nexora keeps an eye on every device and tells you in plain words when one needs attention, before it stops working.</p>
                 </div>
                 <div className={styles.vignette} aria-hidden>
                   <div className={styles.issue}>
                     <span className={styles.issueDot} />
                     <div>
-                      <strong>Kitchen ESP32 has a weak Wi‑Fi signal</strong>
+                      <strong>Kitchen light switch has a weak Wi‑Fi signal</strong>
                       <span>Signal strength is −81 dBm (above −75 dBm is reliable).</span>
                     </div>
                   </div>
@@ -189,7 +186,7 @@ export default function Landing() {
               <article className={styles.card}>
                 <div className={styles.cardBody}>
                   <h3 className={styles.h3}>Commands</h3>
-                  <p className={styles.p}>Group a set of devices and states into one tap, shown right on your Home screen.</p>
+                  <p className={styles.p}>Set several devices at once with a single tap, right from your Home screen.</p>
                 </div>
                 <div className={styles.vignette} aria-hidden>
                   <div className={styles.cmdGrid}>
@@ -203,7 +200,7 @@ export default function Landing() {
               <article className={styles.card}>
                 <div className={styles.cardBody}>
                   <h3 className={styles.h3}>Sensor history</h3>
-                  <p className={styles.p}>Every temperature and humidity reading is kept and charted, so you can see how a room behaves through the day.</p>
+                  <p className={styles.p}>See how warm or humid each room has been through the day, at a glance.</p>
                 </div>
                 <div className={styles.vignette} aria-hidden>
                   <svg className={styles.chart} viewBox="0 0 400 92" preserveAspectRatio="none">
@@ -223,7 +220,7 @@ export default function Landing() {
               <article className={styles.card}>
                 <div className={styles.cardBody}>
                   <h3 className={styles.h3}>Keeps working offline</h3>
-                  <p className={styles.p}>Your phone talks to devices directly on your Wi‑Fi. Power-on states are built into the firmware, so lights come back the way you want after a power cut.</p>
+                  <p className={styles.p}>At home, your phone talks to devices directly over Wi‑Fi. After a power cut, lights come back the way you want them.</p>
                 </div>
                 <div className={styles.vignette} aria-hidden>
                   <div className={styles.pathRow}>
@@ -237,6 +234,22 @@ export default function Landing() {
                   </div>
                 </div>
               </article>
+
+              <article className={`${styles.card} ${styles.cardFull}`}>
+                <div className={`${styles.cardBody} ${styles.cardSplit}`}>
+                  <div>
+                    <div className={styles.kicker} style={{ marginBottom: 10 }}>For tinkerers</div>
+                    <h3 className={styles.h3}>Building your own devices?</h3>
+                    <p className={styles.p}>Wire an ESP32, tell Nexora which pin does what, and it writes the firmware and installs updates over the air. Prefer code? Open it and edit it yourself.</p>
+                  </div>
+                  <pre className={`${styles.code} ${styles.codeCard}`} aria-hidden>
+                    <span className={styles.k}>void</span> setup() {'{'}{'\n'}
+                    {'  '}dev.addToggle(<span className={styles.s}>&quot;desk_lamp&quot;</span>, 4, false);{'\n'}
+                    {'  '}dev.addDimmer(<span className={styles.s}>&quot;ceiling&quot;</span>, 5);{'\n'}
+                    {'}'}
+                  </pre>
+                </div>
+              </article>
             </div>
           </div>
         </section>
@@ -247,7 +260,7 @@ export default function Landing() {
             <div className={styles.ctaBox}>
               <div style={{ maxWidth: 560 }}>
                 <h2 className={styles.h2}>Start with one room.</h2>
-                <p className={styles.sub}>Create your home, add an ESP32 and a light, and switch it from your phone. Add the rest when you’re ready.</p>
+                <p className={styles.sub}>Create your home, connect a light or two, and set your first routine. Add the rest whenever you like.</p>
               </div>
               <div className={styles.heroCtas} style={{ marginBottom: 0 }}>
                 <NextLink href="/signup" className={`${styles.btn} ${styles.btnPrimary} ${styles.btnLg}`}>

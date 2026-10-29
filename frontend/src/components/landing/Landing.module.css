@@ -1005,3 +1005,56 @@ button.tile {
 .acBtn:disabled:hover {
   background: transparent;
 }
+
+.ok {
+  color: var(--online) !important;
+}
+
+.cardFull {
+  grid-column: 1 / -1;
+}
+
+.cardSplit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 32px;
+  align-items: center;
+}
+
+.codeCard {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  padding: 18px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--hairline);
+  background: var(--sunken);
+}
+
+@media (max-width: 960px) {
+  .cardSplit {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.demoAuto {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.demoAuto svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.demoAuto b {
+  color: var(--text);
+  font-weight: 600;
+}
