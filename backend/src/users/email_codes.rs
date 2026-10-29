@@ -23,6 +23,8 @@ pub const MAX_PER_HOUR: i64 = 5;
 pub enum Purpose {
     Signup,
     PasswordReset,
+    /// The second step of a password sign-in from a device that isn't trusted.
+    Login,
 }
 
 impl Purpose {
@@ -30,6 +32,7 @@ impl Purpose {
         match self {
             Purpose::Signup => "signup",
             Purpose::PasswordReset => "password_reset",
+            Purpose::Login => "login",
         }
     }
 }
@@ -76,14 +79,16 @@ pub fn issue(conn: &mut SqliteConnection, email: &str, purpose: Purpose) -> Quer
     let now = Utc::now().naive_utc();
     conn.immediate_transaction(|conn| {
         prune(conn)?;
-        let recent: Vec<NaiveDateTime> = email_codes::table
+        let recent: Vec<(NaiveDateTime, Option<NaiveDateTime>)> = email_codes::table
             .filter(email_codes::email.eq(email))
             .filter(email_codes::purpose.eq(purpose.as_str()))
             .filter(email_codes::created_at.gt(now - Duration::hours(1)))
-            .select(email_codes::created_at)
+            .select((email_codes::created_at, email_codes::consumed_at))
             .order(email_codes::created_at.desc())
             .load(conn)?;
-        if let Some(last) = recent.first() {
+        // Spacing only while the last code is still waiting to be used: once
+        // it's used, the next sign-in rightly needs a new one.
+        if let Some((last, None)) = recent.first() {
             let wait = RESEND_AFTER_SECS - (now - *last).num_seconds();
             if wait > 0 {
                 return Ok(Issued::RetryAfter(std::time::Duration::from_secs(wait as u64)));
@@ -91,7 +96,7 @@ pub fn issue(conn: &mut SqliteConnection, email: &str, purpose: Purpose) -> Quer
         }
         if recent.len() as i64 >= MAX_PER_HOUR {
             // The oldest of this hour's codes ages out first.
-            let oldest = *recent.last().expect("non-empty");
+            let (oldest, _) = *recent.last().expect("non-empty");
             let wait = (oldest + Duration::hours(1) - now).num_seconds().max(1);
             return Ok(Issued::RetryAfter(std::time::Duration::from_secs(wait as u64)));
         }
@@ -120,6 +125,20 @@ pub fn issue(conn: &mut SqliteConnection, email: &str, purpose: Purpose) -> Quer
             .execute(conn)?;
         Ok(Issued::Code(code))
     })
+}
+
+/// Whether `email` has a code for `purpose` that can still be used.
+pub fn has_live_code(conn: &mut SqliteConnection, email: &str, purpose: Purpose) -> QueryResult<bool> {
+    let now = Utc::now().naive_utc();
+    let n: i64 = email_codes::table
+        .filter(email_codes::email.eq(email))
+        .filter(email_codes::purpose.eq(purpose.as_str()))
+        .filter(email_codes::consumed_at.is_null())
+        .filter(email_codes::expires_at.gt(now))
+        .filter(email_codes::attempts.lt(MAX_ATTEMPTS))
+        .count()
+        .get_result(conn)?;
+    Ok(n > 0)
 }
 
 /// Checks `code` against the live code for `email`, using it up on a match.

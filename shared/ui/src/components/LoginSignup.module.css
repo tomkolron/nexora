@@ -300,3 +300,22 @@
   gap: 18px;
   flex-wrap: wrap;
 }
+
+.checkRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  color: #c4c1cc;
+  font-family: var(--font-onest, system-ui, sans-serif);
+  cursor: pointer;
+  user-select: none;
+}
+
+.checkRow input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: #7c5cf0;
+  cursor: pointer;
+}

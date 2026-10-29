@@ -225,6 +225,8 @@ pub fn configure_auth(cfg: &mut web::ServiceConfig) {
         .route("/google/callback", web::get().to(google_auth_callback))
         .route("/signup/start", web::post().to(signup_start))
         .route("/signup", web::post().to(signup))
+        .route("/login/verify", web::post().to(crate::users::account::login_verify))
+        .route("/login/resend", web::post().to(crate::users::account::login_resend))
         .route("/password/forgot", web::post().to(forgot_password))
         .route("/password/reset", web::post().to(reset_password))
         .route("/login", web::post().to(login))

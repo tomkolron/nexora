@@ -8,8 +8,8 @@ import PasswordPolicy from '@/components/PasswordPolicy';
 import { googleAuthOpensBrowser, startGoogleAuth } from '@/lib/googleAuth';
 import { isNative } from '@/lib/mobileSession';
 import {
-  OAUTH_ERROR_MESSAGES, SIGNED_IN_EVENT, authErrorMessage, loginWithPassword, signupWithPassword,
-  startSignup, takeReturnPath,
+  type LoginChallenge, OAUTH_ERROR_MESSAGES, SIGNED_IN_EVENT, authErrorCode, authErrorMessage, loginWithPassword,
+  resendLoginCode, signupWithPassword, startSignup, takeReturnPath, verifyLoginCode,
 } from '../lib/auth';
 import EmailCodeField from './EmailCodeField';
 import { PASSWORD_MAX_LENGTH, passwordProblem } from '../lib/passwordPolicy';
@@ -38,9 +38,13 @@ export default function LoginSignup({ mode = 'login' }: { mode?: AuthMode }) {
   const [waitingForGoogle, setWaitingForGoogle] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  // Sign-up, step two: the code emailed to the address (when the server verifies addresses).
+  // Step two: the code emailed to the address. Sign-up: proves the address
+  // (when the server verifies addresses). Sign-in: a device that isn't
+  // remembered (`challenge` holds the proof the password was right).
   const [codeStep, setCodeStep] = useState(false);
   const [code, setCode] = useState('');
+  const [challenge, setChallenge] = useState<LoginChallenge | null>(null);
+  const [remember, setRemember] = useState(false);
 
   useEffect(() => {
     // TauriInit fires this when the Google code exchange fails.
@@ -100,8 +104,18 @@ export default function LoginSignup({ mode = 'login' }: { mode?: AuthMode }) {
     }
     setSubmitting(true);
     try {
-      if (!isSignup) {
-        await loginWithPassword(email, password);
+      if (!isSignup && challenge) {
+        await verifyLoginCode(challenge, code, remember);
+      } else if (!isSignup) {
+        const needsCode = await loginWithPassword(email, password, remember);
+        if (needsCode) {
+          setChallenge(needsCode);
+          setCodeStep(true);
+          setCode('');
+          setPassword('');
+          setSubmitting(false);
+          return;
+        }
       } else if (codeStep) {
         await signupWithPassword(name, email, password, code);
       } else if ((await startSignup(email)) === 'email') {
@@ -115,6 +129,11 @@ export default function LoginSignup({ mode = 'login' }: { mode?: AuthMode }) {
       }
       goToApp();
     } catch (err) {
+      if (authErrorCode(err) === 'challenge_expired') {
+        // Took too long, or the password changed meanwhile: start over.
+        setChallenge(null);
+        setCodeStep(false);
+      }
       setError(authErrorMessage(err));
       // Sign-up keeps the password so a wrong code doesn't mean typing it again.
       if (!isSignup) setPassword('');
@@ -128,7 +147,8 @@ export default function LoginSignup({ mode = 'login' }: { mode?: AuthMode }) {
     setNotice(null);
     setSubmitting(true);
     try {
-      await startSignup(email);
+      if (challenge) await resendLoginCode(challenge);
+      else await startSignup(email);
       setCode('');
       setNotice('We sent a new code. Only the newest one works.');
     } catch (err) {
@@ -140,6 +160,7 @@ export default function LoginSignup({ mode = 'login' }: { mode?: AuthMode }) {
 
   const changeEmail = () => {
     setCodeStep(false);
+    setChallenge(null);
     setCode('');
     setError(null);
     setNotice(null);
@@ -155,20 +176,27 @@ export default function LoginSignup({ mode = 'login' }: { mode?: AuthMode }) {
           <div className={styles.heading}>
             <h1 className={styles.title}>Check your email</h1>
             <p className={styles.description}>
-              We sent a 6-digit code to <strong>{email.trim()}</strong>. Enter it to finish creating your account.
+              {challenge ? (
+                <>This device isn’t remembered, so we sent a 6-digit code to <strong>{email.trim()}</strong>. Enter it to finish signing in.</>
+              ) : (
+                <>We sent a 6-digit code to <strong>{email.trim()}</strong>. Enter it to finish creating your account.</>
+              )}
             </p>
           </div>
           <form className={styles.form} onSubmit={handleSubmit} noValidate>
             <EmailCodeField value={code} onChange={setCode} disabled={busy} autoFocus />
+            {challenge && <RememberBox checked={remember} onChange={setRemember} disabled={busy} />}
             {error && <p className={styles.error} role="alert">{error}</p>}
             {notice && <p className={styles.notice} role="status">{notice}</p>}
             <button type="submit" className={styles.primary} disabled={busy} aria-busy={submitting}>
-              {submitting ? 'Working…' : 'Create account'}
+              {submitting ? 'Working…' : challenge ? 'Sign in' : 'Create account'}
             </button>
           </form>
           <div className={styles.secondaryRow}>
             <button type="button" className={styles.linkButton} onClick={resendCode} disabled={busy}>Send a new code</button>
-            <button type="button" className={styles.linkButton} onClick={changeEmail} disabled={busy}>Use a different email</button>
+            <button type="button" className={styles.linkButton} onClick={changeEmail} disabled={busy}>
+              {challenge ? 'Back' : 'Use a different email'}
+            </button>
           </div>
           <p className={styles.hint}>Can’t find it? Check your spam folder. The code expires in 10 minutes.</p>
         </div>
@@ -253,6 +281,7 @@ export default function LoginSignup({ mode = 'login' }: { mode?: AuthMode }) {
             </div>
             {isSignup && <PasswordPolicy password={password} email={email} />}
           </div>
+          {!isSignup && <RememberBox checked={remember} onChange={setRemember} disabled={busy} />}
 
           {error && <p className={styles.error} role="alert">{error}</p>}
 
@@ -278,5 +307,15 @@ export default function LoginSignup({ mode = 'login' }: { mode?: AuthMode }) {
         </p>
       </div>
     </div>
+  );
+}
+
+/** "Remember this device for 2 weeks": skips the emailed sign-in code here until then. */
+function RememberBox({ checked, onChange, disabled }: { checked: boolean; onChange: (v: boolean) => void; disabled: boolean }) {
+  return (
+    <label className={styles.checkRow}>
+      <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} disabled={disabled} />
+      <span>Remember this device for 2 weeks</span>
+    </label>
   );
 }
