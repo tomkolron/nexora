@@ -54,7 +54,12 @@ async fn login<S: Svc<B>, B: actix_web::body::MessageBody>(
     email: &str,
     password: &str,
 ) -> u16 {
-    post(app, "/auth/login", json!({"email": email, "password": password})).await.0
+    // 202: the password was accepted and a sign-in code emailed (that step
+    // is covered in tests/login_codes.rs).
+    match post(app, "/auth/login", json!({"email": email, "password": password})).await.0 {
+        202 => 200,
+        s => s,
+    }
 }
 
 /// A code that isn't `code` (for wrong-guess tests).
