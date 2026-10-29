@@ -1,8 +1,8 @@
 'use client';
 // The Home page body, shared by the web app and the desktop/mobile app. Each
 // page owns the data (rooms, live device state, commands) and hands it in;
-// this lays it out: greeting, room filter, the Commands row, the rooms, the
-// hidden-rooms switch and the "+" for a new room.
+// this lays it out: greeting, room filter, the rooms and the Commands row
+// (all draggable), the hidden-rooms switch and the "+" for a new room.
 
 import { useEffect, useState, type ReactNode } from 'react';
 import { Reorder } from 'framer-motion';
@@ -10,10 +10,9 @@ import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
 import MobileHeader from '@/components/MobileHeader';
 import HomeCommands from '@/components/HomeCommands';
-import CommandModal from '@/components/CommandModal';
 import { HealthNotice } from '@/components/DeviceHealth';
 import { Template, User } from '@/lib/api';
-import { CatalogRoom, Command, CommandInput } from '@/lib/commands';
+import { Command } from '@/lib/commands';
 import { usePeople } from '../lib/automations';
 import { AddRoomButton, HiddenRoomsToggle, HomeSkeleton } from './HomeRooms';
 import { clock, FONT, T } from '../tokens';
@@ -32,13 +31,14 @@ type Props = {
   commands: Command[];
   appliedCommandId: string | null;
   onRunCommand: (cmd: Command) => void;
-  catalog: CatalogRoom[];
-  onCreateCommand: (data: CommandInput) => void;
+  /** Where the Commands row sits among the rooms (0 = above them all). */
+  commandsPosition: number;
   hiddenRoomNames: string[];
   showHidden: boolean;
   onToggleShowHidden: () => void;
   lightsOn: number;
-  onReorder: (roomIds: string[]) => void;
+  /** The new order: room ids, with 'commands' where the Commands row is. */
+  onReorder: (keys: string[]) => void;
   onAddRoom: () => void;
   /** Sheets the page owns (new room, delete room). */
   children?: ReactNode;
@@ -61,11 +61,9 @@ function presenceLine(people: { name: string; is_home: boolean }[]): string | nu
 
 export default function HomeScreen({
   user, isWide, loading, rooms, renderRoom, emptyState, commands, appliedCommandId, onRunCommand,
-  catalog, onCreateCommand, hiddenRoomNames, showHidden, onToggleShowHidden, lightsOn, onReorder, onAddRoom, children,
+  commandsPosition, hiddenRoomNames, showHidden, onToggleShowHidden, lightsOn, onReorder, onAddRoom, children,
 }: Props) {
   const [filter, setFilter] = useState<string>('all');
-  const [editLayout, setEditLayout] = useState(false);
-  const [builderOpen, setBuilderOpen] = useState(false);
   const [now, setNow] = useState(() => new Date());
   const { people } = usePeople(Boolean(user));
   useEffect(() => {
@@ -79,7 +77,13 @@ export default function HomeScreen({
 
   const firstName = user?.name?.split(' ')[0] ?? '';
   const presence = presenceLine(people);
-  const shown = filter === 'all' ? rooms : rooms.filter(r => r.id === filter);
+  const all = filter === 'all';
+  const shown = all ? rooms : rooms.filter(r => r.id === filter);
+  const byId = new Map(rooms.map(r => [r.id, r] as const));
+  // The Commands row is one more draggable item among the rooms (only when
+  // all rooms are shown and there are commands to show).
+  const items = shown.map(r => r.id);
+  if (all && commands.length > 0) items.splice(Math.min(Math.max(commandsPosition, 0), items.length), 0, 'commands');
 
   const header = (
     <div style={{ display: 'flex', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap' }}>
@@ -97,18 +101,6 @@ export default function HomeScreen({
           {presence && <span style={{ whiteSpace: 'nowrap' }}>· {presence}</span>}
         </span>
       </div>
-      {rooms.length > 1 && (
-        <button
-          type="button"
-          onClick={() => setEditLayout(v => !v)}
-          aria-pressed={editLayout}
-          className="nx-menu-item"
-          style={{
-            padding: '10px 14px', borderRadius: 10, border: 'none', fontFamily: 'inherit', fontSize: 14, fontWeight: 500, cursor: 'pointer',
-            background: editLayout ? T.accent : 'transparent', color: editLayout ? T.inkOnAccent : T.text2,
-          }}
-        >{editLayout ? 'Done' : 'Edit layout'}</button>
-      )}
     </div>
   );
 
@@ -142,18 +134,17 @@ export default function HomeScreen({
           {rooms.map(r => chip(r.id, r.name))}
         </div>
       )}
-      {filter === 'all' && rooms.length > 0 && (
-        <HomeCommands commands={commands} appliedId={appliedCommandId} onRun={onRunCommand} onNew={() => setBuilderOpen(true)} />
-      )}
       {rooms.length === 0 ? emptyState : (
         <Reorder.Group
           axis="y"
           as="div"
-          values={shown.map(r => r.id)}
-          onReorder={filter === 'all' ? onReorder : () => {}}
+          values={items}
+          onReorder={all ? onReorder : () => {}}
           style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: isWide ? 36 : 28 }}
         >
-          {shown.map(r => renderRoom(r, { reorderable: editLayout && filter === 'all' }))}
+          {items.map(key => key === 'commands' ? (
+            <HomeCommands key="commands" commands={commands} appliedId={appliedCommandId} onRun={onRunCommand} />
+          ) : renderRoom(byId.get(key)!, { reorderable: all }))}
         </Reorder.Group>
       )}
       {filter === 'all' && <HiddenRoomsToggle names={hiddenRoomNames} showing={showHidden} onToggle={onToggleShowHidden} />}
@@ -183,14 +174,6 @@ export default function HomeScreen({
         </div>
       )}
       {user && !loading && <AddRoomButton wide={isWide} onClick={onAddRoom} />}
-      <CommandModal
-        open={builderOpen}
-        editing={null}
-        catalog={catalog}
-        layout={isWide ? 'wide' : 'narrow'}
-        onSave={data => { setBuilderOpen(false); onCreateCommand(data); }}
-        onClose={() => setBuilderOpen(false)}
-      />
       {children}
     </div>
   );

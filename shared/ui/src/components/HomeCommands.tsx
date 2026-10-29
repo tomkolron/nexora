@@ -1,8 +1,9 @@
 'use client';
-// The Commands row on Home: one chip per command (tap runs it), then
-// "New command", which opens the builder.
+// The Commands row on Home: one chip per command (tap runs it). The row moves
+// among the rooms by its grip, like a room does.
 
-import { Check, Plus } from 'lucide-react';
+import { Reorder, useDragControls } from 'framer-motion';
+import { Check, GripVertical } from 'lucide-react';
 import { Command } from '@/lib/commands';
 import { CommandGlyph } from '@/components/CommandIcons';
 import { alpha, FONT, T } from '../tokens';
@@ -11,13 +12,34 @@ type Props = {
   commands: Command[];
   appliedId: string | null;
   onRun: (cmd: Command) => void;
-  onNew: () => void;
+  /** Show the drag grip (off while Home is filtered to one room). */
+  reorderable?: boolean;
 };
 
-export default function HomeCommands({ commands, appliedId, onRun, onNew }: Props) {
+export default function HomeCommands({ commands, appliedId, onRun, reorderable = true }: Props) {
+  const controls = useDragControls();
+  if (commands.length === 0) return null;
   return (
-    <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <span style={{ fontSize: 13, fontWeight: 600, color: T.muted }}>Commands</span>
+    <Reorder.Item
+      value="commands"
+      dragListener={false}
+      dragControls={controls}
+      as="section"
+      style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 12 }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        {reorderable && (
+          // Only the grip starts a drag, so the chips stay tappable.
+          <span
+            onPointerDown={e => controls.start(e)}
+            aria-label="Drag to reorder commands"
+            style={{ display: 'flex', cursor: 'grab', touchAction: 'none', color: T.muted2, marginLeft: -4 }}
+          >
+            <GripVertical size={18} strokeWidth={1.75} aria-hidden />
+          </span>
+        )}
+        <span style={{ fontSize: 13, fontWeight: 600, color: T.muted }}>Commands</span>
+      </div>
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
         {commands.map(cmd => {
           const done = appliedId === cmd.id;
@@ -48,19 +70,7 @@ export default function HomeCommands({ commands, appliedId, onRun, onNew }: Prop
             </button>
           );
         })}
-        <button
-          type="button"
-          onClick={onNew}
-          style={{
-            display: 'flex', alignItems: 'center', gap: 8, padding: '10px 16px', borderRadius: 14,
-            border: `1px dashed ${T.borderStrong}`, background: 'transparent', color: T.muted,
-            fontSize: 14, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit', minHeight: 58,
-          }}
-        >
-          <Plus size={16} strokeWidth={2.2} aria-hidden />
-          <span>New command</span>
-        </button>
       </div>
-    </section>
+    </Reorder.Item>
   );
 }

@@ -1,9 +1,9 @@
 'use client';
-// One room on Home: its name, how much is on, "Turn all off", rename in place,
-// the ⋯ menu (rename, add device, hide, delete), then its tiles. While Home is
-// in "Edit layout" mode a grip on the left drags the room up or down.
+// One room on Home: its name, how much is on, "Turn all off", the pencil (the
+// room's page), the ⋯ menu (add device, hide, delete), then its tiles. The grip
+// on the left drags the room up or down.
 
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { Reorder, useDragControls } from 'framer-motion';
 import { Eye, EyeOff, GripVertical, Pencil, Plus, Trash2 } from 'lucide-react';
 import DeviceWidget from '@/components/DeviceWidget';
@@ -50,14 +50,13 @@ type Props = {
   getState: (deviceId: string, topicSuffix: string) => string | undefined;
   onCommand: (deviceId: string, cmdSuffix: string, value: string) => void;
   onRoomAction: (roomId: string, target: ActionState) => void;
-  /** Opens the room's page, where devices and controls are added. */
+  /** Opens the room's page: its name, controls and devices. */
   onEditRoom?: (roomId: string) => void;
-  onRename?: (roomId: string, name: string) => void;
   /** Hidden from the home page (shown because "Show hidden rooms" is on). */
   hidden?: boolean;
   onToggleHidden?: (roomId: string, hidden: boolean) => void;
   onDeleteRoom?: (room: Template) => void;
-  /** Home is in "Edit layout" mode: show the drag grip. */
+  /** Show the drag grip (off while Home is filtered to one room). */
   reorderable?: boolean;
 };
 
@@ -81,53 +80,9 @@ export function tileGrid(wide: boolean): React.CSSProperties {
 const sortByGrid = (cs: TemplateComponent[]) =>
   [...cs].sort((a, b) => a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x);
 
-function RoomName({ name, editing, onSave, onCancel }: {
-  name: string; editing: boolean; onSave: (name: string) => void; onCancel: () => void;
-}) {
-  const [draft, setDraft] = useState(name);
-  const input = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (!editing) return;
-    setDraft(name);
-    requestAnimationFrame(() => input.current?.select());
-  }, [editing, name]);
-  // An empty name reverts.
-  const save = () => (draft.trim() && draft.trim() !== name ? onSave(draft.trim()) : onCancel());
-  if (!editing) {
-    return (
-      <h2 style={{
-        margin: 0, fontFamily: FONT.display, fontSize: 22, fontWeight: 600, letterSpacing: '-0.02em', color: T.text,
-        lineHeight: 1.15, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-      }}>{name}</h2>
-    );
-  }
-  return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-      <input
-        ref={input}
-        value={draft}
-        maxLength={60}
-        aria-label="Room name"
-        onChange={e => setDraft(e.target.value)}
-        onKeyDown={e => { if (e.key === 'Enter') save(); if (e.key === 'Escape') onCancel(); }}
-        style={{
-          width: 240, maxWidth: '60vw', boxSizing: 'border-box', padding: '4px 10px', borderRadius: 8,
-          background: T.bg, border: `1px solid ${T.range}`, color: T.text, outline: 'none',
-          fontFamily: FONT.display, fontSize: 20, fontWeight: 600, letterSpacing: '-0.02em',
-        }}
-      />
-      <button type="button" onClick={save} style={{
-        padding: '7px 12px', borderRadius: 8, border: 'none', background: T.accent, color: T.inkOnAccent,
-        fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
-      }}>Done</button>
-    </div>
-  );
-}
-
-export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], roomDevices, deviceConnected, deviceUpdating, deviceConnecting, boardError = false, onRetry, layout, online, connected, getState, onCommand, onRoomAction, onEditRoom, onRename, hidden = false, onToggleHidden, onDeleteRoom, reorderable = false }: Props) {
+export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], roomDevices, deviceConnected, deviceUpdating, deviceConnecting, boardError = false, onRetry, layout, online, connected, getState, onCommand, onRoomAction, onEditRoom, hidden = false, onToggleHidden, onDeleteRoom, reorderable = true }: Props) {
   const controls = useDragControls();
   const [menuOpen, setMenuOpen] = usePopover(`room:${room.id}`);
-  const [renaming, setRenaming] = useState(false);
   const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
   const isWide = layout === 'wide';
 
@@ -178,7 +133,6 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
   };
 
   const menu: MenuItem[] = [
-    ...(onRename ? [{ key: 'rename', label: 'Rename room', icon: Pencil, onSelect: () => setRenaming(true) }] : []),
     ...(onEditRoom ? [{ key: 'add', label: 'Add device', icon: Plus, onSelect: () => onEditRoom(room.id) }] : []),
     ...(onToggleHidden ? [{
       key: 'hide', label: hidden ? 'Show on Home' : 'Hide from Home', icon: hidden ? Eye : EyeOff,
@@ -200,22 +154,18 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
           <GripVertical size={18} strokeWidth={1.75} aria-hidden />
         </span>
       )}
-      <RoomName
-        name={room.name}
-        editing={renaming}
-        onSave={name => { setRenaming(false); onRename?.(room.id, name); }}
-        onCancel={() => setRenaming(false)}
-      />
-      {!renaming && (
-        <span style={{ fontFamily: FONT.mono, fontSize: 12, color: T.muted, whiteSpace: 'nowrap' }}>
-          {controllable.length > 0 && `${onCount} of ${controllable.length} on`}
-          {health && (
-            <span className={connecting ? 'nx-pulse' : undefined} style={{ color: health === 'Updating' ? T.warn : T.reconnecting }}>
-              {controllable.length > 0 ? ' · ' : ''}{health}
-            </span>
-          )}
-        </span>
-      )}
+      <h2 style={{
+        margin: 0, fontFamily: FONT.display, fontSize: 22, fontWeight: 600, letterSpacing: '-0.02em', color: T.text,
+        lineHeight: 1.15, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      }}>{room.name}</h2>
+      <span style={{ fontFamily: FONT.mono, fontSize: 12, color: T.muted, whiteSpace: 'nowrap' }}>
+        {controllable.length > 0 && `${onCount} of ${controllable.length} on`}
+        {health && (
+          <span className={connecting ? 'nx-pulse' : undefined} style={{ color: health === 'Updating' ? T.warn : T.reconnecting }}>
+            {controllable.length > 0 ? ' · ' : ''}{health}
+          </span>
+        )}
+      </span>
       {hidden && (
         <span style={{ fontSize: 12, fontWeight: 500, color: T.muted, background: T.surface2, borderRadius: 6, padding: '2px 8px' }}>Hidden</span>
       )}
@@ -233,7 +183,7 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
             className="nx-menu-item"
           >{anyOn ? 'Turn all off' : 'Turn all on'}</button>
         )}
-        {onRename && <IconButton icon={Pencil} label={`Rename ${room.name}`} size={32} onClick={() => setRenaming(true)} />}
+        {onEditRoom && <IconButton icon={Pencil} label={`Edit ${room.name}`} size={32} onClick={() => onEditRoom(room.id)} />}
         {menu.length > 0 && (
           <div style={{ position: 'relative' }}>
             <IconButton icon={MoreIcon} label="Room actions" size={32} pressed={menuOpen} onClick={() => setMenuOpen(!menuOpen)} />

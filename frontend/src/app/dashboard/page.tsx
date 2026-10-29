@@ -11,12 +11,12 @@ import { useStillConnecting } from '@nexora/ui/lib/connecting';
 import { useIsWide } from '@/hooks/useIsWide';
 import {
   DeviceDashboard, getDeviceDashboard, getTemplate, listAllIntegrationDevices,
-  listDevices, listTemplates, reorderHome, setRoomHidden, sortRoomDevices, updateTemplate,
+  listDevices, listTemplates, reorderHome, setRoomHidden, sortRoomDevices,
   IntegrationDevice, ManagedDevice, Template, TemplateComponent, useGetUser,
 } from '@/lib/api';
 import { apiErrorMessage } from '@nexora/ui/lib/apiError';
 import {
-  ActionState, applyActions, applyCommand, buildCatalog, Command, CommandInput, createCommand,
+  ActionState, applyActions, applyCommand, buildCatalog, Command,
   flattenCatalog, isDeviceOn, isLight, listCommands, roomActions,
 } from '@/lib/commands';
 import { AC_CMD_SUFFIX, acStateEntries } from '@/lib/ac';
@@ -52,6 +52,7 @@ export default function DashboardPage() {
   const [optimisticStates, setOptimisticStates] = useState<Record<string, string>>({});
   const [lanMessages, setLanMessages] = useState<Record<string, string>>({});
   const [commands, setCommands] = useState<Command[]>([]);
+  const [commandsPos, setCommandsPos] = useState(0);
   const [appliedCmdId, setAppliedCmdId] = useState<string | null>(null);
   const appliedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loading, setLoading] = useState(true);
@@ -138,6 +139,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (!user) return;
+    setCommandsPos(user.home_commands_position ?? 0);
     loadCommands();
   }, [user]);
 
@@ -241,11 +243,10 @@ export default function DashboardPage() {
   }, [intDevices]);
 
   // ── Custom commands pinned to home ──────────────────────────────────────────
-  const catalogRooms = useMemo(
-    () => buildCatalog(rooms, dashboards, roomDevicesByTemplate),
+  const catalog = useMemo(
+    () => flattenCatalog(buildCatalog(rooms, dashboards, roomDevicesByTemplate)),
     [rooms, dashboards, roomDevicesByTemplate]
   );
-  const catalog = useMemo(() => flattenCatalog(catalogRooms), [catalogRooms]);
   const homeCommands = useMemo(() => commands.filter(c => c.show_on_home), [commands]);
 
   const runCommand = (cmd: Command) => {
@@ -265,28 +266,17 @@ export default function DashboardPage() {
     applyActions(roomActions(catalog, roomId, target), catalog, handleCommand, getState);
   };
 
-  const renameRoom = (roomId: string, name: string) => {
-    const prev = rooms;
-    setRooms(rs => rs.map(r => (r.id === roomId ? { ...r, name } : r)));
-    updateTemplate(roomId, name).catch(e => {
-      console.error('[home] rename failed', e);
-      setRooms(prev);
-    });
-  };
-
-  const createHomeCommand = (data: CommandInput) => {
-    createCommand(data)
-      .then(created => setCommands(prev => [...prev, created]))
-      .catch(e => console.error('[commands] save failed', e));
-  };
-
-  // The Commands row sits above the rooms; the saved order keeps it first.
-  const handleReorder = (roomIds: string[]) => {
+  // The Commands row moves among the rooms like a room does.
+  const handleReorder = (keys: string[]) => {
+    const commandsIdx = keys.indexOf('commands');
+    const roomIds = keys.filter(k => k !== 'commands');
     const byId = new Map(rooms.map(r => [r.id, r] as const));
     const reordered = roomIds.map(id => byId.get(id)).filter((r): r is Template => Boolean(r));
     const rest = rooms.filter(r => !roomIds.includes(r.id));
     setRooms([...reordered, ...rest]);
-    reorderHome(['commands', ...roomIds, ...rest.map(r => r.id)]).catch(e => console.error('[home] reorder failed', e));
+    if (commandsIdx >= 0) setCommandsPos(commandsIdx);
+    // Persist the full home order; append any rooms not currently displayed.
+    reorderHome([...keys, ...rest.map(r => r.id)]).catch(e => console.error('[home] reorder failed', e));
   };
 
   const lightsOn = Object.values(catalog).filter(d => isLight(d) && isDeviceOn(d, getState)).length;
@@ -318,7 +308,6 @@ export default function DashboardPage() {
         onCommand={handleCommand}
         onRoomAction={runRoomAction}
         onEditRoom={(roomId) => router.push(`/rooms/view?id=${roomId}`)}
-        onRename={renameRoom}
         hidden={hiddenIds.has(room.id)}
         onToggleHidden={toggleHidden}
         onDeleteRoom={setDeletingRoom}
@@ -368,8 +357,7 @@ export default function DashboardPage() {
       commands={homeCommands}
       appliedCommandId={appliedCmdId}
       onRunCommand={runCommand}
-      catalog={catalogRooms}
-      onCreateCommand={createHomeCommand}
+      commandsPosition={commandsPos}
       hiddenRoomNames={rooms.filter(r => hiddenIds.has(r.id)).map(r => r.name)}
       showHidden={showHidden}
       onToggleShowHidden={() => setShowHidden(v => !v)}

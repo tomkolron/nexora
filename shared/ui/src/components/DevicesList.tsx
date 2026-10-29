@@ -4,6 +4,7 @@
 // Each row has an update button (the device's code tab) and a ⋯ menu.
 
 import NextLink from 'next/link';
+import { WifiOff } from 'lucide-react';
 import { ManagedDevice, Template } from '@/lib/api';
 import { DEVICE_STATUS_LABEL, type DeviceStatus } from '@/lib/otaState';
 import { formatUptime, signalBars, type HealthDevice } from '../lib/health';
@@ -36,15 +37,20 @@ function StatusLabel({ status }: { status: DeviceStatus }) {
   );
 }
 
+// The Wi-Fi glyph's dot and arcs, smallest first (Lucide's "wifi" paths).
+const WIFI_PARTS = ['M12 20h.01', 'M8.5 16.429a5 5 0 0 1 7 0', 'M5 12.859a10 10 0 0 1 14 0', 'M2 8.82a15 15 0 0 1 20 0'];
+
+/** Wi-Fi strength as the Wi-Fi icon: the arcs light up with the signal; crossed out with no reading. */
 function Signal({ rssi }: { rssi: number | null }) {
-  const lit = signalBars(rssi) ?? 0;
+  const bars = signalBars(rssi);
+  const color = bars === null ? T.faint : bars >= 3 ? T.online : bars === 2 ? T.text2 : T.warn;
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-      <span aria-hidden style={{ display: 'inline-flex', alignItems: 'flex-end', gap: 2, height: 12 }}>
-        {[3, 6, 9, 12].map((h, i) => (
-          <span key={h} style={{ width: 3, height: h, borderRadius: 1, background: i < lit ? T.text2 : T.borderStrong }} />
-        ))}
-      </span>
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }} title={rssi === null ? 'No signal reading' : `${rssi} dBm`}>
+      {bars === null ? <WifiOff size={16} strokeWidth={1.9} color={T.faint} aria-hidden /> : (
+        <svg width={16} height={16} viewBox="0 0 24 24" fill="none" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          {WIFI_PARTS.map((d, i) => <path key={d} d={d} stroke={i < Math.max(1, bars) ? color : T.borderStrong} />)}
+        </svg>
+      )}
       <span style={{ fontFamily: FONT.mono, fontSize: 12.5, color: T.text2 }}>{rssi === null ? '—' : `−${Math.abs(rssi)} dBm`}</span>
     </span>
   );
@@ -147,8 +153,9 @@ export default function DevicesList({ rows, rooms, table, wide, menuFor }: {
                 <StatusLabel status={r.status} />
               </div>
               {sub(r.device)}
-              <span style={{ fontFamily: FONT.mono, fontSize: 12, color: T.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {v.rssi === null ? '—' : `−${Math.abs(v.rssi)} dBm`} · {v.fw} · up {v.up}
+              <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontFamily: FONT.mono, fontSize: 12, color: T.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                <Signal rssi={v.rssi} />
+                <span>· {v.fw} · up {v.up}</span>
               </span>
             </div>
             <Actions row={r} menu={menuFor(r.device)} wide={wide} />
