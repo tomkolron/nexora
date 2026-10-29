@@ -5,7 +5,9 @@
 //! opens `/setup?c=<code>`: whoever enters the code first adds the unit to
 //! their home. That creates the device and its components in a room of their
 //! choice, laid out to match the factory firmware, so the unit works as soon
-//! as it gets Wi-Fi over Bluetooth. Deleting the device frees the unit again.
+//! as it gets Wi-Fi over Bluetooth. The unit stays that home's until the home
+//! decommissions it; deleting the device isn't enough, so nobody can take
+//! over a unit that's in someone's home.
 
 pub mod db;
 pub mod web;

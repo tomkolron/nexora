@@ -620,6 +620,11 @@ pub async fn decommission_device_api(
     match decommission_managed_device(conn, &device_id_str, &home.home_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {
+            // A unit we sold is free for its next owner once decommissioned.
+            if let Err(e) = crate::products::db::release_device(conn, &home.home_id, &device_id_str) {
+                log::error!("{e}");
+                return HttpResponse::InternalServerError().finish();
+            }
             publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::NoContent().finish()
         }

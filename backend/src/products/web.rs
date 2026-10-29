@@ -21,7 +21,7 @@ const MAX_NAME_LEN: usize = 60;
 
 pub const UNKNOWN_CODE: &str = "That setup code isn't one of ours. Check it against the label.";
 pub const CLAIMED_ELSEWHERE: &str =
-    "This device is already set up in another home. Its owner needs to remove it from their home first.";
+    "This device is already set up in another home. Its owner needs to decommission it first.";
 
 fn error(status: actix_web::http::StatusCode, error: &str, message: &str) -> HttpResponse {
     HttpResponse::build(status).json(json!({ "error": error, "message": message }))
@@ -107,16 +107,15 @@ pub async fn lookup_unit(
         error!("[products] unit {} has unknown model {}", unit.serial, unit.model);
         return internal();
     };
-    let device = try_db!(db::claimed_device(conn, &unit), "claim lookup");
-    let in_your_home = match (&device, require_home(&req, conn)) {
-        (Some(d), Ok(home)) => d.user_id == home.home_id,
+    let in_your_home = match (&unit.home_id, require_home(&req, conn)) {
+        (Some(owner), Ok(home)) => *owner == home.home_id,
         _ => false,
     };
     HttpResponse::Ok().json(json!({
         "model": m.id,
         "name": m.name,
         "ble_name": ble_name(&unit.serial),
-        "claimed": device.is_some(),
+        "claimed": unit.home_id.is_some(),
         "in_your_home": in_your_home,
     }))
 }
@@ -239,10 +238,7 @@ pub async fn register_unit(pool: web::Data<DbPool>, req: HttpRequest, body: web:
     };
     let conn = &mut db_conn!(pool);
     let existing = try_db!(db::unit_by_serial(conn, &serial), "unit lookup");
-    let in_a_home = match &existing {
-        Some(unit) => try_db!(db::claimed_device(conn, unit), "claim lookup").is_some(),
-        None => false,
-    };
+    let in_a_home = existing.is_some_and(|u| u.home_id.is_some());
     if in_a_home && !body.force {
         return error(
             actix_web::http::StatusCode::CONFLICT,

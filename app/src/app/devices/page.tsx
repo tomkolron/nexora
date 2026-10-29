@@ -474,7 +474,8 @@ export default function DevicesPage() {
               <>
                 <span style={{ color: '#f4f2f8', fontWeight: 600 }}>{confirmAction.device.name}</span> will be
                 detached from its room and its stored WiFi + MQTT credentials erased. The device will restart
-                into BLE provisioning mode.
+                into BLE provisioning mode. If it&apos;s a Nexora product, it&apos;s released from your home so
+                someone else can set it up with its QR code.
               </>
             ) : (
               <>

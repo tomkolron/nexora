@@ -187,7 +187,7 @@ async fn units_join_an_existing_room_below_whats_there() {
 }
 
 #[actix_web::test]
-async fn a_unit_belongs_to_one_home_until_it_is_removed() {
+async fn a_unit_belongs_to_one_home_until_it_is_decommissioned() {
     factory_env();
     let ctx = Ctx::new();
     let app = app!(ctx);
@@ -210,8 +210,22 @@ async fn a_unit_belongs_to_one_home_until_it_is_removed() {
     let (_, rooms) = send(&app, "GET", "/templates", As::Bearer(&bob), None).await;
     assert!(rooms.as_array().unwrap().is_empty(), "nothing half-made");
 
-    // Removing it from Ann's home frees it.
+    // Deleting the device doesn't free it: only Ann decommissioning it does.
     let (status, _) = send(&app, "DELETE", &format!("/devices/{device}"), As::Bearer(&ann), None).await;
+    assert_eq!(status, 204);
+    assert_eq!(lookup(&app, &code).await.1["claimed"], true);
+    let (status, _) = claim(&app, &bob, json!({"code": code, "room_name": "Mine now"})).await;
+    assert_eq!(status, 409, "a deleted device is still Ann's unit");
+    // Ann can add it back to her home.
+    let (status, again) = claim(&app, &ann, json!({"code": code, "room_name": "Hall"})).await;
+    assert_eq!(status, 201, "{again}");
+    let device = again["device"]["id"].as_str().unwrap().to_string();
+
+    let (status, _) = send(&app, "POST", &format!("/devices/{device}/decommission"), As::Bearer(&bob), None).await;
+    assert_eq!(status, 404, "only her home can decommission it");
+    assert_eq!(claim(&app, &bob, json!({"code": code, "room_name": "Mine now"})).await.0, 409);
+
+    let (status, _) = send(&app, "POST", &format!("/devices/{device}/decommission"), As::Bearer(&ann), None).await;
     assert_eq!(status, 204);
     let (_, info) = lookup(&app, &code).await;
     assert_eq!(info["claimed"], false);
@@ -278,6 +292,11 @@ async fn re_registering_issues_a_new_code() {
     claim(&app, &ann, json!({"code": new, "room_name": "Hall"})).await;
     let (status, _) = factory(&app, FACTORY_TOKEN, json!({"model": "smart_dimmer", "mac": "AABBCCDDEE01"})).await;
     assert_eq!(status, 409);
+    let (_, devices) = send(&app, "GET", "/devices", As::Bearer(&ann), None).await;
+    let id = devices[0]["id"].as_str().unwrap().to_string();
+    send(&app, "DELETE", &format!("/devices/{id}"), As::Bearer(&ann), None).await;
+    let (status, _) = factory(&app, FACTORY_TOKEN, json!({"model": "smart_dimmer", "mac": "AABBCCDDEE01"})).await;
+    assert_eq!(status, 409, "still Ann's after deleting the device");
     let (status, body) = factory(&app, FACTORY_TOKEN, json!({"model": "smart_dimmer", "mac": "AABBCCDDEE01", "force": true})).await;
     assert_eq!(status, 200);
     assert_eq!(lookup(&app, body["code"].as_str().unwrap()).await.1["claimed"], false);

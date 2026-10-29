@@ -8,8 +8,9 @@ CREATE TABLE device_units (
     code_hash  TEXT NOT NULL UNIQUE,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    -- Set when claimed. No foreign key: deleting the device from the home
-    -- frees the unit, which the claim check reads as "device is gone".
+    -- Set when claimed; cleared only when that home decommissions the
+    -- device. No foreign key: a unit whose device was deleted stays its
+    -- home's (and can be added there again).
     home_id    TEXT,
     device_id  TEXT,
     claimed_at TIMESTAMP

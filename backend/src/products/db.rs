@@ -33,8 +33,8 @@ pub fn unit_by_serial(conn: &mut SqliteConnection, serial: &str) -> QueryResult<
     device_units::table.find(serial).select(Unit::as_select()).first(conn).optional()
 }
 
-/// The device a unit was added as, if it's still in that home. A unit whose
-/// device was deleted is free again.
+/// The device a unit was added as, if it's still in its home. None doesn't
+/// make the unit free: only decommissioning it does (see `release_device`).
 pub fn claimed_device(conn: &mut SqliteConnection, unit: &Unit) -> QueryResult<Option<ManagedDevice>> {
     let (Some(device_id), Some(home_id)) = (&unit.device_id, &unit.home_id) else {
         return Ok(None);
@@ -124,15 +124,21 @@ pub fn claim(
         let Some(unit) = unit_by_serial(conn, serial)? else {
             return Err(diesel::result::Error::NotFound);
         };
-        if let Some(device) = claimed_device(conn, &unit)? {
-            if device.user_id != home_id {
-                return Ok(ClaimOutcome::Elsewhere);
+        match unit.home_id.as_deref() {
+            // Another home's until its owner decommissions it, even if they
+            // deleted the device: taking over someone's unit isn't possible.
+            Some(owner) if owner != home_id => return Ok(ClaimOutcome::Elsewhere),
+            Some(_) => {
+                if let Some(device) = claimed_device(conn, &unit)? {
+                    let room = match &device.template_id {
+                        Some(tid) => get_template(conn, tid, home_id)?.map(RoomRef::from),
+                        None => None,
+                    };
+                    return Ok(ClaimOutcome::AlreadyHere { device, room });
+                }
+                // Deleted from this home: add it again below.
             }
-            let room = match &device.template_id {
-                Some(tid) => get_template(conn, tid, home_id)?.map(RoomRef::from),
-                None => None,
-            };
-            return Ok(ClaimOutcome::AlreadyHere { device, room });
+            None => {}
         }
 
         let Some(room) = room else {
@@ -180,4 +186,24 @@ pub fn claim(
             .execute(conn)?;
         Ok(ClaimOutcome::Added { device, room: room.into() })
     })
+}
+
+/// Frees the unit that `device_id` was added as, so someone else can set it
+/// up. Called when its home decommissions the device (which also wipes the
+/// unit's Wi-Fi and login). No-op for devices that aren't sold units.
+pub fn release_device(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -> QueryResult<usize> {
+    let none: Option<String> = None;
+    let none_at: Option<NaiveDateTime> = None;
+    diesel::update(
+        device_units::table
+            .filter(device_units::home_id.eq(home_id))
+            .filter(device_units::device_id.eq(device_id)),
+    )
+    .set((
+        device_units::home_id.eq(&none),
+        device_units::device_id.eq(&none),
+        device_units::claimed_at.eq(none_at),
+        device_units::updated_at.eq(Utc::now().naive_utc()),
+    ))
+    .execute(conn)
 }

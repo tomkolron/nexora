@@ -340,7 +340,7 @@ users
 | `templates` | Rooms | id, user_id, name, position |
 | `template_components` | Room components | id, template_id, component_type, topic_suffix, config (JSON), grid layout |
 | `managed_devices` | ESP32 devices | id, user_id, template_id (nullable), name |
-| `device_units` | Units we sold, registered at the factory | serial (chip MAC) PK, model, code_hash (sha256 of the setup code), home_id/device_id once added |
+| `device_units` | Units we sold, registered at the factory | serial (chip MAC) PK, model, code_hash (sha256 of the setup code), home_id/device_id once added (cleared by decommissioning) |
 | `device_states` | Last-known device state | (user_id, device_id) PK, state |
 | `sensor_readings` | Time-series sensor data | device_id, topic, value, recorded_at |
 | `commands` | Scene definitions | id, user_id, actions (JSON), show_on_home |
@@ -411,7 +411,7 @@ public: sign up or in, join, get the app).
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/units/lookup` | Public. `{code}` → `{model, name, ble_name, claimed}`. Wrong codes count against the caller's network (10 per 15 minutes) |
-| `POST` | `/units/claim` | Owner/admin. `{code, room_id \| room_name, name?}` → adds the unit as a device in that room, with its components tied to it (`201`); again from the same home returns the same device (`200`), with no room needed; `409 claimed_elsewhere` while it's in another home. Deleting the device frees the unit |
+| `POST` | `/units/claim` | Owner/admin. `{code, room_id \| room_name, name?}` → adds the unit as a device in that room, with its components tied to it (`201`); again from the same home returns the same device (`200`), with no room needed; `409 claimed_elsewhere` while it's in another home. Only decommissioning the device (`POST /devices/{id}/decommission`, which also wipes its Wi-Fi and login) frees the unit; a deleted device can be added again to the same home only |
 | `POST` | `/factory/units` | `Authorization: Bearer $NEXORA_FACTORY_TOKEN` (404 when unset). `{model, mac, force?}` → `{serial, code, setup_url, ble_name}`; registering a chip again issues a new code |
 
 A unit's serial is its chip MAC. The factory flashes one image per model (`firmware/sketch/product.cpp`,

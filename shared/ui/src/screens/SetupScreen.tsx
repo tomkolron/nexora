@@ -289,7 +289,7 @@ function Found({
       <>
         {heading(
           `This ${unit.name} is in another home`,
-          'Someone has already set it up. If it was given to you, ask them to remove it from their home in Nexora; then scan the code again.',
+          'Someone has already set it up. If it was given to you, ask them to decommission it in Nexora (Devices → Decommission); then scan the code again.',
         )}
         <p className={styles.switch}><NextLink href="/dashboard">Back to your home</NextLink></p>
       </>
