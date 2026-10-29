@@ -66,7 +66,7 @@ const managedTheme = EditorView.theme({
     fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
     lineHeight: '1.55',
   },
-  '.cm-gutters': { backgroundColor: '#0b0c10', borderRight: '1px solid #21242c' },
+  '.cm-gutters': { backgroundColor: '#0b0c10', borderRight: '1px solid #27262d' },
   '.cm-managed-line': { backgroundColor: 'rgba(94,208,197,0.06)' },
   '&.cm-focused': { outline: 'none' },
 });

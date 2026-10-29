@@ -36,13 +36,13 @@ function parseSensorState(raw: string | null | undefined): Record<string, unknow
 
 const TYPE_COLOR: Record<string, string> = {
   light:  '#e3b341',
-  switch: '#a78bfa',
+  switch: '#b197fc',
   sensor: '#5ed0c5',
   cover:  '#7aa2f7',
 };
 
 function accentFor(type: string) {
-  return TYPE_COLOR[type] ?? '#a78bfa';
+  return TYPE_COLOR[type] ?? '#b197fc';
 }
 
 // ── Shared atoms ──────────────────────────────────────────────────────────────
@@ -53,7 +53,7 @@ function TogglePill({ on, color, onClick }: { on: boolean; color: string; onClic
       onClick={onClick}
       style={{
         width: 44, height: 24, borderRadius: 999, flexShrink: 0, border: 'none',
-        cursor: 'pointer', background: on ? color : '#373d49',
+        cursor: 'pointer', background: on ? color : '#34333b',
         position: 'relative', transition: 'background 0.18s',
       }}
     >
@@ -78,7 +78,7 @@ function RangeSlider({
 }) {
   return (
     <div>
-      <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em', color: '#565e6c', marginBottom: 4 }}>
+      <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: '0.08em', color: '#6a6775', marginBottom: 4 }}>
         {label}
       </div>
       <Slider
@@ -121,12 +121,12 @@ function LightControls({
             style={{
               width: 26, height: 26, borderRadius: '50%', flexShrink: 0, cursor: 'pointer',
               background: swatchColor,
-              border: `2px solid ${pickerOpen ? '#fff' : '#3a4150'}`,
+              border: `1px solid ${pickerOpen ? '#fff' : '#3b3a43'}`,
             }}
           />
         )}
         {ls.on && (
-          <span style={{ fontSize: 11, color: '#7b8290', marginLeft: 2 }}>{bri}%</span>
+          <span style={{ fontSize: 11, color: '#85818e', marginLeft: 2 }}>{bri}%</span>
         )}
       </div>
 
@@ -134,7 +134,7 @@ function LightControls({
       {ls.on && (
         <RangeSlider
           value={bri} min={1} max={100}
-          gradient={`linear-gradient(to right, ${color} ${bri}%, #2c313c ${bri}%)`}
+          gradient={`linear-gradient(to right, ${color} ${bri}%, #2d2c33 ${bri}%)`}
           label="BRIGHTNESS"
           onDraft={setDraftBri}
           onCommit={v => { setDraftBri(null); onBrightness(v); }}
@@ -144,8 +144,8 @@ function LightControls({
       {/* Color picker */}
       {pickerOpen && ls.on && hasColor && (
         <div style={{
-          padding: '10px 12px', background: '#1b1e26', borderRadius: 10,
-          border: '2px solid #2c313c', display: 'flex', flexDirection: 'column', gap: 10,
+          padding: '10px 12px', background: '#25242b', borderRadius: 10,
+          border: '1px solid #2d2c33', display: 'flex', flexDirection: 'column', gap: 10,
         }}>
           <RangeSlider
             value={hue} min={0} max={360}
@@ -164,7 +164,7 @@ function LightControls({
           {/* Preview swatch */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <div style={{ width: 32, height: 32, borderRadius: 8, background: swatchColor, flexShrink: 0 }} />
-            <span style={{ fontSize: 11, color: '#7b8290' }}>
+            <span style={{ fontSize: 11, color: '#85818e' }}>
               H {hue}° · S {sat}%
             </span>
           </div>
@@ -185,25 +185,25 @@ function CoverControls({ state, onCommand }: { state: string | null; onCommand: 
       key={cmd}
       onClick={() => onCommand(cmd)}
       style={{
-        flex: 1, padding: '5px 0', fontSize: 12, fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer',
-        background: active ? `${activeColor}22` : '#1b1e26',
-        border: `2px solid ${active ? activeColor : '#2c313c'}`,
+        flex: 1, padding: '5px 0', fontSize: 12, fontWeight: 600, fontFamily: 'inherit', cursor: 'pointer',
+        background: active ? `${activeColor}22` : '#25242b',
+        border: `1px solid ${active ? activeColor : '#2d2c33'}`,
         borderRadius: 8,
-        color: active ? activeColor : '#9aa1ad',
+        color: active ? activeColor : '#938f9e',
       }}
     >{label}</button>
   );
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
-      <div style={{ fontSize: 11, color: '#7b8290' }}>
-        Status: <span style={{ color: isOpen ? '#6bd089' : isClosed ? '#ef7a6e' : '#e3b341', fontWeight: 700 }}>
+      <div style={{ fontSize: 11, color: '#85818e' }}>
+        Status: <span style={{ color: isOpen ? '#7ccf9a' : isClosed ? '#f08a7a' : '#e3b341', fontWeight: 600 }}>
           {s || '—'}
         </span>
       </div>
       <div style={{ display: 'flex', gap: 5 }}>
-        {coverBtn('Open', 'open', isOpen, '#6bd089')}
+        {coverBtn('Open', 'open', isOpen, '#7ccf9a')}
         {coverBtn('Stop', 'stop', s === 'partial', '#e3b341')}
-        {coverBtn('Close', 'close', isClosed, '#ef7a6e')}
+        {coverBtn('Close', 'close', isClosed, '#f08a7a')}
       </div>
     </div>
   );
@@ -227,10 +227,10 @@ function SensorDisplay({ state }: { state: string | null }) {
             : '';
           return (
             <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-              <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em', color: '#565e6c', textTransform: 'uppercase' }}>
+              <span style={{ fontSize: 10, fontWeight: 600, letterSpacing: '0.08em', color: '#6a6775', textTransform: 'uppercase' }}>
                 {key.replace(/_/g, ' ')}
               </span>
-              <span style={{ fontSize: 15, fontWeight: 800, color: '#c6cad4' }}>
+              <span style={{ fontSize: 15, fontWeight: 600, color: '#c4c1cc' }}>
                 {!isNaN(num) ? `${num}${unit}` : String(val)}
               </span>
             </div>
@@ -240,7 +240,7 @@ function SensorDisplay({ state }: { state: string | null }) {
     );
   }
   return (
-    <span style={{ fontSize: 13, fontWeight: 700, color: '#9aa1ad' }}>{state ?? '—'}</span>
+    <span style={{ fontSize: 13, fontWeight: 600, color: '#938f9e' }}>{state ?? '—'}</span>
   );
 }
 
@@ -282,11 +282,14 @@ export function IntegrationDeviceTile({
   effectiveState,
   onCommand,
   footer,
+  corner,
 }: {
   dev: IntegrationDevice;
   effectiveState: string | null;
   onCommand: (command: string, params?: Record<string, unknown>) => void;
   footer?: React.ReactNode;
+  /** In place of the type badge, e.g. the timer clock. */
+  corner?: React.ReactNode;
 }) {
   const color = accentFor(dev.device_type);
   const ls = dev.device_type === 'light' ? parseLightState(effectiveState) : null;
@@ -295,25 +298,27 @@ export function IntegrationDeviceTile({
 
   return (
     <div style={{
-      background: '#15171d',
-      border: `2px solid ${isOn && dev.device_type !== 'sensor' ? '#2e2a4a' : '#2c313c'}`,
-      borderRadius: 12, padding: '12px 14px', transition: 'border-color 0.18s',
+      background: '#1c1b21',
+      border: `1px solid ${isOn && dev.device_type !== 'sensor' ? '#2e2a4a' : '#2d2c33'}`,
+      borderRadius: 16, padding: '14px 14px 16px 16px', transition: 'border-color 0.25s', position: 'relative', minWidth: 0,
     }}>
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
         <span style={{
           width: 7, height: 7, borderRadius: '50%', flexShrink: 0,
-          background: isOn && dev.device_type !== 'sensor' ? color : '#3a4150',
+          background: isOn && dev.device_type !== 'sensor' ? color : '#3b3a43',
           transition: 'background 0.18s',
         }} />
         <span style={{
-          fontSize: 13, fontWeight: 800, color: '#e8eaf0',
+          fontSize: 15, fontWeight: 600, color: '#e6e4ec',
           flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         }}>{dev.name}</span>
-        <span style={{
-          fontSize: 10, fontWeight: 800, letterSpacing: '0.06em', padding: '2px 7px', borderRadius: 5,
-          background: `${color}22`, color,
-        }}>{dev.device_type.toUpperCase()}</span>
+        {corner ?? (
+          <span style={{
+            fontSize: 10, fontWeight: 600, letterSpacing: '0.06em', padding: '2px 7px', borderRadius: 5,
+            background: `${color}22`, color,
+          }}>{dev.device_type.toUpperCase()}</span>
+        )}
       </div>
 
       {/* Controls */}
@@ -336,7 +341,7 @@ export function IntegrationDeviceTile({
       ) : dev.device_type === 'sensor' ? (
         <SensorDisplay state={effectiveState} />
       ) : (
-        <span style={{ fontSize: 12, color: '#7b8290' }}>{effectiveState ?? '—'}</span>
+        <span style={{ fontSize: 12, color: '#85818e' }}>{effectiveState ?? '—'}</span>
       )}
 
       {footer && <div style={{ marginTop: 10 }}>{footer}</div>}

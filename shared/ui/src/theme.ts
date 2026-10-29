@@ -1,4 +1,5 @@
 import { extendTheme } from '@chakra-ui/react';
+import { FONT, T } from './tokens';
 
 const theme = extendTheme({
   config: {
@@ -6,10 +7,10 @@ const theme = extendTheme({
     useSystemColorMode: false,
   },
   fonts: {
-    heading: 'var(--font-manrope), system-ui, sans-serif',
-    display: 'var(--font-manrope), system-ui, sans-serif',
-    body: 'var(--font-manrope), system-ui, sans-serif',
-    mono: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    heading: FONT.display,
+    display: FONT.display,
+    body: FONT.ui,
+    mono: FONT.mono,
   },
   fontSizes: {
     xs: '0.75rem',    // 12px
@@ -46,8 +47,8 @@ const theme = extendTheme({
     brand: {
       50: '#f3f0ff',
       100: '#e5deff',
-      200: '#c4b5fd',
-      300: '#a78bfa',  // primary accent
+      200: '#b197fc',
+      300: '#b197fc',  // primary accent
       400: '#8b5cf6',
       500: '#7c3aed',
       600: '#6d28d9',
@@ -57,28 +58,28 @@ const theme = extendTheme({
     },
     // Design token surfaces
     surface: {
-      app: '#0e0f13',
-      card: '#15171d',
-      swatch: '#272b34',
+      app: '#151419',
+      card: '#1c1b21',
+      swatch: '#292830',
     },
     // Semantic border colors
     border: {
-      default: '#2c313c',
-      active: '#a78bfa',
-      divider: '#21242c',
+      default: '#2d2c33',
+      active: '#b197fc',
+      divider: '#27262d',
     },
     gray: {
-      750: '#1e2837',
-      800: '#1a1d24',
-      850: '#15171d',
-      900: '#0e0f13',
+      750: '#25242b',
+      800: '#1c1b21',
+      850: '#1c1b21',
+      900: '#151419',
     },
   },
   styles: {
     global: () => ({
       body: {
-        bg: '#0e0f13',
-        color: '#ffffff',
+        bg: T.bg,
+        color: T.text,
       },
       // Loading placeholders and "connecting" controls breathe instead of looking dead.
       '@keyframes nxPulse': {
@@ -86,38 +87,52 @@ const theme = extendTheme({
         '50%': { opacity: 0.55 },
       },
       '.nx-pulse': { animation: 'nxPulse 1.6s ease-in-out infinite' },
+      // Dialogs scale in on wide screens; bottom sheets slide up on phones.
+      '@keyframes nxModalIn': {
+        from: { opacity: 0, transform: 'translate(-50%, -50%) scale(.97)' },
+        to: { opacity: 1, transform: 'translate(-50%, -50%) scale(1)' },
+      },
+      '@keyframes nxSheetIn': {
+        from: { transform: 'translateY(100%)' },
+        to: { transform: 'translateY(0)' },
+      },
+      '.nx-menu-item:hover:not(:disabled)': { background: T.border },
+      '@keyframes nxPopIn': {
+        from: { opacity: 0, transform: 'translateY(-4px)' },
+        to: { opacity: 1, transform: 'none' },
+      },
     }),
   },
   components: {
     Drawer: {
       baseStyle: () => ({
         dialog: {
-          bg: '#15171d',
+          bg: '#1c1b21',
           boxShadow: 'none',
-          border: '2px solid #2c313c',
+          border: '1px solid #2d2c33',
         },
       }),
     },
     Button: {
       baseStyle: {
-        fontWeight: 'bold',
-        borderRadius: 'lg',
+        fontWeight: 600,
+        borderRadius: '10px',
         fontFamily: 'body',
       },
     },
     Heading: {
       baseStyle: {
         fontFamily: 'heading',
-        fontWeight: 'extrabold',
+        fontWeight: 600,
         lineHeight: 'tight',
-        letterSpacing: '-0.025em',
+        letterSpacing: '-0.02em',
       },
       sizes: {
-        '4xl': { fontSize: '2xl', fontWeight: 'extrabold' },
-        '3xl': { fontSize: 'xl', fontWeight: 'extrabold' },
-        '2xl': { fontSize: 'lg', fontWeight: 'extrabold' },
-        'xl':  { fontSize: 'md', fontWeight: 'bold' },
-        'lg':  { fontSize: 'sm', fontWeight: 'bold' },
+        '4xl': { fontSize: '2xl', fontWeight: 600 },
+        '3xl': { fontSize: 'xl', fontWeight: 600 },
+        '2xl': { fontSize: 'lg', fontWeight: 600 },
+        'xl':  { fontSize: 'md', fontWeight: 600 },
+        'lg':  { fontSize: 'sm', fontWeight: 600 },
         'md':  { fontSize: 'xs', fontWeight: 'semibold' },
         'sm':  { fontSize: 'xs', fontWeight: 'semibold' },
       },
@@ -130,9 +145,9 @@ const theme = extendTheme({
     },
     FormLabel: {
       baseStyle: () => ({
-        color: '#c6cad4',
+        color: T.muted,
         fontFamily: 'body',
-        fontWeight: 'semibold',
+        fontWeight: 500,
         fontSize: 'sm',
       }),
     },
@@ -144,12 +159,13 @@ const theme = extendTheme({
       variants: {
         outline: {
           field: {
-            bg: '#15171d',
-            borderColor: '#2c313c',
-            borderWidth: '2px',
-            color: '#e8eaf0',
-            _hover: { borderColor: '#a78bfa' },
-            _focus: { borderColor: '#a78bfa', boxShadow: 'none' },
+            bg: T.bg,
+            borderColor: T.border,
+            borderWidth: '1px',
+            borderRadius: '10px',
+            color: T.text,
+            _hover: { borderColor: T.range },
+            _focus: { borderColor: T.accent, boxShadow: 'none' },
           },
         },
       },
@@ -158,29 +174,30 @@ const theme = extendTheme({
     Select: {
       baseStyle: () => ({
         field: {
-          bg: '#15171d',
-          borderColor: '#2c313c',
+          bg: T.bg,
+          borderColor: T.border,
+          borderRadius: '10px',
           fontFamily: 'body',
           fontSize: 'md',
-          _hover: { borderColor: '#a78bfa' },
+          _hover: { borderColor: T.range },
         },
       }),
     },
     Switch: {
       baseStyle: () => ({
         track: {
-          bg: '#373d49',
-          _checked: { bg: '#a78bfa' },
+          bg: '#34333b',
+          _checked: { bg: '#b197fc' },
         },
       }),
     },
     Card: {
       baseStyle: () => ({
         container: {
-          bg: '#15171d',
-          borderRadius: '12px',
+          bg: '#1c1b21',
+          borderRadius: '16px',
           boxShadow: 'none',
-          border: '2px solid #2c313c',
+          border: '1px solid #2d2c33',
         },
       }),
     },
@@ -190,12 +207,12 @@ const theme = extendTheme({
       },
       variants: {
         solid: () => ({
-          bg: '#a78bfa',
-          color: '#16181f',
+          bg: '#b197fc',
+          color: '#16141c',
         }),
         subtle: () => ({
-          bg: 'rgba(167,139,250,0.15)',
-          color: '#a78bfa',
+          bg: 'rgba(177,151,252,0.15)',
+          color: '#b197fc',
         }),
       },
     },
@@ -207,22 +224,22 @@ const theme = extendTheme({
           alignItems: { base: 'flex-end', md: 'center' },
         },
         dialog: {
-          bg: '#15171d',
-          border: '2px solid #2c313c',
-          boxShadow: 'none',
+          bg: T.surface,
+          border: `1px solid ${T.border}`,
           my: { base: 0, md: '3.75rem' },
           mx: { base: 0, md: 4 },
-          borderRadius: { base: '22px 22px 0 0', md: '14px' },
-          borderBottomWidth: { base: 0, md: '2px' },
+          borderRadius: { base: '20px 20px 0 0', md: '20px' },
+          boxShadow: { base: 'none', md: '0 30px 80px rgba(0,0,0,.5)' },
+          borderBottomWidth: { base: 0, md: '1px' },
           maxH: { base: '94dvh', md: 'calc(100dvh - 7.5rem)' },
           pb: { base: 'env(safe-area-inset-bottom, 0px)', md: 0 },
           _before: {
             content: '""', display: { base: 'block', md: 'none' }, flexShrink: 0,
-            w: '40px', h: '5px', borderRadius: 'full', bg: '#373d49', mx: 'auto', mt: '8px',
+            w: '36px', h: '4px', borderRadius: 'full', bg: T.borderStrong, mx: 'auto', mt: '8px',
           },
         },
-        header: { color: '#ffffff' },
-        body: { color: '#e8eaf0', overflowY: 'auto' },
+        header: { color: T.text, fontFamily: FONT.display, fontWeight: 600, letterSpacing: '-0.02em' },
+        body: { color: T.text2, overflowY: 'auto' },
       }),
       sizes: {
         md: { dialog: { maxW: { base: '100%', md: 'md' } } },

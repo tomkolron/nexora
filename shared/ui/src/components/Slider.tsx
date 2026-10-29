@@ -34,7 +34,7 @@ export type SliderProps = {
 };
 
 export default function Slider({
-  value, min = 0, max = 100, color = '#a78bfa', trackBackground, disabled = false,
+  value, min = 0, max = 100, color = '#b197fc', trackBackground, disabled = false,
   width = '100%', ariaLabel, onDraft, onChange, onCommit,
 }: SliderProps) {
   const trackRef = useRef<HTMLDivElement>(null);
@@ -171,7 +171,7 @@ export default function Slider({
       {/* Track */}
       <div style={{
         position: 'absolute', left: 0, right: 0, height: 6, borderRadius: 999,
-        background: trackBackground ?? '#2c313c', overflow: 'hidden',
+        background: trackBackground ?? '#2d2c33', overflow: 'hidden',
       }}>
         {!trackBackground && (
           <div style={{
@@ -183,7 +183,7 @@ export default function Slider({
       {/* Knob */}
       <div style={{
         position: 'absolute', left: `${fraction * 100}%`, width: 16, height: 16, borderRadius: '50%',
-        background: disabled ? '#8a919d' : '#ffffff',
+        background: disabled ? '#938f9e' : '#ffffff',
         transform: `translateX(-50%) scale(${active ? 1.12 : 1})`,
         boxShadow: active && !disabled
           ? `0 0 0 5px ${withAlpha(trackBackground ? '#ffffff' : color, 0.22)}, 0 1px 3px rgba(0,0,0,0.4)`
@@ -197,7 +197,7 @@ export default function Slider({
 
 function withAlpha(hex: string, alpha: number): string {
   const m = hex.match(/^#([0-9a-f]{6})$/i);
-  if (!m) return `rgba(167,139,250,${alpha})`;
+  if (!m) return `rgba(177,151,252,${alpha})`;
   const n = parseInt(m[1], 16);
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
 }

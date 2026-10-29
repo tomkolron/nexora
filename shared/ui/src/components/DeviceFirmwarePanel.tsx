@@ -181,17 +181,17 @@ export default function DeviceFirmwarePanel({
       {progress && (
         <div style={{
           marginBottom: 12, padding: '12px 14px', borderRadius: 12,
-          background: 'rgba(167,139,250,0.07)', border: '2px solid #2f2b45',
+          background: 'rgba(177,151,252,0.07)', border: '1px solid #2f2b45',
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-            <span style={{ width: 12, height: 12, border: '2px solid #4a5268', borderTopColor: '#a78bfa', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.8s linear infinite', flexShrink: 0 }} />
-            <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 800, color: '#f4f5f8' }}>{progress.label}</span>
+            <span style={{ width: 12, height: 12, border: '1px solid #4a5268', borderTopColor: '#b197fc', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.8s linear infinite', flexShrink: 0 }} />
+            <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 600, color: '#f4f2f8' }}>{progress.label}</span>
           </div>
-          <div style={{ fontSize: 12.5, fontWeight: 700, color: '#9aa1ad', fontVariantNumeric: 'tabular-nums', margin: '4px 0 0 21px' }}>{progress.detail}</div>
+          <div style={{ fontSize: 12.5, fontWeight: 600, color: '#938f9e', fontVariantNumeric: 'tabular-nums', margin: '4px 0 0 21px' }}>{progress.detail}</div>
           <div style={{ height: 6, borderRadius: 999, background: '#252936', marginTop: 10, overflow: 'hidden' }}>
-            <div style={{ height: '100%', width: `${Math.round(progress.fraction * 100)}%`, background: '#a78bfa', borderRadius: 999, transition: 'width 0.8s ease' }} />
+            <div style={{ height: '100%', width: `${Math.round(progress.fraction * 100)}%`, background: '#b197fc', borderRadius: 999, transition: 'width 0.8s ease' }} />
           </div>
-          <div style={{ fontSize: 12, color: '#8a919d', marginTop: 9, lineHeight: 1.45 }}>
+          <div style={{ fontSize: 12, color: '#938f9e', marginTop: 9, lineHeight: 1.45 }}>
             You can leave this page or close the app — the build runs on the server and the device installs the update by itself.
             {!online && ' The device is offline right now; it gets the update when it reconnects.'}
           </div>
@@ -202,12 +202,12 @@ export default function DeviceFirmwarePanel({
         <div style={{
           display: 'flex', alignItems: 'center', gap: 9, marginBottom: 12,
           padding: '9px 12px', borderRadius: 10,
-          background: run.status === 'error' ? 'rgba(239,122,110,0.07)' : 'rgba(94,208,197,0.06)',
+          background: run.status === 'error' ? 'rgba(240,138,122,0.07)' : 'rgba(94,208,197,0.06)',
           border: `1px solid ${run.status === 'error' ? '#3a1e1e' : '#1c2e2b'}`,
         }}>
           <span style={{
-            fontSize: 12.5, fontWeight: 700, minWidth: 0,
-            color: run.status === 'error' ? '#ef7a6e' : (run.status === 'done' || run.status === 'built') ? '#6bd089' : '#c6cad4',
+            fontSize: 12.5, fontWeight: 600, minWidth: 0,
+            color: run.status === 'error' ? '#f08a7a' : (run.status === 'done' || run.status === 'built') ? '#7ccf9a' : '#c4c1cc',
           }}>
             {run.status === 'built'     ? '✓ Build succeeded — device is offline, so it was not deployed' :
              run.status === 'done'      ? '✓ Updated' :
@@ -217,7 +217,7 @@ export default function DeviceFirmwarePanel({
             <button
               onClick={() => setOwnRun(null)}
               aria-label="Dismiss"
-              style={{ marginLeft: 'auto', background: 'none', border: 'none', color: '#8a919d', cursor: 'pointer', fontSize: 14, padding: '0 4px' }}
+              style={{ marginLeft: 'auto', background: 'none', border: 'none', color: '#938f9e', cursor: 'pointer', fontSize: 14, padding: '0 4px' }}
             >✕</button>
           )}
         </div>
@@ -234,12 +234,12 @@ export default function DeviceFirmwarePanel({
         onToggleDebug={() => setShowDebug(v => !v)}
         railTop={
           <div>
-            <div style={{ fontSize: 12.5, fontWeight: 800, color: '#f4f5f8' }}>Firmware</div>
-            <div style={{ fontSize: 11.5, color: '#8a919d', marginTop: 3 }}>
-              Running: <span style={{ color: '#c6cad4', fontWeight: 700 }}>{fwVersion ?? '—'}</span>
+            <div style={{ fontSize: 12.5, fontWeight: 600, color: '#f4f2f8' }}>Firmware</div>
+            <div style={{ fontSize: 11.5, color: '#938f9e', marginTop: 3 }}>
+              Running: <span style={{ color: '#c4c1cc', fontWeight: 600 }}>{fwVersion ?? '—'}</span>
             </div>
             {otaPhase && (
-              <div style={{ fontSize: 11.5, marginTop: 2, color: otaPhase === 'failed' ? '#ef7a6e' : '#5ed0c5', fontWeight: 700 }}>
+              <div style={{ fontSize: 11.5, marginTop: 2, color: otaPhase === 'failed' ? '#f08a7a' : '#5ed0c5', fontWeight: 600 }}>
                 OTA: {otaPhase}{otaTargetVersion ? ` → ${otaTargetVersion}` : ''}
               </div>
             )}
@@ -248,10 +248,10 @@ export default function DeviceFirmwarePanel({
               disabled={otaBusy}
               title={online ? undefined : 'The device is offline — the build will be kept and deployed on the next update'}
               style={{
-                background: otaBusy ? '#2a2e38' : '#a78bfa',
-                color: otaBusy ? '#6f7787' : '#16181f',
+                background: otaBusy ? '#2a2e38' : '#b197fc',
+                color: otaBusy ? '#6a6775' : '#16141c',
                 border: 'none', borderRadius: 10, padding: isWide ? '10px 12px' : '12px 14px', marginTop: 9,
-                fontSize: isWide ? 13 : 14.5, fontWeight: 800, cursor: otaBusy ? 'not-allowed' : 'pointer',
+                fontSize: isWide ? 13 : 14.5, fontWeight: 600, cursor: otaBusy ? 'not-allowed' : 'pointer',
                 fontFamily: 'inherit', width: '100%',
               }}
             >
@@ -264,8 +264,8 @@ export default function DeviceFirmwarePanel({
             {run?.log && run.status === 'error' && (
               <pre style={{
                 marginTop: 10, padding: '10px 12px', borderRadius: 8,
-                background: '#0b0c10', border: '1px solid #2c313c',
-                fontSize: 11, lineHeight: 1.5, color: '#9aa1ad',
+                background: '#0b0c10', border: '1px solid #2d2c33',
+                fontSize: 11, lineHeight: 1.5, color: '#938f9e',
                 maxHeight: 220, overflowY: 'auto', whiteSpace: 'pre-wrap',
                 wordBreak: 'break-all', fontFamily: mono,
               }}>{run.log}</pre>
@@ -276,7 +276,7 @@ export default function DeviceFirmwarePanel({
                 const el = e.currentTarget;
                 pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
               }} style={{
-                background: '#0b0c10', border: '2px solid #1c2e2b', borderRadius: 12, marginTop: isWide ? 10 : 0,
+                background: '#0b0c10', border: '1px solid #1c2e2b', borderRadius: 12, marginTop: isWide ? 10 : 0,
                 padding: isWide ? '12px 16px' : '10px 12px', overflowY: 'auto', fontFamily: mono,
                 fontSize: isWide ? 11 : 12.5, lineHeight: 1.6, overflowWrap: 'anywhere',
                 ...(isWide ? { maxHeight: 200 } : { height: 'max(260px, calc(100dvh - 380px))' }),
@@ -285,20 +285,20 @@ export default function DeviceFirmwarePanel({
                   <button
                     onClick={() => connected && publish(`${base}/debug`, '1')}
                     disabled={!connected}
-                    style={{ background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 999, padding: isWide ? '3px 10px' : '7px 14px', color: '#9aa1ad', fontSize: isWide ? 11 : 12.5, fontWeight: 700, cursor: 'pointer', fontFamily: 'system-ui, sans-serif' }}
+                    style={{ background: '#25242b', border: '1px solid #2d2c33', borderRadius: 999, padding: isWide ? '3px 10px' : '7px 14px', color: '#938f9e', fontSize: isWide ? 11 : 12.5, fontWeight: 600, cursor: 'pointer', fontFamily: 'system-ui, sans-serif' }}
                   >Ask device</button>
                   <button
                     onClick={() => setDebugLogs([])}
-                    style={{ background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 999, padding: isWide ? '3px 10px' : '7px 14px', color: '#9aa1ad', fontSize: isWide ? 11 : 12.5, fontWeight: 700, cursor: 'pointer', fontFamily: 'system-ui, sans-serif' }}
+                    style={{ background: '#25242b', border: '1px solid #2d2c33', borderRadius: 999, padding: isWide ? '3px 10px' : '7px 14px', color: '#938f9e', fontSize: isWide ? 11 : 12.5, fontWeight: 600, cursor: 'pointer', fontFamily: 'system-ui, sans-serif' }}
                   >Clear</button>
                 </div>
-                <div style={{ color: '#9aa1ad', marginBottom: 8 }}>
+                <div style={{ color: '#938f9e', marginBottom: 8 }}>
                   {debugSummary.map(([k, v]) => (
-                    <div key={k}><span style={{ color: '#6f7787' }}>{k}</span>  {v}</div>
+                    <div key={k}><span style={{ color: '#6a6775' }}>{k}</span>  {v}</div>
                   ))}
                 </div>
                 {debugLogs.length === 0
-                  ? <span style={{ color: '#6f7787' }}>
+                  ? <span style={{ color: '#6a6775' }}>
                       {online
                         ? 'Waiting for the device… Firmware built before system reporting was added stays silent here until it is updated once.'
                         : 'The device is offline, so it cannot report.'}

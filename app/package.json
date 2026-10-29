@@ -48,6 +48,7 @@
     "date-fns": "^3.3.1",
     "dayzed": "^3.2.3",
     "framer-motion": "^10.18.0",
+    "geist": "1.7.2",
     "lru-cache": "^10.2.0",
     "lucide-react": "^0.515.0",
     "next": "^14.2.35",

@@ -26,11 +26,11 @@ export default function PasswordPolicy({ password, email = '' }: PasswordPolicyP
           key={check.label}
           style={{
             display: 'flex', alignItems: 'center', gap: 8,
-            fontSize: 12.5, color: check.ok ? '#62d580' : '#9aa1ad',
-            fontFamily: 'var(--font-manrope, system-ui, sans-serif)',
+            fontSize: 12.5, color: check.ok ? '#62d580' : '#938f9e',
+            fontFamily: 'var(--font-onest, system-ui, sans-serif)',
           }}
         >
-          <span aria-hidden style={{ width: 14, textAlign: 'center', fontWeight: 800 }}>
+          <span aria-hidden style={{ width: 14, textAlign: 'center', fontWeight: 600 }}>
             {check.ok ? '✓' : '•'}
           </span>
           <span>{check.label}</span>

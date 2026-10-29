@@ -25,16 +25,16 @@ export type Command = {
 export const COMMAND_ICONS: CommandIcon[] = ['moon', 'power', 'bolt', 'home', 'sun', 'film'];
 
 export const COMMAND_COLORS = [
-  '#a78bfa', // purple (default)
+  '#b197fc', // purple (default)
   '#6fb7f0', // blue
   '#6ee7b7', // green
   '#f0b86e', // amber
-  '#ef7a6e', // red
+  '#f08a7a', // red
   '#8b94a4', // slate
 ];
 
 export const DEFAULT_ICON: CommandIcon = 'moon';
-export const DEFAULT_COLOR = '#a78bfa';
+export const DEFAULT_COLOR = '#b197fc';
 
 // ── Device catalog ──────────────────────────────────────────────────────────
 // A "command device" is any controllable component (toggle / ac / tv / dimmer)
@@ -229,4 +229,32 @@ export async function updateCommand(id: string, input: CommandInput): Promise<vo
 
 export async function deleteCommand(id: string): Promise<void> {
   return mutations.deleteCommand(id);
+}
+
+/** Whether a controllable device is on right now (same reading as its tile). */
+export function isDeviceOn(dev: CatalogDevice, getState: GetState): boolean {
+  const s = (suffix: string) => getState(dev.deviceId, suffix);
+  switch (dev.componentType) {
+    case 'toggle': return s(dev.topicSuffix) === 'ON';
+    case 'dimmer': return (parseInt(s(dev.topicSuffix) ?? '0', 10) || 0) > 0;
+    case 'tv': return s(`${dev.topicSuffix}/power`) === 'ON';
+    case 'ac': return readAcState(f => s(`${dev.topicSuffix}/${f}`)).power === 'ON';
+    default: return false;
+  }
+}
+
+/** A light rather than a fan, plug or heater, going by its type and name. */
+export function isLight(dev: Pick<CatalogDevice, 'componentType' | 'name'>): boolean {
+  if (dev.componentType === 'dimmer') return true;
+  return dev.componentType === 'toggle' && !/fan|plug|socket|outlet|heat|boiler/i.test(dev.name);
+}
+
+/** "Turns off 6 devices in 3 rooms", for a command's card. */
+export function commandDetail(cmd: Command, catalog: Record<string, CatalogDevice>): string {
+  const keys = Object.keys(cmd.actions).filter(k => catalog[k]);
+  if (keys.length === 0) return 'No devices set';
+  const rooms = new Set(keys.map(k => catalog[k].roomId)).size;
+  const vals = keys.map(k => cmd.actions[k]);
+  const verb = vals.every(v => v === 'off') ? 'Turns off' : vals.every(v => v === 'on') ? 'Turns on' : 'Sets';
+  return `${verb} ${keys.length} device${keys.length === 1 ? '' : 's'} in ${rooms} room${rooms === 1 ? '' : 's'}`;
 }

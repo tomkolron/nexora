@@ -9,6 +9,9 @@ import {
 import SheetModalContent from '@nexora/ui/components/SheetModalContent';
 import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
+import MobileHeader from '@/components/MobileHeader';
+import DevicesList from '@nexora/ui/components/DevicesList';
+import { PageHeader } from '@nexora/ui/components/PageHeader';
 import {
   ManagedDevice, Template, IntegrationDevice,
   buildFirmware, createDevice, decommissionDevice, deleteDevice, listDevices, listTemplates,
@@ -17,11 +20,11 @@ import {
   useGetUser,
 } from '@/lib/api';
 import { IntegrationDeviceTile, applyIntegrationCommand } from '@/components/IntegrationDeviceTile';
-import { AddFab, EditIcon, FabSpacer, IconButton, TrashIcon, UnplugIcon, WifiIcon } from '@nexora/ui/components/IconButton';
+import { AddFab, EditIcon, FabSpacer, TrashIcon, UnplugIcon, WifiIcon } from '@nexora/ui/components/IconButton';
 import { Sheet } from '@nexora/ui/components/AutomationUI';
-import { DeviceIssues, DeviceVitals, healthBorder, useDeviceHealth } from '@/components/DeviceHealth';
+import { DeviceIssues, useDeviceHealth } from '@/components/DeviceHealth';
 import { useMqtt } from '@/hooks/useMqtt';
-import { DEVICE_STATUS_COLOR, DEVICE_STATUS_LABEL, activeOta, deviceStatus, otaStateTopic, type DeviceStatus } from '@/lib/otaState';
+import { activeOta, deviceStatus, otaStateTopic } from '@/lib/otaState';
 import { useStillConnecting } from '@nexora/ui/lib/connecting';
 import { useLocalDevices } from '@/hooks/useLocalDevices';
 import { PONG_TIMEOUT_MS, PING_INTERVAL_MS, FORCE_CONNECTED } from '@/lib/deviceConstants';
@@ -72,7 +75,9 @@ export default function DevicesPage() {
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
 
-  const isWide = useIsWide(560);
+  const isWide = useIsWide();
+  // The table needs ~820px of column: the viewport minus the sidebar and padding.
+  const tableWide = useIsWide(1144);
   const { overview: health, byId: healthById, refresh: refreshHealth } = useDeviceHealth();
 
   const load = async () => {
@@ -138,11 +143,6 @@ export default function DevicesPage() {
       }
     } catch { /* ignore malformed */ }
   }, [messages, provBuildId, user, provDevice]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const roomName = (id: string | null) => {
-    if (!id) return null;
-    return rooms.find(r => r.id === id)?.name ?? '—';
-  };
 
   const isOnline = (deviceId: string) => {
     if (FORCE_CONNECTED) return true;
@@ -248,124 +248,79 @@ export default function DevicesPage() {
     await doProvSend(provGatt, provSsid, provPass);
   }
 
-  const onlineDot = (status: DeviceStatus) => (
-    <span className={status === 'connecting' ? 'nx-pulse' : undefined} style={{
-      width: 8, height: 8, borderRadius: '50%', flexShrink: 0,
-      background: status === 'online' ? '#6bd089' : status === 'offline' ? '#3a4150' : DEVICE_STATUS_COLOR[status],
-      display: 'inline-block',
-    }} />
-  );
-
   const btnStyle = (variant: 'neutral' | 'yellow' | 'red' | 'purple'): React.CSSProperties => ({
-    background: variant === 'purple' ? '#a78bfa' : 'transparent',
-    border: `2px solid ${variant === 'purple' ? '#a78bfa' : '#2c313c'}`,
+    background: variant === 'purple' ? '#b197fc' : 'transparent',
+    border: `1px solid ${variant === 'purple' ? '#b197fc' : '#2d2c33'}`,
     borderRadius: 9,
-    color: variant === 'neutral' ? '#9aa1ad' : variant === 'yellow' ? '#e3b341' : variant === 'red' ? '#8a919d' : '#16181f',
-    fontSize: 12, fontWeight: 700, cursor: 'pointer',
+    color: variant === 'neutral' ? '#938f9e' : variant === 'yellow' ? '#e3b341' : variant === 'red' ? '#938f9e' : '#16141c',
+    fontSize: 12, fontWeight: 600, cursor: 'pointer',
     padding: '5px 11px', fontFamily: 'inherit',
   });
 
   return (
     <div style={{
-      background: '#0e0f13',
+      background: '#151419',
       ...(isWide ? { minHeight: '100dvh' } : { height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }),
     }}>
-      {isWide && <NavBar />}
+      {isWide ? <NavBar /> : <MobileHeader />}
 
-      <div style={{ flex: 1, overflowY: isWide ? undefined : 'auto' }}>
+      <div style={{ flex: 1, overflowY: isWide ? undefined : 'auto', minHeight: 0 }}>
         <div style={{
+          maxWidth: 1160, margin: '0 auto', boxSizing: 'border-box',
+          display: 'flex', flexDirection: 'column', gap: isWide ? 36 : 28,
           padding: isWide
-            ? '28px 28px'
-            : 'calc(24px + env(safe-area-inset-top, 0px)) 16px calc(18px + env(safe-area-inset-bottom, 0px))',
+            ? '40px 40px 112px'
+            : '8px 16px 88px',
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 }}>
-            <div>
-              <div style={{ fontSize: isWide ? 22 : 19, fontWeight: 800, color: '#fff' }}>Devices</div>
-              <div style={{ fontSize: 13, color: '#6f7787', marginTop: 3 }}>
-                Physical ESP32 devices — attach one or more to a room.
-              </div>
-            </div>
-          </div>
+          <PageHeader title="Devices" description="ESP32 controllers. Each one belongs to a room." wide={isWide} />
 
           <DeviceIssues issues={health?.issues ?? []} onChanged={refreshHealth} />
 
           {loading ? (
             <div className="nx-pulse" aria-busy aria-label="Loading devices" style={{ display: 'grid', gridTemplateColumns: isWide ? 'repeat(auto-fill, minmax(300px, 1fr))' : '1fr', gap: 12 }}>
               {[0, 1, 2].map(i => (
-                <div key={i} style={{ height: 96, background: '#15171d', border: '2px solid #2c313c', borderRadius: 14 }} />
+                <div key={i} style={{ height: 96, background: '#1c1b21', border: '1px solid #2d2c33', borderRadius: 14 }} />
               ))}
             </div>
           ) : loadError && devices.length === 0 ? (
-            <div style={{ padding: '18px 20px', border: '2px solid #3a1e1e', borderRadius: 12, background: '#1b1217' }}>
-              <p style={{ color: '#ef7a6e', margin: '0 0 12px', fontSize: 14 }}>{loadError}</p>
+            <div style={{ padding: '18px 20px', border: '1px solid #3a1e1e', borderRadius: 12, background: '#1b1217' }}>
+              <p style={{ color: '#f08a7a', margin: '0 0 12px', fontSize: 14 }}>{loadError}</p>
               <button onClick={() => { setLoading(true); load().finally(() => setLoading(false)); }} style={btnStyle('purple')}>Retry</button>
             </div>
           ) : devices.length === 0 ? (
-            <div style={{ padding: '64px 24px', border: '2px dashed #2c313c', borderRadius: 12, textAlign: 'center' }}>
-              <p style={{ color: '#9aa1ad', margin: '0 0 6px', fontSize: 15, fontWeight: 700 }}>No devices yet</p>
-              <p style={{ color: '#6f7787', margin: '0 auto 14px', fontSize: 13, maxWidth: 360 }}>
+            <div style={{ padding: '64px 24px', border: '1px dashed #2d2c33', borderRadius: 12, textAlign: 'center' }}>
+              <p style={{ color: '#938f9e', margin: '0 0 6px', fontSize: 15, fontWeight: 600 }}>No devices yet</p>
+              <p style={{ color: '#6a6775', margin: '0 auto 14px', fontSize: 13, maxWidth: 360 }}>
                 Add an ESP32, then set up its Wi‑Fi over Bluetooth. Smart-home brands like Hue or Govee are added from Integrations.
               </p>
-              <button onClick={openCreate} style={{ background: '#a78bfa', color: '#0e0f13', border: 'none', borderRadius: 10, padding: '10px 20px', fontSize: 14, fontWeight: 700, cursor: 'pointer' }}>
+              <button onClick={openCreate} style={{ background: '#b197fc', color: '#151419', border: 'none', borderRadius: 10, padding: '10px 20px', fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>
                 Add your first device
               </button>
             </div>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: isWide ? 'repeat(auto-fill, minmax(300px, 1fr))' : '1fr', gap: 12 }}>
-              {devices.map(d => {
-                const status = deviceStatus(isOnline(d.id), user ? activeOta(messages[otaStateTopic(user.id, d.id)]) : null, stillConnecting);
-                const rName = roomName(d.template_id);
-                const h = healthById.get(d.id);
-                return (
-                  <div key={d.id} style={{ background: '#15171d', border: `2px solid ${healthBorder(h) ?? '#2c313c'}`, borderRadius: 14, padding: '14px 16px 13px' }}>
-                    {/* Name row */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                      {onlineDot(status)}
-                      <button
-                        onClick={() => router.push(`/devices/view?id=${d.id}`)}
-                        style={{ background: 'none', border: 'none', padding: 0, fontSize: 15, fontWeight: 800, color: '#f4f5f8', cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                      >{d.name}</button>
-                      <div style={{
-                        marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 5,
-                        padding: '2px 8px', borderRadius: 999, fontSize: 10, fontWeight: 800, letterSpacing: '0.06em',
-                        background: status === 'updating' ? 'rgba(234,179,8,0.12)' : status === 'online' ? 'rgba(107,208,137,0.1)' : status === 'connecting' ? 'rgba(167,139,250,0.1)' : '#1b1e26',
-                        color: status === 'online' ? '#6bd089' : status === 'offline' ? '#6f7787' : DEVICE_STATUS_COLOR[status], flexShrink: 0,
-                      }}>
-                        {DEVICE_STATUS_LABEL[status]}
-                      </div>
-                    </div>
-                    {/* Room */}
-                    <div style={{ fontSize: 12, color: '#6f7787', marginBottom: 3 }}>
-                      Room:{' '}
-                      {rName
-                        ? <span style={{ color: '#9aa1ad', fontWeight: 700 }}>{rName}</span>
-                        : <span style={{ color: '#e3b341', fontWeight: 700 }}>Unassigned</span>
-                      }
-                    </div>
-                    {/* UUID */}
-                    <div style={{ fontSize: 10, color: '#3a4150', fontFamily: 'monospace', marginBottom: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={d.id}>{d.id}</div>
-                    <DeviceVitals d={h} online={status === 'online'} />
-                    {/* Actions: edit opens the device page (name, room, code). */}
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <IconButton icon={EditIcon} label="Edit device" tone="accent" href={`/devices/view?id=${d.id}`} />
-                      <IconButton icon={WifiIcon} label="Wi‑Fi setup over Bluetooth" onClick={() => { setProvDevice(d); onProvOpen(); }} />
-                      {d.template_id && (
-                        <IconButton icon={UnplugIcon} label="Decommission (detach and erase Wi‑Fi)" tone="warn" onClick={() => handleDecommission(d)} />
-                      )}
-                      <div style={{ flex: 1 }} />
-                      <IconButton icon={TrashIcon} label={`Delete ${d.name}`} tone="danger" onClick={() => handleDelete(d)} />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+            <DevicesList
+              rows={devices.map(d => ({
+                device: d,
+                status: deviceStatus(isOnline(d.id), user ? activeOta(messages[otaStateTopic(user.id, d.id)]) : null, stillConnecting),
+                health: healthById.get(d.id),
+              }))}
+              rooms={rooms}
+              table={tableWide}
+              wide={isWide}
+              menuFor={d => [
+                { key: 'edit', label: 'Edit device', icon: EditIcon, onSelect: () => router.push(`/devices/view?id=${d.id}`) },
+                { key: 'wifi', label: 'Wi‑Fi setup over Bluetooth', icon: WifiIcon, onSelect: () => { setProvDevice(d); onProvOpen(); } },
+                ...(d.template_id ? [{ key: 'decom', label: 'Decommission', icon: UnplugIcon, onSelect: () => handleDecommission(d) }] : []),
+                { key: 'delete', label: 'Delete device', icon: TrashIcon, danger: true, onSelect: () => handleDelete(d) },
+              ]}
+            />
           )}
           {/* Integration devices section */}
           {intDevices.length > 0 && (
-            <div style={{ marginTop: 36 }}>
+            <div>
               <div style={{ marginBottom: 14 }}>
-                <div style={{ fontSize: isWide ? 18 : 16, fontWeight: 800, color: '#fff' }}>Connected via Integrations</div>
-                <div style={{ fontSize: 13, color: '#6f7787', marginTop: 3 }}>
+                <div style={{ fontSize: isWide ? 18 : 16, fontWeight: 600, color: '#fff' }}>Connected via Integrations</div>
+                <div style={{ fontSize: 13, color: '#6a6775', marginTop: 3 }}>
                   Devices discovered through cloud integrations. Assign them to rooms to control from the room view.
                 </div>
               </div>
@@ -386,7 +341,7 @@ export default function DevicesPage() {
 
                   const roomSelector = (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span style={{ fontSize: 12, color: '#6f7787', flexShrink: 0 }}>Room:</span>
+                      <span style={{ fontSize: 12, color: '#6a6775', flexShrink: 0 }}>Room:</span>
                       <select
                         value={dev.room_id ?? ''}
                         onChange={async e => {
@@ -404,8 +359,8 @@ export default function DevicesPage() {
                           }
                         }}
                         style={{
-                          flex: 1, background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 8,
-                          color: dev.room_id ? '#9aa1ad' : '#e3b341', fontSize: 12, fontWeight: 700,
+                          flex: 1, background: '#25242b', border: '1px solid #2d2c33', borderRadius: 8,
+                          color: dev.room_id ? '#938f9e' : '#e3b341', fontSize: 12, fontWeight: 600,
                           padding: '4px 8px', fontFamily: 'inherit', cursor: 'pointer',
                         }}
                       >
@@ -472,8 +427,8 @@ export default function DevicesPage() {
               onClick={() => setConfirmAction(null)}
               disabled={confirmLoading}
               style={{
-                background: 'transparent', border: '2px solid #2c313c', borderRadius: 11,
-                color: '#9aa1ad', fontSize: 14, fontWeight: 700, padding: '10px 18px',
+                background: 'transparent', border: '1px solid #2d2c33', borderRadius: 11,
+                color: '#938f9e', fontSize: 14, fontWeight: 600, padding: '10px 18px',
                 cursor: 'pointer', fontFamily: 'inherit',
               }}
             >Cancel</button>
@@ -483,8 +438,8 @@ export default function DevicesPage() {
               style={{
                 background: confirmAction.type === 'delete' ? '#ef4444' : '#e3b341',
                 border: 'none', borderRadius: 11,
-                color: confirmAction.type === 'delete' ? '#fff' : '#16181f',
-                fontSize: 14, fontWeight: 800, padding: '10px 18px',
+                color: confirmAction.type === 'delete' ? '#fff' : '#16141c',
+                fontSize: 14, fontWeight: 600, padding: '10px 18px',
                 cursor: confirmLoading ? 'not-allowed' : 'pointer', fontFamily: 'inherit',
                 opacity: confirmLoading ? 0.6 : 1,
               }}
@@ -498,16 +453,16 @@ export default function DevicesPage() {
         )}
       >
         {confirmAction && (
-          <div style={{ fontSize: 13.5, color: '#9aa1ad', lineHeight: 1.6 }}>
+          <div style={{ fontSize: 13.5, color: '#938f9e', lineHeight: 1.6 }}>
             {confirmAction.type === 'decommission' ? (
               <>
-                <span style={{ color: '#f4f5f8', fontWeight: 700 }}>{confirmAction.device.name}</span> will be
+                <span style={{ color: '#f4f2f8', fontWeight: 600 }}>{confirmAction.device.name}</span> will be
                 detached from its room and its stored WiFi + MQTT credentials erased. The device will restart
                 into BLE provisioning mode.
               </>
             ) : (
               <>
-                <span style={{ color: '#f4f5f8', fontWeight: 700 }}>{confirmAction.device.name}</span> will be
+                <span style={{ color: '#f4f2f8', fontWeight: 600 }}>{confirmAction.device.name}</span> will be
                 permanently removed. This cannot be undone.
               </>
             )}
@@ -522,12 +477,12 @@ export default function DevicesPage() {
           <ModalHeader>Wi‑Fi setup{provDevice ? ` — ${provDevice.name}` : ''}</ModalHeader>
           <ModalCloseButton />
           <ModalBody>
-            <Box fontSize="sm" color="#8a919d" mb={3}>
-              Push WiFi credentials and identity to <Box as="span" color="white" fontWeight="bold">{provDevice?.name ?? 'device'}</Box> via Bluetooth.
+            <Box fontSize="sm" color="#938f9e" mb={3}>
+              Push WiFi credentials and identity to <Box as="span" color="white" fontWeight="semibold">{provDevice?.name ?? 'device'}</Box> via Bluetooth.
             </Box>
             {(provPhase === 'idle' || provPhase === 'scanning') && (
               <>
-                <Box fontSize="sm" color="#8a919d" mb={3}>
+                <Box fontSize="sm" color="#938f9e" mb={3}>
                   Power on the Nexora device. Its LED glows solid while waiting.
                   {!isNative() && <> The browser will show a picker — select the entry starting with{' '}
                   <Box as="span" fontFamily="monospace" color="white">Nexora </Box>
@@ -537,12 +492,12 @@ export default function DevicesPage() {
                   Scan for Nexora devices
                 </Button>
                 {!isBleAvailable() && (
-                  <Box fontSize="xs" color="#ef7a6e" mt={2}>Web Bluetooth requires Chrome or Edge on desktop/Android.</Box>
+                  <Box fontSize="xs" color="#f08a7a" mt={2}>Web Bluetooth requires Chrome or Edge on desktop/Android.</Box>
                 )}
               </>
             )}
             {provPhase === 'sending' && (
-              <Box fontSize="sm" color="#8a919d">Sending credentials to {provDeviceName}…</Box>
+              <Box fontSize="sm" color="#938f9e">Sending credentials to {provDeviceName}…</Box>
             )}
             {provPhase === 'connected' && (
               <>
@@ -555,13 +510,13 @@ export default function DevicesPage() {
                   <FormLabel>Wi-Fi password</FormLabel>
                   <Input type="password" value={provPass} onChange={e => setProvPass(e.target.value)} placeholder="Password" />
                 </FormControl>
-                <Box fontSize="xs" color="#6f7787">Device ID and MQTT credentials are sent automatically.</Box>
+                <Box fontSize="xs" color="#6a6775">Device ID and MQTT credentials are sent automatically.</Box>
               </>
             )}
             {provPhase === 'done' && (
               <Box>
                 <Box fontSize="sm" color="green.300" fontWeight="medium" mb={2}>✓ Wi‑Fi sent!</Box>
-                <Box fontSize="sm" color="#8a919d" mb={3}>
+                <Box fontSize="sm" color="#938f9e" mb={3}>
                   Credentials sent to <Box as="span" color="white">{provDeviceName}</Box>.
                   The device will restart and connect within a few seconds.
                 </Box>
@@ -575,12 +530,12 @@ export default function DevicesPage() {
                   <Box fontSize="sm" color="green.300">✓ Firmware deployed — device will update on next boot.</Box>
                 )}
                 {provFwStatus === 'error' && (
-                  <Box fontSize="sm" color="#ef7a6e">Firmware build failed. Open the device and use Build &amp; Update on its Code tab to retry.</Box>
+                  <Box fontSize="sm" color="#f08a7a">Firmware build failed. Open the device and use Build &amp; Update on its Code tab to retry.</Box>
                 )}
               </Box>
             )}
             {provPhase === 'error' && (
-              <Box fontSize="sm" color="#ef7a6e">{provError}</Box>
+              <Box fontSize="sm" color="#f08a7a">{provError}</Box>
             )}
           </ModalBody>
           <ModalFooter>

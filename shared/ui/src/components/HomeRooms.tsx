@@ -7,10 +7,11 @@ import { useEffect, useState } from 'react';
 import { Template, createTemplate, deleteTemplate } from '@/lib/api';
 import { apiErrorMessage } from '../lib/apiError';
 import { Button, C, Note, Sheet, TextInput } from './AutomationUI';
-import { TileSkeletons } from './DraggableRoom';
+import { TileSkeletons, tileGrid } from './DraggableRoom';
+import { FONT, T } from '../tokens';
 import { AddFab } from './IconButton';
 
-/** Round "+" in the bottom-right corner, above the phone tab bar. */
+/** The round "+" in the bottom-right corner, above the phone tab bar. */
 export function AddRoomButton({ onClick, wide }: { onClick: () => void; wide: boolean }) {
   return <AddFab label="Add a room" onClick={onClick} wide={wide} />;
 }
@@ -113,41 +114,40 @@ export function DeleteRoomSheet({ room, onClose, onDeleted }: {
 }
 
 /** At the bottom of the home page, when any room is hidden. */
-export function HiddenRoomsToggle({ count, showing, onToggle }: { count: number; showing: boolean; onToggle: () => void }) {
-  if (count === 0) return null;
+export function HiddenRoomsToggle({ names, showing, onToggle }: { names: string[]; showing: boolean; onToggle: () => void }) {
+  if (names.length === 0) return null;
   return (
-    <div style={{ display: 'flex', justifyContent: 'center', margin: '6px 0 90px' }}>
-      <button
-        type="button"
-        onClick={onToggle}
-        style={{
-          background: 'transparent', border: `2px dashed ${C.border}`, borderRadius: 12, padding: '10px 16px',
-          color: C.muted, fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
-        }}
-      >
-        {showing ? 'Hide hidden rooms' : `Show hidden rooms (${count})`}
-      </button>
-    </div>
+    <button
+      type="button"
+      onClick={onToggle}
+      style={{
+        alignSelf: 'flex-start', display: 'flex', alignItems: 'center', gap: 10, padding: '12px 16px', borderRadius: 12,
+        border: `1px solid ${T.border}`, background: 'transparent', color: T.text2, fontSize: 14, fontWeight: 500,
+        cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left',
+      }}
+    >
+      <span style={{ fontFamily: FONT.mono, fontSize: 12, color: T.muted }}>{names.length}</span>
+      <span>{showing ? 'Collapse hidden rooms' : `Show hidden · ${names.join(', ')}`}</span>
+    </button>
   );
 }
 
 /** The home page's shape while it loads: a couple of rooms of placeholder tiles. */
 export function HomeSkeleton({ wide }: { wide: boolean }) {
   const bar = (w: number, h: number) => (
-    <div style={{ width: w, height: h, borderRadius: 6, background: '#1b1e26' }} />
+    <div style={{ width: w, height: h, borderRadius: 6, background: T.surface }} />
   );
   return (
-    <div className="nx-pulse" aria-busy aria-label="Loading your home">
+    <div className="nx-pulse" aria-busy aria-label="Loading your home" style={{ display: 'flex', flexDirection: 'column', gap: wide ? 36 : 28 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {bar(wide ? 340 : 240, wide ? 40 : 30)}
+        {bar(wide ? 300 : 220, 14)}
+      </div>
       {[4, 2].map((tiles, room) => (
-        <div key={room} style={{ marginBottom: wide ? 22 : 18 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: wide ? 12 : 10 }}>
-            {bar(wide ? 120 : 96, 16)}
-          </div>
-          <div style={{
-            display: 'grid', gap: wide ? 12 : 10,
-            gridTemplateColumns: wide ? 'repeat(auto-fit, minmax(320px, 1fr))' : 'repeat(2, minmax(0, 1fr))',
-          }}>
-            <TileSkeletons count={wide ? Math.min(tiles, 2) : tiles} wide={wide} />
+        <div key={room} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {bar(wide ? 140 : 110, 22)}
+          <div style={tileGrid(wide)}>
+            <TileSkeletons count={tiles} />
           </div>
         </div>
       ))}

@@ -7,5 +7,5 @@ import { useRouter } from 'next/navigation';
 export default function RoomsPage() {
   const router = useRouter();
   useEffect(() => { router.replace('/dashboard'); }, [router]);
-  return <div style={{ background: '#0e0f13', minHeight: '100dvh' }} />;
+  return <div style={{ background: '#151419', minHeight: '100dvh' }} />;
 }

@@ -18,8 +18,8 @@ import {
 const OVERVIEW_REFRESH_MS = 30_000;
 
 const ghostBtn: React.CSSProperties = {
-  background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 8,
-  padding: '6px 14px', fontSize: 12, fontWeight: 700, color: '#c6cad4',
+  background: '#25242b', border: '1px solid #2d2c33', borderRadius: 8,
+  padding: '6px 14px', fontSize: 12, fontWeight: 600, color: '#c4c1cc',
   cursor: 'pointer', fontFamily: 'inherit', textDecoration: 'none', display: 'inline-block',
 };
 
@@ -51,14 +51,14 @@ async function dismissIssues(ids: string[]): Promise<void> {
 
 export function SignalBars({ rssi }: { rssi: number | null }) {
   const bars = signalBars(rssi);
-  if (bars === null) return <span style={{ color: '#565e6c' }}>—</span>;
-  const color = bars >= 3 ? '#34d27b' : bars === 2 ? '#a3e635' : bars === 1 ? '#fbbf24' : '#ef7a6e';
+  if (bars === null) return <span style={{ color: '#6a6775' }}>—</span>;
+  const color = bars >= 3 ? '#7ccf9a' : bars === 2 ? '#a3e635' : bars === 1 ? '#fbbf24' : '#f08a7a';
   return (
     <span title={`${rssi} dBm`} style={{ display: 'inline-flex', alignItems: 'flex-end', gap: 2, height: 12 }}>
       {[0, 1, 2, 3].map(i => (
         <span key={i} style={{
           width: 3, height: 3 + i * 3, borderRadius: 1,
-          background: i < bars ? color : '#2c313c',
+          background: i < bars ? color : '#2d2c33',
         }} />
       ))}
     </span>
@@ -70,8 +70,8 @@ export function DeviceVitals({ d, online }: { d: HealthDevice | undefined; onlin
   if (!d) return null;
   const item = (label: string, value: React.ReactNode) => (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-      <span style={{ color: '#565e6c' }}>{label}</span>
-      <span style={{ color: '#9aa1ad', fontWeight: 700 }}>{value}</span>
+      <span style={{ color: '#6a6775' }}>{label}</span>
+      <span style={{ color: '#938f9e', fontWeight: 600 }}>{value}</span>
     </span>
   );
   return (
@@ -80,7 +80,7 @@ export function DeviceVitals({ d, online }: { d: HealthDevice | undefined; onlin
       {item('Firmware', d.fw_version ? `v${d.fw_version}` : '—')}
       {item('Uptime', online ? formatUptime(d.uptime_s) : '—')}
       {d.worst && d.worst !== 'info' && (
-        <span style={{ color: SEVERITY_COLOR[d.worst], fontWeight: 700 }}>{SEVERITY_LABEL[d.worst]}</span>
+        <span style={{ color: SEVERITY_COLOR[d.worst], fontWeight: 600 }}>{SEVERITY_LABEL[d.worst]}</span>
       )}
     </div>
   );
@@ -88,7 +88,7 @@ export function DeviceVitals({ d, online }: { d: HealthDevice | undefined; onlin
 
 /** Card border for a device with an open issue; undefined when all is well. */
 export function healthBorder(d: HealthDevice | undefined): string | undefined {
-  if (d?.worst === 'critical') return 'rgba(239,122,110,0.45)';
+  if (d?.worst === 'critical') return 'rgba(240,138,122,0.45)';
   if (d?.worst === 'warning') return 'rgba(251,191,36,0.35)';
   return undefined;
 }
@@ -133,8 +133,8 @@ function FixButton({ action, target, onChanged }: { action: HealthAction; target
       <button type="button" style={{ ...ghostBtn, opacity: state.busy ? 0.6 : 1 }} disabled={state.busy} onClick={run}>
         {state.busy ? 'Working…' : ACTION_LABEL[action]}
       </button>
-      {state.done && <span style={{ fontSize: 12, color: '#34d27b' }}>{state.done}</span>}
-      {state.error && <span style={{ fontSize: 12, color: '#ef7a6e' }}>{state.error}</span>}
+      {state.done && <span style={{ fontSize: 12, color: '#7ccf9a' }}>{state.done}</span>}
+      {state.error && <span style={{ fontSize: 12, color: '#f08a7a' }}>{state.error}</span>}
     </span>
   );
 }
@@ -169,14 +169,14 @@ function Chevron({ open }: { open: boolean }) {
     <svg width={12} height={12} viewBox="0 0 12 12" aria-hidden style={{
       transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s ease', flexShrink: 0,
     }}>
-      <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="#9aa1ad" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="#938f9e" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
 
 const linkBtn: React.CSSProperties = {
-  background: 'none', border: 'none', padding: '4px 2px', fontSize: 12, fontWeight: 700,
-  color: '#6f7787', cursor: 'pointer', fontFamily: 'inherit',
+  background: 'none', border: 'none', padding: '4px 2px', fontSize: 12, fontWeight: 600,
+  color: '#6a6775', cursor: 'pointer', fontFamily: 'inherit',
 };
 
 function IssueGroup({ group, onChanged }: { group: IssueGroupData; onChanged: () => void }) {
@@ -197,7 +197,7 @@ function IssueGroup({ group, onChanged }: { group: IssueGroupData; onChanged: ()
   }
 
   return (
-    <div style={{ background: '#15171d', border: `2px solid ${color}44`, borderRadius: 12, overflow: 'hidden' }}>
+    <div style={{ background: '#1c1b21', border: `1px solid ${color}44`, borderRadius: 12, overflow: 'hidden' }}>
       <button
         type="button"
         onClick={() => setOpen(o => !o)}
@@ -210,29 +210,29 @@ function IssueGroup({ group, onChanged }: { group: IssueGroupData; onChanged: ()
         <span style={{ width: 9, height: 9, borderRadius: 999, flexShrink: 0, background: color, boxShadow: `0 0 0 3px ${color}22` }} />
         <span style={{ flex: 1, minWidth: 0 }}>
           <span style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 14, fontWeight: 800, color: '#f4f5f8' }}>{group.name}</span>
-            <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.06em', textTransform: 'uppercase', color }}>
+            <span style={{ fontSize: 14, fontWeight: 600, color: '#f4f2f8' }}>{group.name}</span>
+            <span style={{ fontSize: 10, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color }}>
               {SEVERITY_LABEL[group.severity]}
             </span>
           </span>
           {/* Collapsed: the symptoms in one line. Expanded, the list says it. */}
           {!open && (
             <span style={{
-              display: 'block', marginTop: 2, fontSize: 12, color: '#9aa1ad',
+              display: 'block', marginTop: 2, fontSize: 12, color: '#938f9e',
               overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
             }}>
               {group.issues.map(symptom).join(' · ')}
             </span>
           )}
         </span>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, fontSize: 12, fontWeight: 700, color: '#6f7787' }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, fontSize: 12, fontWeight: 600, color: '#6a6775' }}>
           {n > 1 && `${n} issues`}
           <Chevron open={open} />
         </span>
       </button>
 
       {open && (
-        <div style={{ borderTop: '2px solid #21242c', padding: '4px 14px 12px' }}>
+        <div style={{ borderTop: '1px solid #27262d', padding: '4px 14px 12px' }}>
           {group.issues.map((i, n) => (
             <div key={i.id} style={{
               display: 'flex', gap: 10, padding: '10px 0',
@@ -240,9 +240,9 @@ function IssueGroup({ group, onChanged }: { group: IssueGroupData; onChanged: ()
             }}>
               <span style={{ width: 7, height: 7, borderRadius: 999, flexShrink: 0, marginTop: 6, background: SEVERITY_COLOR[i.severity] }} />
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 13, fontWeight: 800, color: '#e3e5ea' }}>{symptom(i)}</div>
-                <div style={{ fontSize: 12, color: '#9aa1ad', marginTop: 2, lineHeight: 1.45 }}>{i.detail}</div>
-                <div style={{ fontSize: 12, color: '#c6cad4', marginTop: 3, lineHeight: 1.45 }}>{i.suggestion}</div>
+                <div style={{ fontSize: 13, fontWeight: 600, color: '#e3e5ea' }}>{symptom(i)}</div>
+                <div style={{ fontSize: 12, color: '#938f9e', marginTop: 2, lineHeight: 1.45 }}>{i.detail}</div>
+                <div style={{ fontSize: 12, color: '#c4c1cc', marginTop: 3, lineHeight: 1.45 }}>{i.suggestion}</div>
               </div>
               {n > 1 && (
                 <button type="button" onClick={() => dismiss([i.id])} aria-label={`Dismiss "${symptom(i)}"`} style={{ ...linkBtn, alignSelf: 'flex-start' }}>
@@ -267,7 +267,7 @@ function IssueGroup({ group, onChanged }: { group: IssueGroupData; onChanged: ()
         >
           {n > 1 ? 'Dismiss all' : 'Dismiss'}
         </button>
-        {dismissError && <span style={{ flexBasis: '100%', fontSize: 12, color: '#ef7a6e' }}>Couldn&apos;t dismiss — try again.</span>}
+        {dismissError && <span style={{ flexBasis: '100%', fontSize: 12, color: '#f08a7a' }}>Couldn&apos;t dismiss — try again.</span>}
       </div>
     </div>
   );
@@ -301,16 +301,16 @@ export function HealthNotice() {
   return (
     <NextLink href="/devices" role="status" style={{
       display: 'flex', alignItems: 'center', gap: 10, padding: '9px 12px', marginBottom: 16,
-      borderRadius: 10, border: `2px solid ${color}44`, background: `${color}12`, textDecoration: 'none',
+      borderRadius: 10, border: `1px solid ${color}44`, background: `${color}12`, textDecoration: 'none',
     }}>
       <span style={{ width: 8, height: 8, borderRadius: 999, background: color, flexShrink: 0 }} />
       {/* Title and symptoms share a line when there's room; on a phone the
           symptoms drop to a second line rather than being cut to nothing. */}
       <span style={{ flex: 1, minWidth: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 8 }}>
-        <span style={{ fontSize: 13, fontWeight: 800, color: '#f4f5f8' }}>{title}</span>
-        <span style={{ flex: '1 1 140px', minWidth: 0, fontSize: 12, color: '#9aa1ad', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{detail}</span>
+        <span style={{ fontSize: 13, fontWeight: 600, color: '#f4f2f8' }}>{title}</span>
+        <span style={{ flex: '1 1 140px', minWidth: 0, fontSize: 12, color: '#938f9e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{detail}</span>
       </span>
-      <span style={{ fontSize: 12, fontWeight: 800, color, flexShrink: 0, whiteSpace: 'nowrap' }}>View devices →</span>
+      <span style={{ fontSize: 12, fontWeight: 600, color, flexShrink: 0, whiteSpace: 'nowrap' }}>View devices →</span>
     </NextLink>
   );
 }

@@ -1,59 +1,130 @@
 'use client';
+// A sensor on Home. Collapsed it's one tile: the reading, a gauge with today's
+// low–high range, and the range as a caption. Tapped, it widens to two grid
+// columns in place and shows its history (1h / 6h / 24h / 7d) with a hover
+// readout. Only one sensor is open at a time.
+
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Droplet, Gauge, LineChart, Thermometer, X, type LucideIcon } from 'lucide-react';
 import { SensorReading, getDeviceReadings } from '@/lib/api';
-import { buildSeries, nearestPoint, seriesPath } from '../lib/chartSeries';
-import { ChartLine } from 'lucide-react';
-import { Sheet } from './AutomationUI';
+import { buildSeries, nearestPoint, parseUtc, seriesPath, type SeriesPoint } from '../lib/chartSeries';
+import { useExpandedSensor } from '../lib/homeUi';
+import { alpha, clock, FONT, T } from '../tokens';
+import type { GaugeKind } from './DeviceWidget';
 
 type TimeRange = '1h' | '6h' | '24h' | '7d';
 
+const RANGES: TimeRange[] = ['1h', '6h', '24h', '7d'];
 const RANGE_SECONDS: Record<TimeRange, number> = {
   '1h': 3600, '6h': 6 * 3600, '24h': 24 * 3600, '7d': 7 * 24 * 3600,
 };
+const RANGE_WORDS: Record<TimeRange, string> = {
+  '1h': 'Last hour', '6h': 'Last 6 hours', '24h': 'Last 24 hours', '7d': 'Last 7 days',
+};
 
-/** Re-read the history this often while the chart is on screen. */
+/** Re-read the open history this often, and today's range less often. */
 const REFRESH_MS = 30_000;
+const TODAY_REFRESH_MS = 5 * 60_000;
 
-function formatTooltipTime(ms: number, range: TimeRange): string {
-  const d = new Date(ms);
-  if (range === '7d') return d.toLocaleDateString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
-  return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+const ICON: Record<GaugeKind, LucideIcon> = { temperature: Thermometer, humidity: Droplet, range: Gauge };
+
+const fmt = (v: number) => v.toFixed(1);
+
+function startOfToday(): number {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
 }
 
-function hexToRgba(hex: string, alpha: number): string {
-  const m = hex.match(/^#([0-9a-f]{6})$/i);
-  if (!m) return `rgba(167,139,250,${alpha})`;
-  const n = parseInt(m[1], 16);
-  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+function tooltipTime(ms: number, range: TimeRange): string {
+  if (range !== '7d') return clock(ms);
+  return `${new Date(ms).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(ms)}`;
+}
+
+/** Today's lowest and highest reading, including the live one. */
+function useTodayRange(deviceId: string | undefined, topic: string, live: number | null) {
+  const [range, setRange] = useState<{ lo: number; hi: number } | null>(null);
+  useEffect(() => {
+    if (!deviceId) return;
+    let cancelled = false;
+    const load = () => getDeviceReadings(deviceId, topic, new Date(startOfToday()).toISOString()).then(rows => {
+      if (cancelled) return;
+      const vals = rows.map(r => r.value).filter(Number.isFinite);
+      setRange(vals.length ? { lo: Math.min(...vals), hi: Math.max(...vals) } : null);
+    }).catch(() => { /* keep the last good range */ });
+    load();
+    const t = setInterval(load, TODAY_REFRESH_MS);
+    return () => { cancelled = true; clearInterval(t); };
+  }, [deviceId, topic]);
+  if (live === null) return range;
+  if (!range) return { lo: live, hi: live };
+  return { lo: Math.min(range.lo, live), hi: Math.max(range.hi, live) };
+}
+
+/** The value with its unit set smaller in mono. */
+function Reading({ value, unit }: { value: number | null; unit: string }) {
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'baseline', gap: 2, flexShrink: 0 }}>
+      <span style={{ fontFamily: FONT.display, fontSize: 22, fontWeight: 500, letterSpacing: '-0.02em', color: T.text, fontVariantNumeric: 'tabular-nums', lineHeight: 1 }}>
+        {value === null ? '—' : fmt(value)}
+      </span>
+      {value !== null && unit && <span style={{ fontFamily: FONT.mono, fontSize: 11.5, color: T.muted }}>{unit}</span>}
+    </span>
+  );
+}
+
+function IconCircle({ icon: Icon, size }: { icon: LucideIcon; size: number }) {
+  return (
+    <span style={{
+      width: size, height: size, borderRadius: '50%', background: T.chip, color: T.text2, flexShrink: 0,
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+    }}>
+      <Icon size={size >= 40 ? 19 : 16} strokeWidth={1.75} aria-hidden />
+    </span>
+  );
+}
+
+/** Area under each unbroken run of the line. */
+function areaPath(points: SeriesPoint[]): string {
+  const runs: SeriesPoint[][] = [];
+  for (const p of points) {
+    if (runs.length === 0 || p.gapBefore) runs.push([]);
+    runs[runs.length - 1].push(p);
+  }
+  return runs.filter(r => r.length > 1).map(r =>
+    `M ${r[0].x.toFixed(2)} 100 ${r.map(p => `L ${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(' ')} L ${r[r.length - 1].x.toFixed(2)} 100 Z`,
+  ).join(' ');
 }
 
 export default function SensorChart({
-  deviceId, topic, color, componentLabel, currentValueLabel,
-  fraction, lo, hi, connected, layout,
+  id, deviceId, topic, componentLabel, value, unit, min, max, kind, connected,
 }: {
+  /** Unique per tile, for "one sensor open at a time". */
+  id: string;
   deviceId: string | undefined;
   topic: string;
-  color: string;
   componentLabel: string;
-  currentValueLabel: string;
-  fraction: number;
-  lo: string;
-  hi: string;
+  value: number | null;
+  unit: string;
+  /** The gauge's scale. */
+  min: number;
+  max: number;
+  kind: GaugeKind;
   connected: boolean;
   layout: 'wide' | 'narrow';
 }) {
-  const [range, setRange] = useState<TimeRange>('6h');
+  const [open, setOpen] = useExpandedSensor(id);
+  const [range, setRange] = useState<TimeRange>('24h');
   const [readings, setReadings] = useState<SensorReading[]>([]);
   const [win, setWin] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  // The tile is compact (a toggle's size); its history opens in a sheet, and
-  // is only fetched while that sheet is open.
-  const [open, setOpen] = useState(false);
   const plotRef = useRef<HTMLDivElement>(null);
+  const today = useTodayRange(deviceId, topic, value);
+  const Icon = ICON[kind];
 
+  // History is only fetched while the tile is open.
   useEffect(() => {
-    if (!open) return;
-    if (!deviceId) { setReadings([]); return; }
+    if (!open || !deviceId) { setReadings([]); return; }
     setHoverIdx(null);
     let cancelled = false;
     const load = () => {
@@ -70,207 +141,162 @@ export default function SensorChart({
     return () => { cancelled = true; clearInterval(timer); };
   }, [open, deviceId, topic, range]);
 
-  // Never zoom in past 5 % of the gauge's own range (e.g. 4 °C on a 0–80 °C
-  // gauge), so sensor noise doesn't look like wild swings.
-  const gaugeSpan = parseFloat(hi) - parseFloat(lo);
-  const minSpan = Number.isFinite(gaugeSpan) && gaugeSpan > 0 ? gaugeSpan * 0.05 : 1;
+  // Never zoom in past 5 % of the gauge's own range, so noise doesn't look like swings.
+  const minSpan = max > min ? (max - min) * 0.05 : 1;
   const points = buildSeries(readings, win.start, win.end, { buckets: 120, minSpan });
   const n = points.length;
-  const pathD = seriesPath(points);
 
   const handlePointerMove = useCallback((e: React.PointerEvent) => {
     if (!plotRef.current || n < 2) return;
     const rect = plotRef.current.getBoundingClientRect();
     const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * 100;
-    const newIdx = nearestPoint(points, x);
-    setHoverIdx(prev => prev === newIdx ? prev : newIdx);
+    const next = nearestPoint(points, x);
+    setHoverIdx(prev => prev === next ? prev : next);
   // points is rebuilt every render; its length and the window identify it.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [n, win.start, win.end]);
 
-  const handlePointerLeave = useCallback(() => setHoverIdx(null), []);
+  const pos = (v: number) => `${Math.min(100, Math.max(0, ((v - min) / (max - min || 1)) * 100))}%`;
+  const hover = hoverIdx !== null ? points[hoverIdx] ?? null : null;
 
-  const hoverX = hoverIdx !== null && points[hoverIdx] ? points[hoverIdx].x : null;
-  const hoverY = hoverIdx !== null && points[hoverIdx] ? points[hoverIdx].y : null;
-  const hoverPoint = hoverIdx !== null ? points[hoverIdx] ?? null : null;
-
-  const tooltipTransform = (() => {
-    if (hoverX === null) return 'translateX(-50%)';
-    if (hoverX < 20) return 'translateX(-12px)';
-    if (hoverX > 80) return 'translateX(calc(-100% + 12px))';
-    return 'translateX(-50%)';
-  })();
-
-  const isNarrow = layout === 'narrow';
-  const pct = `${Math.min(100, Math.round(fraction * 100))}%`;
-  const dot = (size: number) => (
-    <span style={{
-      width: size, height: size, borderRadius: '50%', flexShrink: 0,
-      background: connected ? '#34d27b' : '#6f7787',
-    }} />
-  );
-  const bar = (height: number) => (
-    <div style={{ width: '100%', height, borderRadius: 999, background: '#272b34', overflow: 'hidden' }}>
-      <div style={{ height: '100%', borderRadius: 999, background: color, width: pct, transition: 'width 0.4s ease' }} />
-    </div>
-  );
-
-  // Compact tile: same footprint as a toggle in each layout.
-  const tile = (
-    <button
-      type="button"
-      onClick={() => setOpen(true)}
-      aria-label={`${componentLabel}: ${currentValueLabel}. Show history`}
-      style={isNarrow ? {
-        display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 10,
-        padding: 14, borderRadius: 14, minHeight: 118, width: '100%', textAlign: 'left',
-        background: '#15171d', border: '2px solid #2c313c', cursor: 'pointer', fontFamily: 'inherit',
-        opacity: connected ? 1 : 0.45, minWidth: 0,
-      } : {
-        display: 'flex', alignItems: 'center', gap: 14, padding: '15px 18px', borderRadius: 12,
-        width: '100%', textAlign: 'left', background: '#15171d', border: '2px solid #2c313c',
-        cursor: 'pointer', fontFamily: 'inherit', opacity: connected ? 1 : 0.45, minWidth: 0,
-      }}
-    >
-      {isNarrow ? (
-        <>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, width: '100%' }}>
-            <span style={{ fontSize: 24, fontWeight: 800, color: '#fff', letterSpacing: '-0.02em', lineHeight: 1 }}>{currentValueLabel}</span>
-            <span style={{ flex: 1 }} />
-            <ChartLine size={16} color="#6f7787" aria-hidden />
+  if (!open) {
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => setOpen(true)}
+        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen(true); } }}
+        aria-label={`${componentLabel}: ${value === null ? 'no reading' : `${fmt(value)}${unit}`}. Show history`}
+        style={{
+          minHeight: 148, minWidth: 0, boxSizing: 'border-box', padding: '14px 14px 16px 16px', borderRadius: 16,
+          display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 16,
+          background: T.surface, border: `1px solid ${T.border}`, cursor: 'pointer',
+          opacity: connected ? 1 : 0.55, userSelect: 'none',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between' }}>
+          <IconCircle icon={Icon} size={40} />
+          <LineChart size={16} strokeWidth={1.75} color={T.faint} aria-hidden style={{ marginTop: 4 }} />
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 }}>
+            <span style={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: 600, color: T.text2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {componentLabel}
+            </span>
+            <Reading value={value} unit={unit} />
           </div>
-          <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {bar(5)}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-              <span style={{ fontSize: 15, fontWeight: 700, color: '#c6cad4', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{componentLabel}</span>
-              {dot(6)}
-            </div>
+          <div style={{ position: 'relative', height: 4, borderRadius: 999, background: T.border }}>
+            {today && (
+              <div style={{
+                position: 'absolute', top: 0, bottom: 0, left: pos(today.lo),
+                width: `calc(${pos(today.hi)} - ${pos(today.lo)})`, minWidth: 4, borderRadius: 999, background: T.range,
+              }} />
+            )}
+            {value !== null && (
+              <div style={{
+                position: 'absolute', top: '50%', left: pos(value), width: 8, height: 8, borderRadius: '50%',
+                background: T.text, boxShadow: `0 0 0 2px ${T.surface}`, transform: 'translate(-50%, -50%)',
+                transition: 'left 0.4s ease',
+              }} />
+            )}
           </div>
-        </>
-      ) : (
-        <>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: 1, minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ fontSize: 14, fontWeight: 700, color: '#e8eaf0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{componentLabel}</span>
-              {dot(7)}
-            </div>
-            {bar(6)}
-          </div>
-          <span style={{ fontSize: 24, fontWeight: 800, color: '#fff', letterSpacing: '-0.02em', lineHeight: 1, flexShrink: 0 }}>{currentValueLabel}</span>
-          <ChartLine size={16} color="#6f7787" aria-hidden style={{ flexShrink: 0 }} />
-        </>
-      )}
-    </button>
-  );
-
-  return (
-    <>
-    {tile}
-    <Sheet
-      open={open}
-      // Drop the history on close, so reopening never flashes an old range.
-      onClose={() => { setOpen(false); setHoverIdx(null); setReadings([]); }}
-      title={componentLabel}
-      subtitle="History"
-    >
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {/* Current value and gauge */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-        {dot(7)}
-        <span style={{ fontSize: 13, color: '#9aa1ad' }}>{connected ? 'Live' : 'Last known'}</span>
-        <span style={{ flex: 1 }} />
-        <span style={{ fontSize: 28, fontWeight: 800, color: '#fff', letterSpacing: '-0.02em', lineHeight: 1 }}>
-          {currentValueLabel}
-        </span>
-      </div>
-      <div>
-        {bar(7)}
-        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6, fontSize: 11, color: '#6f7787' }}>
-          <span>{lo}</span>
-          <span>{hi}</span>
+          <span style={{ fontFamily: FONT.mono, fontSize: 11, color: connected ? T.faint : T.reconnecting }}>
+            {!connected ? 'Offline' : today ? `${fmt(today.lo)}–${fmt(today.hi)} today` : 'No readings today'}
+          </span>
         </div>
       </div>
+    );
+  }
 
-      {/* Range pills */}
-      <div style={{ display: 'flex', gap: 5, justifyContent: 'flex-end' }}>
-        {(['1h', '6h', '24h', '7d'] as TimeRange[]).map(r => {
-          const active = r === range;
-          return (
-            <button key={r} onClick={() => { setRange(r); setHoverIdx(null); }} style={{
-              padding: '5px 11px', borderRadius: 9, fontSize: 12, fontWeight: 700,
-              cursor: 'pointer', fontFamily: 'inherit',
-              border: `2px solid ${active ? color : '#2c313c'}`,
-              background: active ? hexToRgba(color, 0.13) : '#1b1e26',
-              color: active ? '#f4f1fd' : '#9aa1ad',
-              transition: 'background 0.15s ease, border-color 0.15s ease, color 0.15s ease',
-            }}>{r}</button>
-          );
-        })}
+  const vals = readings
+    .filter(r => { const t = parseUtc(r.recorded_at); return t >= win.start && t <= win.end && Number.isFinite(r.value); })
+    .map(r => r.value);
+  const stats = vals.length ? {
+    lo: Math.min(...vals), hi: Math.max(...vals), avg: vals.reduce((a, b) => a + b, 0) / vals.length,
+  } : null;
+  const u = unit.startsWith('°') || unit === '%' ? unit : unit ? ` ${unit}` : '';
+
+  return (
+    <div style={{
+      gridColumn: 'span 2', minWidth: 0, boxSizing: 'border-box', padding: '14px 14px 14px 16px', borderRadius: 16,
+      display: 'flex', flexDirection: 'column', gap: 10, background: T.surface, border: `1px solid ${T.borderStrong}`,
+    }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <IconCircle icon={Icon} size={32} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+          <span style={{ fontSize: 13.5, fontWeight: 500, color: T.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{componentLabel}</span>
+          <Reading value={value} unit={unit} />
+        </div>
+        <span style={{ flex: 1 }} />
+        <div role="radiogroup" aria-label="History range" style={{
+          display: 'flex', padding: 3, borderRadius: 9, background: T.bg, border: `1px solid ${T.border}`,
+        }}>
+          {RANGES.map(r => {
+            const sel = r === range;
+            return (
+              <button key={r} type="button" role="radio" aria-checked={sel} onClick={() => { setRange(r); setHoverIdx(null); }} style={{
+                padding: '5px 10px', borderRadius: 6, border: 'none', cursor: 'pointer', fontFamily: 'inherit',
+                fontSize: 12.5, fontWeight: 500, background: sel ? T.border : 'transparent', color: sel ? T.text : T.muted,
+              }}>{r}</button>
+            );
+          })}
+        </div>
+        <button type="button" onClick={() => setOpen(false)} aria-label="Close history" style={{
+          width: 32, height: 32, borderRadius: 9, border: 'none', background: T.surface2, color: T.text2, cursor: 'pointer',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0, flexShrink: 0,
+        }}><X size={16} strokeWidth={1.75} aria-hidden /></button>
       </div>
 
-      {/* Sparkline */}
-      <div data-no-swipe style={{ position: 'relative', height: 150, width: '100%', touchAction: 'pan-y' }}>
+      <div data-no-swipe style={{ position: 'relative', height: 96, touchAction: 'pan-y' }}>
         {n >= 2 ? (
           <div
             ref={plotRef}
             onPointerMove={handlePointerMove}
             onPointerDown={handlePointerMove}
-            onPointerLeave={handlePointerLeave}
-            style={{ position: 'absolute', left: 0, right: 0, top: 28, bottom: 2, cursor: 'crosshair' }}
+            onPointerLeave={() => setHoverIdx(null)}
+            style={{ position: 'absolute', left: 0, right: 0, top: 26, bottom: 0, cursor: 'crosshair' }}
           >
-            <svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" style={{ overflow: 'visible' }}>
-              <line x1="0" y1="50" x2="100" y2="50"
-                stroke="#23262f" strokeWidth="1" strokeDasharray="2 5"
-                vectorEffect="non-scaling-stroke"
-              />
-              <path d={pathD} fill="none" stroke={color} strokeWidth="2.2"
-                vectorEffect="non-scaling-stroke" strokeLinejoin="round" strokeLinecap="round"
-              />
+            <svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" style={{ overflow: 'visible', display: 'block' }}>
+              {[25, 50, 75].map(y => (
+                <line key={y} x1="0" y1={y} x2="100" y2={y} stroke={T.hairline} strokeWidth="1" vectorEffect="non-scaling-stroke" />
+              ))}
+              <path d={areaPath(points)} fill={alpha(T.accent, 0.1)} stroke="none" />
+              <path d={seriesPath(points)} fill="none" stroke={T.chartLine} strokeWidth="1.8"
+                vectorEffect="non-scaling-stroke" strokeLinejoin="round" strokeLinecap="round" />
             </svg>
-
-            {hoverIdx !== null && hoverX !== null && hoverY !== null && hoverPoint && (
+            {hover && (
               <>
+                <div style={{ position: 'absolute', left: `${hover.x}%`, top: 0, bottom: 0, borderLeft: `1px dashed ${T.range}`, pointerEvents: 'none' }} />
                 <div style={{
-                  position: 'absolute', left: `${hoverX}%`, top: 0, bottom: 0,
-                  borderLeft: '1px dashed #545b6b', pointerEvents: 'none',
+                  position: 'absolute', left: `${hover.x}%`, top: `${hover.y}%`, width: 10, height: 10, borderRadius: '50%',
+                  background: T.chartLine, boxShadow: `0 0 0 2px ${T.surface}`, transform: 'translate(-50%, -50%)', pointerEvents: 'none',
                 }} />
                 <div style={{
-                  position: 'absolute', left: `${hoverX}%`, top: `${hoverY}%`,
-                  width: 11, height: 11, borderRadius: '50%',
-                  background: color, border: '2px solid #15171d',
-                  boxShadow: `0 0 0 2px ${color}`,
-                  transform: 'translate(-50%, -50%)', pointerEvents: 'none',
-                }} />
-                <div style={{
-                  position: 'absolute', top: -30, left: `${hoverX}%`,
-                  background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 10,
-                  padding: '6px 10px', boxShadow: '0 8px 20px rgba(0,0,0,0.45)',
-                  pointerEvents: 'none', whiteSpace: 'nowrap', zIndex: 5,
-                  transform: tooltipTransform,
-                  display: 'flex', flexDirection: 'column', gap: 2,
+                  position: 'absolute', top: -26, left: `${hover.x}%`, pointerEvents: 'none', whiteSpace: 'nowrap', zIndex: 5,
+                  // Clamped to the chart's edges.
+                  transform: hover.x < 15 ? 'translateX(-4px)' : hover.x > 85 ? 'translateX(calc(-100% + 4px))' : 'translateX(-50%)',
+                  display: 'flex', alignItems: 'baseline', gap: 8, padding: '5px 10px', borderRadius: 8,
+                  background: T.surface2, border: `1px solid ${T.borderStrong}`,
                 }}>
-                  <span style={{ fontSize: 11, fontWeight: 700, color: '#9aa1ad' }}>
-                    {formatTooltipTime(hoverPoint.t, range)}
-                  </span>
-                  <span style={{ fontSize: 13, fontWeight: 800, color: '#fff' }}>
-                    {hoverPoint.value.toFixed(1)}
-                  </span>
+                  <span style={{ fontFamily: FONT.mono, fontSize: 11, color: T.muted }}>{tooltipTime(hover.t, range)}</span>
+                  <span style={{ fontSize: 14, fontWeight: 600, color: T.text }}>{fmt(hover.value)}{u}</span>
                 </div>
               </>
             )}
           </div>
         ) : (
-          <div style={{
-            position: 'absolute', inset: 0, display: 'flex',
-            alignItems: 'center', justifyContent: 'center',
-            fontSize: 12, color: '#6f7787',
-          }}>
-            {!deviceId ? 'No device' : 'No data yet'}
+          <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: FONT.mono, fontSize: 11.5, color: T.faint }}>
+            {!deviceId ? 'No device' : 'No readings in this range'}
           </div>
         )}
       </div>
+
+      <div style={{ display: 'flex', flexWrap: 'wrap', columnGap: 16, rowGap: 4, fontFamily: FONT.mono, fontSize: 11.5, color: T.muted }}>
+        <span>{RANGE_WORDS[range]}</span>
+        {stats && <span>Low {fmt(stats.lo)}{u}</span>}
+        {stats && <span>High {fmt(stats.hi)}{u}</span>}
+        {stats && <span>Avg {fmt(stats.avg)}{u}</span>}
+      </div>
     </div>
-    </Sheet>
-    </>
   );
 }

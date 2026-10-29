@@ -6,9 +6,10 @@ import { useEffect, useState } from 'react';
 import NextLink from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
-  Cpu, Download, House, ListChecks, LogOut, Plug, Settings, User, Zap,
+  Blocks, Cpu, Download, House, LogOut, Settings, Sparkles, Timer, User,
   type LucideIcon,
 } from 'lucide-react';
+import { T } from '../tokens';
 import { isNative } from '@/lib/mobileSession';
 import { signOut } from '../lib/auth';
 import { useSwipeToClose } from '../lib/swipeToClose';
@@ -17,10 +18,10 @@ export type NavItem = { href: string; label: string; icon: LucideIcon };
 
 const NAV_ITEMS: NavItem[] = [
   { href: '/dashboard', label: 'Home', icon: House },
-  { href: '/automations', label: 'Automations', icon: Zap },
+  { href: '/automations', label: 'Automations', icon: Timer },
+  { href: '/commands', label: 'Commands', icon: Sparkles },
   { href: '/devices', label: 'Devices', icon: Cpu },
-  { href: '/commands', label: 'Commands', icon: ListChecks },
-  { href: '/integrations', label: 'Integrations', icon: Plug },
+  { href: '/integrations', label: 'Integrations', icon: Blocks },
   { href: '/download', label: 'Download', icon: Download },
   { href: '/profile', label: 'Profile', icon: User },
 ];
@@ -34,7 +35,7 @@ const NATIVE_NAV_ITEMS: NavItem[] = [
 
 export const navItems = () => (isNative() ? NATIVE_NAV_ITEMS : NAV_ITEMS);
 
-export function HamburgerIcon({ color = '#9aa1ad' }: { color?: string }) {
+export function HamburgerIcon({ color = '#938f9e' }: { color?: string }) {
   return (
     <svg width={18} height={14} viewBox="0 0 18 14" fill="none" aria-hidden>
       <rect x={0} y={0}    width={18} height={2} rx={1} fill={color} />
@@ -73,7 +74,7 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
         onClick={onClose}
         style={{
           position: 'fixed', inset: 0, zIndex: 100,
-          background: 'rgba(8,9,12,0.6)',
+          background: 'rgba(12,11,15,.6)',
           opacity: open ? 1 : 0,
           pointerEvents: open ? 'auto' : 'none',
           transition: 'opacity 0.2s ease',
@@ -87,8 +88,8 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
         style={{
           position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 101,
           maxHeight: '94dvh', overflowY: 'auto',
-          background: '#15171d', border: '2px solid #2c313c', borderBottom: 'none',
-          borderRadius: '22px 22px 0 0',
+          background: '#1c1b21', border: '1px solid #2d2c33', borderBottom: 'none',
+          borderRadius: '20px 20px 0 0',
           padding: '8px 16px calc(16px + env(safe-area-inset-bottom, 0px))',
           transform: open ? 'translateY(0)' : 'translateY(105%)',
           visibility: open ? 'visible' : 'hidden',
@@ -97,8 +98,9 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
             : 'transform 0.2s ease, visibility 0s linear 0.2s',
         }}
       >
-        <div style={{ width: 40, height: 5, borderRadius: 999, background: '#373d49', margin: '6px auto 16px' }} />
-        <nav style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+        <div style={{ width: 36, height: 4, borderRadius: 999, background: T.borderStrong, margin: '4px auto 12px' }} />
+        <div style={{ fontSize: 13, fontWeight: 500, color: T.muted, padding: '0 4px 6px' }}>All pages</div>
+        <nav style={{ display: 'flex', flexDirection: 'column' }}>
           {navItems().map(({ href, label, icon: Icon }) => {
             const active = pathname.startsWith(href);
             return (
@@ -108,15 +110,14 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
                 onClick={onClose}
                 tabIndex={open ? 0 : -1}
                 style={{
-                  display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 7,
-                  padding: '13px 4px 11px', borderRadius: 14, textDecoration: 'none',
-                  background: active ? 'rgba(167,139,250,0.12)' : '#1b1e26',
-                  border: `2px solid ${active ? 'rgba(167,139,250,0.45)' : 'transparent'}`,
-                  color: active ? '#c4b5fd' : '#c6cad4',
+                  display: 'flex', alignItems: 'center', gap: 14, minHeight: 50,
+                  padding: '0 6px', borderRadius: 10, textDecoration: 'none',
+                  background: active ? T.surfaceActive : 'transparent',
+                  color: active ? T.text : T.text2,
                 }}
               >
-                <Icon size={21} strokeWidth={2.1} aria-hidden />
-                <span style={{ fontSize: 11.5, fontWeight: active ? 800 : 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
+                <Icon size={18} strokeWidth={1.75} color={active ? T.accent : T.muted2} aria-hidden />
+                <span style={{ fontSize: 15, fontWeight: active ? 600 : 500 }}>
                   {label}
                 </span>
               </NextLink>
@@ -129,14 +130,14 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
           tabIndex={open ? 0 : -1}
           disabled={loading}
           style={{
-            marginTop: 14, width: '100%', padding: '12px 0', borderRadius: 12,
-            border: '2px solid rgba(239,122,110,0.35)', background: '#1b1217', color: '#ef7a6e',
-            fontSize: 14, fontWeight: 800, cursor: loading ? 'default' : 'pointer',
+            marginTop: 6, width: '100%', minHeight: 50, padding: '0 6px', borderRadius: 10,
+            border: 'none', borderTop: `1px solid ${T.hairline}`, background: 'transparent', color: T.danger,
+            fontSize: 15, fontWeight: 500, cursor: loading ? 'default' : 'pointer',
             opacity: loading ? 0.6 : 1, fontFamily: 'inherit',
-            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
+            display: 'flex', alignItems: 'center', gap: 14,
           }}
         >
-          <LogOut size={16} aria-hidden />
+          <LogOut size={18} strokeWidth={1.75} aria-hidden />
           {loading ? 'Signing out…' : 'Sign out'}
         </button>
       </div>

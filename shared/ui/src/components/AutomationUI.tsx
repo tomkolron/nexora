@@ -5,21 +5,23 @@
 
 import { ReactNode, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { X } from 'lucide-react';
 import { useSwipeToClose } from '../lib/swipeToClose';
+import { FONT, SHADOW, T } from '../tokens';
 
 export const C = {
-  bg: '#0e0f13',
-  card: '#15171d',
-  raised: '#1b1e26',
-  border: '#2c313c',
-  text: '#ffffff',
-  body: '#c6cad4',
-  muted: '#8a919d',
-  faint: '#6f7787',
-  accent: '#a78bfa',
-  on: '#34d27b',
-  off: '#ef7a6e',
-  warn: '#f5c144',
+  bg: T.bg,
+  card: T.surface,
+  raised: T.surface2,
+  border: T.border,
+  text: T.text,
+  body: T.text2,
+  muted: T.muted,
+  faint: T.faint,
+  accent: T.accent,
+  on: T.online,
+  off: T.danger,
+  warn: T.warn,
 };
 
 /** Tracks the viewport so a sheet can be a centred dialog or a bottom sheet. */
@@ -55,41 +57,47 @@ export function Sheet({ open, onClose, title, subtitle, children, footer, maxWid
   }, [open, onClose]);
   if (!open || typeof document === 'undefined') return null;
   const shape: React.CSSProperties = wide
-    ? { top: '50%', left: '50%', transform: 'translate(-50%, -50%)', width: 'calc(100% - 48px)', maxWidth, borderRadius: 18, maxHeight: '90dvh' }
-    : { bottom: 0, left: 0, right: 0, borderRadius: '22px 22px 0 0', maxHeight: '94dvh' };
+    ? {
+        top: '50%', left: '50%', transform: 'translate(-50%, -50%)', width: 'calc(100% - 48px)', maxWidth,
+        borderRadius: 20, maxHeight: '90dvh', boxShadow: SHADOW.modal, animation: 'nxModalIn 0.2s ease',
+      }
+    : {
+        bottom: 0, left: 0, right: 0, borderRadius: '20px 20px 0 0', maxHeight: '94dvh', borderBottom: 'none',
+        animation: 'nxSheetIn 0.28s cubic-bezier(.22,1,.36,1)',
+      };
   // Portalled: a tile inside a drag-reorderable list may sit under a CSS
   // transform, which would turn `position: fixed` into "fixed to the tile".
   return createPortal(
     <>
-      <div onClick={onClose} style={{ position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(8,9,12,0.66)' }} />
+      <div onClick={onClose} style={{ position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(12,11,15,.6)' }} />
       <div
         ref={swipeRef}
         role="dialog"
         aria-label={title}
         onClick={e => e.stopPropagation()}
         style={{
-          position: 'fixed', ...shape, zIndex: 61, background: C.card, border: `2px solid ${C.border}`,
+          position: 'fixed', ...shape, zIndex: 61, background: C.card, border: `1px solid ${C.border}`,
           display: 'flex', flexDirection: 'column', overflow: 'hidden',
         }}
       >
-        <div style={{ padding: wide ? '18px 20px 12px' : '8px 16px 12px', flexShrink: 0 }}>
-          {!wide && <div style={{ width: 40, height: 5, borderRadius: 999, background: '#373d49', margin: '6px auto 14px' }} />}
+        <div style={{ padding: wide ? '24px 24px 16px' : '8px 16px 14px', flexShrink: 0 }}>
+          {!wide && <div style={{ width: 36, height: 4, borderRadius: 999, background: T.borderStrong, margin: '4px auto 14px' }} />}
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 18, fontWeight: 800, color: C.text }}>{title}</div>
-              {subtitle && <div style={{ fontSize: 13, color: C.muted, marginTop: 4, lineHeight: 1.4 }}>{subtitle}</div>}
+              <div style={{ fontFamily: FONT.display, fontSize: 20, fontWeight: 600, letterSpacing: '-0.02em', color: C.text }}>{title}</div>
+              {subtitle && <div style={{ fontSize: 14, color: C.muted, marginTop: 4, lineHeight: 1.45 }}>{subtitle}</div>}
             </div>
             <button onClick={onClose} aria-label="Close" style={{
-              width: 32, height: 32, borderRadius: 10, border: `2px solid ${C.border}`, background: C.raised,
-              color: C.muted, fontSize: 16, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', flexShrink: 0,
-            }}>×</button>
+              width: 32, height: 32, borderRadius: 9, border: 'none', background: C.raised, padding: 0,
+              color: C.muted, cursor: 'pointer', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
+            }}><X size={16} strokeWidth={1.75} aria-hidden /></button>
           </div>
         </div>
-        <div style={{ padding: wide ? '0 20px 16px' : '0 16px 16px', overflowY: 'auto', flex: 1 }}>{children}</div>
+        <div style={{ padding: wide ? '0 24px 20px' : '0 16px 16px', overflowY: 'auto', flex: 1 }}>{children}</div>
         {footer && (
           <div style={{
-            padding: wide ? '12px 20px 18px' : '12px 16px calc(16px + env(safe-area-inset-bottom, 0px))',
-            borderTop: `2px solid #21242c`, flexShrink: 0,
+            padding: wide ? '14px 24px 24px' : '12px 16px calc(16px + env(safe-area-inset-bottom, 0px))',
+            borderTop: `1px solid ${T.hairline}`, flexShrink: 0,
           }}>{footer}</div>
         )}
       </div>
@@ -111,14 +119,14 @@ export function Switch({ on, onChange, label, disabled }: {
       disabled={disabled}
       onClick={e => { e.stopPropagation(); onChange(!on); }}
       style={{
-        width: 46, height: 26, borderRadius: 999, flexShrink: 0, border: 'none', padding: 0,
-        background: on ? C.accent : '#373d49', position: 'relative', cursor: disabled ? 'default' : 'pointer',
-        transition: 'background 0.18s ease', opacity: disabled ? 0.5 : 1,
+        width: 40, height: 24, borderRadius: 999, flexShrink: 0, border: 'none', padding: 0,
+        background: on ? C.accent : T.trackOff, position: 'relative', cursor: disabled ? 'default' : 'pointer',
+        transition: 'background 0.2s ease', opacity: disabled ? 0.5 : 1,
       }}
     >
       <span style={{
-        position: 'absolute', width: 20, height: 20, borderRadius: '50%', background: '#fff',
-        top: 3, left: 3, transition: 'transform 0.18s ease', transform: on ? 'translateX(20px)' : 'none',
+        position: 'absolute', width: 18, height: 18, borderRadius: '50%', background: on ? T.inkOnAccent : T.muted2,
+        top: 3, left: 3, transition: 'transform 0.2s ease, background 0.2s ease', transform: on ? 'translateX(16px)' : 'none',
       }} />
     </button>
   );
@@ -143,11 +151,11 @@ export function Choice<T extends string>({ value, options, onChange, size = 'md'
             onClick={() => onChange(o.value)}
             style={{
               flex: size === 'md' ? '1 1 120px' : '0 0 auto', textAlign: 'left',
-              padding: size === 'md' ? '10px 12px' : '7px 12px', borderRadius: 11,
-              border: `2px solid ${sel ? C.accent : C.border}`,
-              background: sel ? 'rgba(167,139,250,0.12)' : C.raised,
+              padding: size === 'md' ? '10px 12px' : '7px 12px', borderRadius: 10,
+              border: `1px solid ${sel ? C.accent : C.border}`,
+              background: sel ? 'rgba(177,151,252,0.12)' : C.raised,
               color: sel ? C.text : C.body, cursor: 'pointer', fontFamily: 'inherit',
-              fontSize: size === 'md' ? 14 : 13, fontWeight: 700,
+              fontSize: size === 'md' ? 14 : 13, fontWeight: 600,
             }}
           >
             {o.label}
@@ -177,9 +185,9 @@ export function DayPicker({ days, onChange }: { days: number[]; onChange: (d: nu
             onClick={() => onChange(sel ? days.filter(d => d !== i) : [...days, i].sort())}
             style={{
               width: 38, height: 38, borderRadius: 999, flexShrink: 0,
-              border: `2px solid ${sel ? C.accent : C.border}`,
-              background: sel ? C.accent : C.raised, color: sel ? '#16181f' : C.body,
-              fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
+              border: `1px solid ${sel ? C.accent : C.border}`,
+              background: sel ? C.accent : C.raised, color: sel ? '#16141c' : C.body,
+              fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
             }}
           >{l}</button>
         );
@@ -196,8 +204,8 @@ export function TimeInput({ value, onChange, label }: { value: string; onChange:
       value={value}
       onChange={e => e.target.value && onChange(e.target.value)}
       style={{
-        padding: '9px 12px', borderRadius: 11, border: `2px solid ${C.border}`, background: C.raised,
-        color: C.text, fontSize: 15, fontWeight: 700, fontFamily: 'inherit', colorScheme: 'dark',
+        padding: '9px 12px', borderRadius: 10, border: `1px solid ${C.border}`, background: C.bg,
+        color: C.text, fontSize: 15, fontWeight: 600, fontFamily: 'inherit', colorScheme: 'dark',
       }}
     />
   );
@@ -208,8 +216,8 @@ export function TextInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
     <input
       {...props}
       style={{
-        width: '100%', padding: '10px 12px', borderRadius: 11, border: `2px solid ${C.border}`,
-        background: C.raised, color: C.text, fontSize: 14, fontWeight: 600, fontFamily: 'inherit',
+        width: '100%', padding: '12px 14px', borderRadius: 10, border: `1px solid ${C.border}`,
+        background: C.bg, color: C.text, fontSize: 15, fontWeight: 500, fontFamily: 'inherit',
         outline: 'none', boxSizing: 'border-box', ...props.style,
       }}
     />
@@ -226,10 +234,10 @@ export function Button({ children, onClick, kind = 'secondary', disabled, full, 
   type?: 'button' | 'submit';
 }) {
   const styles: Record<string, React.CSSProperties> = {
-    primary: { background: C.accent, color: '#16181f', border: 'none' },
-    secondary: { background: C.raised, color: C.body, border: `2px solid ${C.border}` },
-    danger: { background: C.raised, color: C.off, border: `2px solid ${C.border}` },
-    ghost: { background: 'transparent', color: C.accent, border: `2px dashed #3a4150` },
+    primary: { background: C.accent, color: T.inkOnAccent, border: `1px solid ${C.accent}` },
+    secondary: { background: C.raised, color: C.text, border: `1px solid ${C.border}` },
+    danger: { background: C.raised, color: C.off, border: `1px solid ${C.border}` },
+    ghost: { background: 'transparent', color: C.muted, border: `1px dashed ${T.borderStrong}` },
   };
   return (
     <button
@@ -237,8 +245,8 @@ export function Button({ children, onClick, kind = 'secondary', disabled, full, 
       onClick={onClick}
       disabled={disabled}
       style={{
-        ...styles[kind], borderRadius: 11, padding: small ? '7px 12px' : '11px 16px',
-        fontSize: small ? 13 : 14, fontWeight: 800, cursor: disabled ? 'default' : 'pointer',
+        ...styles[kind], borderRadius: small ? 8 : 10, padding: small ? '7px 12px' : '11px 16px',
+        fontSize: small ? 13 : 14, fontWeight: 600, cursor: disabled ? 'default' : 'pointer',
         fontFamily: 'inherit', opacity: disabled ? 0.5 : 1, width: full ? '100%' : undefined,
         whiteSpace: 'nowrap',
       }}
@@ -252,10 +260,10 @@ export function Step({ n, title, hint, children }: { n: number; title: string; h
     <section style={{ marginBottom: 22 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
         <span style={{
-          width: 24, height: 24, borderRadius: 999, background: C.accent, color: '#16181f',
-          fontSize: 13, fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+          width: 24, height: 24, borderRadius: 999, background: C.accent, color: '#16141c',
+          fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
         }}>{n}</span>
-        <span style={{ fontSize: 15, fontWeight: 800, color: C.text }}>{title}</span>
+        <span style={{ fontSize: 15, fontWeight: 600, color: C.text }}>{title}</span>
         {hint && <span style={{ fontSize: 12, fontWeight: 600, color: C.faint }}>{hint}</span>}
       </div>
       <div style={{ paddingLeft: 34, display: 'flex', flexDirection: 'column', gap: 12 }}>{children}</div>
@@ -264,15 +272,15 @@ export function Step({ n, title, hint, children }: { n: number; title: string; h
 }
 
 export function Label({ children }: { children: ReactNode }) {
-  return <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: '0.04em', color: '#9aa1ad' }}>{children}</div>;
+  return <div style={{ fontSize: 13, fontWeight: 600, color: T.muted }}>{children}</div>;
 }
 
 export function Note({ children, tone = 'info' }: { children: ReactNode; tone?: 'info' | 'warn' | 'error' }) {
   const color = tone === 'error' ? C.off : tone === 'warn' ? C.warn : C.muted;
   return (
     <div style={{
-      fontSize: 13, lineHeight: 1.5, color, padding: '10px 12px', borderRadius: 11,
-      background: tone === 'info' ? C.raised : `${color}14`, border: `2px solid ${tone === 'info' ? C.border : `${color}55`}`,
+      fontSize: 13, lineHeight: 1.5, color, padding: '10px 12px', borderRadius: 10,
+      background: tone === 'info' ? C.raised : `${color}14`, border: `1px solid ${tone === 'info' ? C.border : `${color}55`}`,
     }}>{children}</div>
   );
 }

@@ -9,22 +9,22 @@ import {
 } from '@/lib/appUpdate';
 
 const labelStyle: React.CSSProperties = {
-  fontSize: 11, fontWeight: 700, letterSpacing: '0.06em', color: '#6f7787',
+  fontSize: 11, fontWeight: 600, letterSpacing: '0.06em', color: '#6a6775',
   marginBottom: 6, display: 'block',
 };
 
 const card: React.CSSProperties = {
-  background: '#15171d', border: '2px solid #2c313c', borderRadius: 14, padding: '14px 16px',
+  background: '#1c1b21', border: '1px solid #2d2c33', borderRadius: 14, padding: '14px 16px',
 };
 
 const ghostBtn: React.CSSProperties = {
-  background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 8,
-  padding: '7px 14px', fontSize: 12, fontWeight: 700, color: '#c6cad4',
+  background: '#25242b', border: '1px solid #2d2c33', borderRadius: 8,
+  padding: '7px 14px', fontSize: 12, fontWeight: 600, color: '#c4c1cc',
   cursor: 'pointer', fontFamily: 'inherit',
 };
 
 const primaryBtn: React.CSSProperties = {
-  ...ghostBtn, background: '#a78bfa', borderColor: '#a78bfa', color: '#0e0f13', fontWeight: 800,
+  ...ghostBtn, background: '#b197fc', borderColor: '#b197fc', color: '#151419', fontWeight: 600,
 };
 
 function timeAgo(ts: number): string {
@@ -71,12 +71,12 @@ function UpdatesCard() {
     <div style={card}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <span style={{ fontSize: 14, fontWeight: 800, color: '#fff' }}>
+          <span style={{ fontSize: 14, fontWeight: 600, color: '#fff' }}>
             Nexora {update.currentVersion ?? status?.currentVersion ?? ''}
           </span>
           <p style={{
             fontSize: 12, margin: '3px 0 0',
-            color: phase === 'error' ? '#ef7a6e' : status?.available ? '#a78bfa' : '#6f7787',
+            color: phase === 'error' ? '#f08a7a' : status?.available ? '#b197fc' : '#6a6775',
           }}>
             {line}
           </p>
@@ -103,15 +103,15 @@ function UpdatesCard() {
       </div>
 
       {status?.available && status.notes && !installing && (
-        <p style={{ fontSize: 12, color: '#9aa1ad', margin: '12px 0 0', whiteSpace: 'pre-wrap' }}>
+        <p style={{ fontSize: 12, color: '#938f9e', margin: '12px 0 0', whiteSpace: 'pre-wrap' }}>
           {status.notes}
         </p>
       )}
 
       {installing && (
-        <div style={{ height: 6, borderRadius: 3, background: '#21242c', overflow: 'hidden', marginTop: 12 }}>
+        <div style={{ height: 6, borderRadius: 3, background: '#27262d', overflow: 'hidden', marginTop: 12 }}>
           <div style={{
-            height: '100%', background: '#a78bfa', borderRadius: 3,
+            height: '100%', background: '#b197fc', borderRadius: 3,
             width: progress?.total ? `${Math.min(100, (progress.downloaded / progress.total) * 100)}%` : '35%',
             transition: 'width 0.2s ease',
           }} />
@@ -120,7 +120,7 @@ function UpdatesCard() {
 
       <label style={{
         display: 'flex', alignItems: 'center', gap: 8, marginTop: 14, paddingTop: 12,
-        borderTop: '2px solid #21242c', fontSize: 13, color: '#c6cad4', cursor: 'pointer',
+        borderTop: '1px solid #27262d', fontSize: 13, color: '#c4c1cc', cursor: 'pointer',
       }}>
         <input
           type="checkbox"
@@ -129,7 +129,7 @@ function UpdatesCard() {
             setAuto(e.target.checked);
             setAutoCheck(e.target.checked);
           }}
-          style={{ accentColor: '#a78bfa' }}
+          style={{ accentColor: '#b197fc' }}
         />
         Check for updates automatically
       </label>
@@ -143,7 +143,7 @@ export default function SettingsPage() {
   return (
     <div
       style={{
-        background: '#0e0f13', width: '100%',
+        background: '#151419', width: '100%',
         ...(isWide
           ? { minHeight: '100dvh' }
           : { height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }),
@@ -160,7 +160,7 @@ export default function SettingsPage() {
             : 'calc(26px + env(safe-area-inset-top, 0px)) 16px calc(28px + env(safe-area-inset-bottom, 0px))',
         }}>
           <div style={{ marginBottom: 24 }}>
-            <h1 style={{ fontSize: isWide ? 22 : 19, fontWeight: 800, color: '#fff', margin: '0 0 4px' }}>Settings</h1>
+            <h1 style={{ fontSize: isWide ? 22 : 19, fontWeight: 600, color: '#fff', margin: '0 0 4px' }}>Settings</h1>
           </div>
 
           <p style={labelStyle}>APP</p>

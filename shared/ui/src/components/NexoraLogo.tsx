@@ -1,33 +1,29 @@
 'use client';
 
+import { NEXORA_MARK } from '../logoMark';
+import { FONT, T } from '../tokens';
+
 type Props = {
   size?: 'sm' | 'lg';
+  /** Just the mark, without the "Nexora" wordmark. */
+  markOnly?: boolean;
 };
 
-export default function NexoraLogo({ size = 'sm' }: Props) {
-  const tileSize = size === 'lg' ? 32 : 25;
+export default function NexoraLogo({ size = 'sm', markOnly = false }: Props) {
+  const mark = size === 'lg' ? 32 : 26;
   const radius = size === 'lg' ? 9 : 7;
-  const nFontSize = size === 'lg' ? 18 : 16;
   const wordmarkSize = size === 'lg' ? 26 : 21;
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-      <div style={{
-        width: tileSize, height: tileSize, borderRadius: radius,
-        background: '#a78bfa', display: 'flex', alignItems: 'center',
-        justifyContent: 'center', flexShrink: 0,
-      }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={NEXORA_MARK} alt="" width={mark} height={mark} style={{ borderRadius: radius, flexShrink: 0, display: 'block' }} />
+      {!markOnly && (
         <span style={{
-          fontFamily: 'var(--font-space-grotesk, "Space Grotesk", system-ui, sans-serif)',
-          fontWeight: 700, fontSize: nFontSize, color: '#16181f',
-          lineHeight: 1, userSelect: 'none',
-        }}>N</span>
-      </div>
-      <span style={{
-        fontFamily: 'var(--font-space-grotesk, "Space Grotesk", system-ui, sans-serif)',
-        fontWeight: 700, fontSize: wordmarkSize, color: '#ffffff',
-        letterSpacing: '-0.02em', lineHeight: 1,
-      }}>Nexora</span>
+          fontFamily: FONT.display, fontWeight: 600, fontSize: wordmarkSize, color: T.text,
+          letterSpacing: '-0.025em', lineHeight: 1,
+        }}>Nexora</span>
+      )}
     </div>
   );
 }
