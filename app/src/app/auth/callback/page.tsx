@@ -42,8 +42,8 @@ function AuthCallbackContent() {
   return (
     <div style={{
       minHeight: '100dvh', display: 'flex', alignItems: 'center', justifyContent: 'center',
-      background: '#0e0f13', color: '#9aa1ad',
-      fontFamily: 'var(--font-manrope, system-ui, sans-serif)', fontSize: 15,
+      background: '#151419', color: '#938f9e',
+      fontFamily: 'var(--font-onest, system-ui, sans-serif)', fontSize: 15,
     }}>
       Signing you in…
     </div>
@@ -55,8 +55,8 @@ export default function AuthCallbackPage() {
     <Suspense fallback={
       <div style={{
         minHeight: '100dvh', display: 'flex', alignItems: 'center', justifyContent: 'center',
-        background: '#0e0f13', color: '#9aa1ad',
-        fontFamily: 'var(--font-manrope, system-ui, sans-serif)', fontSize: 15,
+        background: '#151419', color: '#938f9e',
+        fontFamily: 'var(--font-onest, system-ui, sans-serif)', fontSize: 15,
       }}>
         Signing you in…
       </div>

@@ -28,7 +28,7 @@ export default function LoadingScreen() {
             justifyContent="center"
             animation="pulse 2s infinite"
           >
-            <Text color="white" fontSize="2xl" fontWeight="bold">$</Text>
+            <Text color="white" fontSize="2xl" fontWeight="semibold">$</Text>
           </Box>
           <Text color="gray.600" fontSize="lg">Loading Track Budget...</Text>
         </VStack>

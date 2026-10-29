@@ -81,7 +81,7 @@ export const restartDevice = async (deviceId: string): Promise<void> => {
 export const SEVERITY_RANK: Record<Severity, number> = { critical: 2, warning: 1, info: 0 };
 
 export const SEVERITY_COLOR: Record<Severity, string> = {
-  critical: '#ef7a6e',
+  critical: '#f08a7a',
   warning: '#fbbf24',
   info: '#7dd3fc',
 };
@@ -93,10 +93,10 @@ export const SEVERITY_LABEL: Record<Severity, string> = {
 };
 
 export const STATUS_COLOR: Record<HealthDevice['status'], string> = {
-  online: '#34d27b',
-  offline: '#ef7a6e',
-  error: '#ef7a6e',
-  unknown: '#6f7787',
+  online: '#7ccf9a',
+  offline: '#f08a7a',
+  error: '#f08a7a',
+  unknown: '#6a6775',
 };
 
 export const STATUS_LABEL: Record<HealthDevice['status'], string> = {

@@ -30,17 +30,17 @@ export type DeviceStatus = 'online' | 'offline' | 'updating' | 'connecting';
 
 /** Dot colours shared by every page that shows a device's status. */
 export const DEVICE_STATUS_COLOR: Record<DeviceStatus, string> = {
-  online: '#34d27b',
-  offline: '#6f7787',
-  updating: '#fbbf24',
-  connecting: '#a78bfa',
+  online: '#7ccf9a',
+  offline: '#6a6775',
+  updating: '#e8c172',
+  connecting: '#9db4d6',
 };
 
 export const DEVICE_STATUS_LABEL: Record<DeviceStatus, string> = {
-  online: 'ONLINE',
-  offline: 'OFFLINE',
-  updating: 'UPDATING',
-  connecting: 'CONNECTING',
+  online: 'Online',
+  offline: 'Offline',
+  updating: 'Updating',
+  connecting: 'Reconnecting',
 };
 
 export function otaStateTopic(userId: string, deviceId: string) {

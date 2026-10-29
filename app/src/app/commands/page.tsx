@@ -3,7 +3,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
 import { useIsWide } from '@/hooks/useIsWide';
-import { AddFab, EditIcon, FabSpacer, IconButton, TrashIcon } from '@nexora/ui/components/IconButton';
+import MobileHeader from '@/components/MobileHeader';
+import { AddFab, EditIcon, IconButton, TrashIcon } from '@nexora/ui/components/IconButton';
+import { PageHeader } from '@nexora/ui/components/PageHeader';
+import { alpha, FONT, T } from '@nexora/ui/tokens';
 import CommandModal from '@/components/CommandModal';
 import { CommandGlyph } from '@/components/CommandIcons';
 import {
@@ -12,7 +15,7 @@ import {
 } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
 import {
-  applyCommand, buildCatalog, Command, CommandInput, commandSummary,
+  applyCommand, buildCatalog, Command, CommandInput, commandDetail,
   createCommand, deleteCommand, flattenCatalog, listCommands, updateCommand,
 } from '@/lib/commands';
 
@@ -33,7 +36,7 @@ export default function CommandsPage() {
   const appliedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Responsive split (matches the rest of the app).
-  const isWide = useIsWide(560);
+  const isWide = useIsWide();
 
   const loadCatalog = () => Promise.all([listTemplates(), listDevices()])
     .then(async ([tmpls, devices]) => {
@@ -112,7 +115,7 @@ export default function CommandsPage() {
     applyCommand(cmd, flatCatalog, sendCommand, getState);
     setAppliedId(cmd.id);
     if (appliedTimer.current) clearTimeout(appliedTimer.current);
-    appliedTimer.current = setTimeout(() => setAppliedId(null), 900);
+    appliedTimer.current = setTimeout(() => setAppliedId(null), 1000);
   };
 
   const handleNew = () => { setEditing(null); setModalOpen(true); };
@@ -146,151 +149,80 @@ export default function CommandsPage() {
 
   // ── Pieces ──────────────────────────────────────────────────────────────────
   const emptyState = (
-    <div style={{
-      border: '2px dashed #2c313c', borderRadius: 16,
-      padding: isWide ? '52px 24px' : '40px 20px', textAlign: 'center',
-    }}>
-      <p style={{ color: '#c6cad4', margin: '0 0 8px', fontSize: 15, fontWeight: 800 }}>No commands yet</p>
-      <p style={{ color: '#6f7787', fontSize: 13, margin: 0 }}>
-        Tap + to create one that controls several rooms at once.
+    <div style={{ border: `1px dashed ${T.borderStrong}`, borderRadius: 16, padding: isWide ? '52px 24px' : '40px 20px', textAlign: 'center' }}>
+      <p style={{ fontFamily: FONT.display, color: T.text, margin: '0 0 6px', fontSize: 20, fontWeight: 600, letterSpacing: '-0.02em' }}>No commands yet</p>
+      <p style={{ color: T.muted, fontSize: 15, margin: 0 }}>
+        Tap + to make one that sets devices in several rooms at once.
       </p>
     </div>
   );
 
-  const renderCard = (cmd: Command, layout: 'wide' | 'narrow') => {
-    const applied = appliedId === cmd.id;
-
-    if (layout === 'wide') {
-      return (
-        <div key={cmd.id} style={{
-          background: '#15171d', border: '2px solid #2c313c', borderRadius: 16,
-          padding: 18, display: 'flex', flexDirection: 'column',
-          gap: 16,
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 13, minWidth: 0 }}>
-            <span style={{
-              width: 48, height: 48, borderRadius: 14, background: cmd.color, flexShrink: 0,
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-            }}>
-              <CommandGlyph icon={cmd.icon} size={23} color="#16181f" />
-            </span>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
-              <span style={{
-                fontSize: 16, fontWeight: 800, color: '#fff',
-                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-              }}>{cmd.name}</span>
-              <span style={{ fontSize: 13, fontWeight: 600, color: '#8a919d' }}>{commandSummary(cmd)}</span>
-            </div>
-          </div>
-          <div style={{ display: 'flex', gap: 9 }}>
-            <button onClick={() => handleRun(cmd)} style={{
-              flex: 1, padding: '11px 0', borderRadius: 11, border: 'none',
-              fontSize: 14, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
-              background: applied ? 'rgba(52,210,123,0.16)' : '#a78bfa',
-              color: applied ? '#34d27b' : '#16181f',
-              transition: 'background 0.15s ease, color 0.15s ease',
-            }}>{applied ? 'Applied ✓' : 'Run'}</button>
-            <IconButton icon={EditIcon} label={`Edit ${cmd.name}`} size={42} onClick={() => handleEdit(cmd)} />
-            <IconButton icon={TrashIcon} label={`Remove ${cmd.name}`} tone="danger" size={42} onClick={() => handleRemove(cmd.id)} />
-          </div>
-        </div>
-      );
-    }
-
+  const renderCard = (cmd: Command) => {
+    const done = appliedId === cmd.id;
     return (
       <div key={cmd.id} style={{
-        background: '#15171d', border: '2px solid #2c313c', borderRadius: 14,
-        padding: 14, display: 'flex', flexDirection: 'column', gap: 10,
-        minWidth: 0, height: '100%',
+        background: T.surface, border: `1px solid ${T.border}`, borderRadius: 16, padding: 20,
+        display: 'flex', flexDirection: 'column', gap: 20, minWidth: 0,
       }}>
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
           <span style={{
-            width: 42, height: 42, borderRadius: 12, background: cmd.color, flexShrink: 0,
+            width: 48, height: 48, borderRadius: 14, background: T.border, flexShrink: 0,
             display: 'flex', alignItems: 'center', justifyContent: 'center',
           }}>
-            <CommandGlyph icon={cmd.icon} size={21} color="#16181f" />
+            <CommandGlyph icon={cmd.icon} size={22} color={T.text} />
           </span>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
-            <span style={{
-              fontSize: 15, fontWeight: 800, color: '#fff',
-              lineHeight: 1.2, overflow: 'hidden',
-              textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
-            }}>
-              {cmd.name}
-            </span>
-            <span style={{ fontSize: 11, fontWeight: 600, color: '#8a919d', lineHeight: 1.4 }}>
-              {commandSummary(cmd)}
-            </span>
-          </div>
-        </div>
-        <button onClick={() => handleRun(cmd)} style={{
-          width: '100%', padding: '10px 0', borderRadius: 11, border: 'none',
-          fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
-          background: applied ? 'rgba(52,210,123,0.16)' : '#a78bfa',
-          color: applied ? '#34d27b' : '#16181f',
-          transition: 'background 0.15s ease, color 0.15s ease',
-        }}>{applied ? 'Applied ✓' : 'Run'}</button>
-        <div style={{ display: 'flex', gap: 8, justifyContent: 'space-between' }}>
+          <span style={{ flex: 1 }} />
           <IconButton icon={EditIcon} label={`Edit ${cmd.name}`} onClick={() => handleEdit(cmd)} />
-          <IconButton icon={TrashIcon} label={`Remove ${cmd.name}`} tone="danger" onClick={() => handleRemove(cmd.id)} />
+          <IconButton icon={TrashIcon} label={`Delete ${cmd.name}`} tone="danger" onClick={() => handleRemove(cmd.id)} />
         </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+          <span style={{
+            fontFamily: FONT.display, fontSize: 20, fontWeight: 600, letterSpacing: '-0.02em', color: T.text,
+            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+          }}>{cmd.name}</span>
+          <span style={{ fontSize: 14, color: T.muted }}>{commandDetail(cmd, flatCatalog)}</span>
+        </div>
+        <button type="button" onClick={() => handleRun(cmd)} style={{
+          width: '100%', padding: 11, borderRadius: 10, border: 'none', fontSize: 14, fontWeight: 600,
+          cursor: 'pointer', fontFamily: 'inherit', transition: 'background 0.15s ease, color 0.15s ease',
+          background: done ? alpha(T.accent, 0.16) : T.border, color: done ? T.accent : T.text,
+        }}>{done ? 'Done' : 'Run'}</button>
       </div>
     );
   };
 
-  const cardGrid = (
-    <div style={{
-      display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: 14,
-    }}>
-      {commands.map(cmd => renderCard(cmd, 'wide'))}
-    </div>
-  );
+  const inner: React.CSSProperties = {
+    maxWidth: 1160, margin: '0 auto', boxSizing: 'border-box',
+    padding: isWide ? '40px 40px 112px' : '8px 16px 88px',
+    display: 'flex', flexDirection: 'column', gap: isWide ? 36 : 28,
+  };
 
-  const header = (
-    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap', marginBottom: 20 }}>
-      <div style={{ minWidth: 0 }}>
-        <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: '0.16em', color: '#7b8290', marginBottom: 6 }}>CROSS-ROOM</div>
-        <h2 style={{ fontSize: 24, fontWeight: 800, letterSpacing: '-0.01em', color: '#fff', margin: '0 0 8px' }}>Custom commands</h2>
-        <p style={{ fontSize: 14, color: '#8a919d', lineHeight: 1.5, maxWidth: 520, margin: 0 }}>
-          One tap sets devices across every room. Run, edit, or remove your commands here.
-        </p>
-      </div>
-    </div>
+  const body = (
+    <>
+      <PageHeader title="Commands" description="One tap sets devices across every room." wide={isWide} />
+      {(isLoading || loading) ? (
+        <div className="nx-pulse" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 12 }}>
+          {[0, 1, 2].map(i => <div key={i} style={{ height: 210, borderRadius: 16, background: T.surface, border: `1px solid ${T.border}` }} />)}
+        </div>
+      ) : commands.length === 0 ? emptyState : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 12 }}>
+          {commands.map(renderCard)}
+        </div>
+      )}
+    </>
   );
 
   return (
-    <div style={{ background: '#0e0f13', width: '100%' }}>
-      {(isLoading || loading) ? (
-        <>
-          <NavBar />
-          <div style={{ padding: 24, color: '#6f7787' }}>Loading…</div>
-        </>
-      ) : !user ? null : isWide ? (
-        // ── Wide layout ───────────────────────────────────────────────────────
+    <div style={{ background: T.bg, width: '100%' }}>
+      {isWide ? (
         <div style={{ minHeight: '100dvh' }}>
           <NavBar />
-          <div style={{ padding: 24 }}>
-            {header}
-            {commands.length === 0 ? emptyState : cardGrid}
-          </div>
+          <main style={inner}>{body}</main>
         </div>
       ) : (
-        // ── Narrow layout ─────────────────────────────────────────────────────
         <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <div style={{
-            flex: 1,
-            overflowY: 'auto',
-            padding: 'calc(20px + env(safe-area-inset-top, 0px)) 14px calc(18px + env(safe-area-inset-bottom, 0px))',
-          }}>
-            <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: '0.16em', color: '#7b8290', marginBottom: 5 }}>CROSS-ROOM</div>
-            <h2 style={{ fontSize: 21, fontWeight: 800, letterSpacing: '-0.01em', color: '#fff', margin: '0 0 16px' }}>Custom commands</h2>
-            {commands.length === 0 ? emptyState : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                {commands.map(cmd => renderCard(cmd, 'narrow'))}
-              </div>
-            )}
-            <FabSpacer />
-          </div>
+          <MobileHeader />
+          <main style={{ flex: 1, overflowY: 'auto', minHeight: 0 }}><div style={inner}>{body}</div></main>
           <MobileTabBar />
         </div>
       )}

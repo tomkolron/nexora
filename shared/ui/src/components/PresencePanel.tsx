@@ -150,18 +150,18 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <Label>WHOSE PHONE</Label>
+          <Label>Whose phone</Label>
           <TextInput value={name} maxLength={40} placeholder="Tom" onChange={e => setName(e.target.value)} />
         </div>
 
         {ownIp === null ? null : inApp ? (
           <div style={{
             display: 'flex', flexDirection: 'column', gap: 10, padding: 14, borderRadius: 14,
-            border: `2px solid ${found ? `${C.on}88` : C.border}`, background: found ? 'rgba(52,210,123,0.07)' : C.raised,
+            border: `1px solid ${found ? `${C.on}88` : C.border}`, background: found ? 'rgba(124,207,154,0.07)' : C.raised,
           }}>
             {found ? (
               <>
-                <div style={{ fontSize: 14, fontWeight: 800, color: C.on }}>✓ Found this {here}</div>
+                <div style={{ fontSize: 14, fontWeight: 600, color: C.on }}>✓ Found this {here}</div>
                 <div style={{ fontSize: 13, color: C.body }}>
                   Wi-Fi address <span style={{ fontFamily: 'ui-monospace, monospace', color: C.text }}>{mac}</span> at {locate.ip}.
                 </div>
@@ -172,7 +172,7 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
               </>
             ) : (
               <>
-                <div style={{ fontSize: 14, fontWeight: 800, color: C.text }}>Is it this {here}?</div>
+                <div style={{ fontSize: 14, fontWeight: 600, color: C.text }}>Is it this {here}?</div>
                 <div style={{ fontSize: 13, color: C.muted, lineHeight: 1.45 }}>
                   Nexora asks your Wi-Fi watcher which address this {here} ({ownIp}) uses. Keep it on the home Wi-Fi.
                 </div>
@@ -199,7 +199,7 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
           defaultOpen={!inApp && ownIp !== null}
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <Label>DEVICES SEEN ON YOUR WI-FI</Label>
+            <Label>Devices seen on your Wi-Fi</Label>
             {neighbors === null ? (
               <div style={{ fontSize: 13, color: C.faint }}>Looking…</div>
             ) : candidates.length === 0 ? (
@@ -211,17 +211,17 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
                   return (
                     <button key={n.mac} type="button" onClick={() => { setMac(n.mac); setLocate({ phase: 'idle' }); }} style={{
                       display: 'flex', alignItems: 'center', gap: 10, textAlign: 'left', padding: '9px 12px',
-                      borderRadius: 11, border: `2px solid ${sel ? C.accent : C.border}`,
-                      background: sel ? 'rgba(167,139,250,0.12)' : C.raised, cursor: 'pointer', fontFamily: 'inherit',
+                      borderRadius: 11, border: `1px solid ${sel ? C.accent : C.border}`,
+                      background: sel ? 'rgba(177,151,252,0.12)' : C.raised, cursor: 'pointer', fontFamily: 'inherit',
                     }}>
                       <span style={{ flex: 1, minWidth: 0 }}>
-                        <span style={{ display: 'block', fontSize: 14, fontWeight: 700, color: C.text, fontFamily: 'ui-monospace, monospace' }}>{n.mac}</span>
+                        <span style={{ display: 'block', fontSize: 14, fontWeight: 600, color: C.text, fontFamily: 'ui-monospace, monospace' }}>{n.mac}</span>
                         <span style={{ display: 'block', fontSize: 12, color: C.muted, marginTop: 2 }}>
                           {n.ip || 'no IP'} · seen {ago(n.last_seen_at)}
                         </span>
                       </span>
                       {n.private && (
-                        <span style={{ fontSize: 11, fontWeight: 800, color: C.accent, background: 'rgba(167,139,250,0.12)', borderRadius: 999, padding: '3px 8px', flexShrink: 0 }}>
+                        <span style={{ fontSize: 11, fontWeight: 600, color: C.accent, background: 'rgba(177,151,252,0.12)', borderRadius: 999, padding: '3px 8px', flexShrink: 0 }}>
                           likely a phone
                         </span>
                       )}
@@ -232,7 +232,7 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
             )}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <Label>WI-FI ADDRESS</Label>
+            <Label>Wi-Fi address</Label>
             <TextInput
               value={mac}
               placeholder="aa:bb:cc:dd:ee:ff"
@@ -303,11 +303,11 @@ function UpdateWatchersSheet({ devices, onClose }: { devices: ManagedDevice[]; o
             {devices.map(d => {
               const st = started[d.id];
               return (
-                <div key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 12px', borderRadius: 11, background: C.raised, border: `2px solid ${C.border}` }}>
-                  <span style={{ flex: 1, minWidth: 0, fontWeight: 800, color: C.text }}>{d.name}</span>
+                <div key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 12px', borderRadius: 11, background: C.raised, border: `1px solid ${C.border}` }}>
+                  <span style={{ flex: 1, minWidth: 0, fontWeight: 600, color: C.text }}>{d.name}</span>
                   {st === 'starting' ? <span style={{ color: C.muted }}>Starting…</span>
                     : st === 'started' ? (
-                      <NextLink href={`/devices/view?id=${d.id}&tab=code`} style={{ color: C.accent, fontWeight: 800, textDecoration: 'none' }}>Follow progress →</NextLink>
+                      <NextLink href={`/devices/view?id=${d.id}&tab=code`} style={{ color: C.accent, fontWeight: 600, textDecoration: 'none' }}>Follow progress →</NextLink>
                     ) : <span style={{ color: C.off }}>{st}</span>}
                 </div>
               );
@@ -392,7 +392,7 @@ export default function PresencePanel({ people, settings, devices, onChanged, fa
     }
   };
 
-  const card: React.CSSProperties = { background: C.card, border: `2px solid ${C.border}`, borderRadius: 16, padding: 16 };
+  const card: React.CSSProperties = { background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, padding: 16 };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -402,7 +402,7 @@ export default function PresencePanel({ people, settings, devices, onChanged, fa
       <div style={card}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
           <div style={{ flex: 1 }}>
-            <div style={{ fontSize: 16, fontWeight: 800, color: C.text }}>People</div>
+            <div style={{ fontSize: 16, fontWeight: 600, color: C.text }}>People</div>
             <div style={{ fontSize: 13, color: C.muted, marginTop: 3 }}>Phones whose arrival and departure can trigger automations.</div>
           </div>
         </div>
@@ -411,12 +411,12 @@ export default function PresencePanel({ people, settings, devices, onChanged, fa
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {people.map(p => (
-              <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 12, background: C.raised, border: `2px solid ${C.border}` }}>
+              <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 12, background: C.raised, border: `1px solid ${C.border}` }}>
                 <span style={{ width: 10, height: 10, borderRadius: 999, flexShrink: 0, background: p.is_home ? C.on : '#4a505c' }} />
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 14, fontWeight: 800, color: C.text }}>
-                    {p.name} <span style={{ fontSize: 12, fontWeight: 700, color: p.is_home ? C.on : C.faint }}>{p.is_home ? 'Home' : 'Away'}</span>
-                    {mine === p.id && <span style={{ fontSize: 11, fontWeight: 800, color: C.accent, marginLeft: 6 }}>this {here}</span>}
+                  <div style={{ fontSize: 14, fontWeight: 600, color: C.text }}>
+                    {p.name} <span style={{ fontSize: 12, fontWeight: 600, color: p.is_home ? C.on : C.faint }}>{p.is_home ? 'Home' : 'Away'}</span>
+                    {mine === p.id && <span style={{ fontSize: 11, fontWeight: 600, color: C.accent, marginLeft: 6 }}>this {here}</span>}
                   </div>
                   <div style={{ fontSize: 12, color: C.muted, marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     <span style={{ fontFamily: 'ui-monospace, monospace' }}>{p.mac}</span> · last seen {ago(p.last_seen_at, now)}
@@ -431,7 +431,7 @@ export default function PresencePanel({ people, settings, devices, onChanged, fa
       </div>
 
       <div style={card}>
-        <div style={{ fontSize: 16, fontWeight: 800, color: C.text }}>Wi-Fi watcher</div>
+        <div style={{ fontSize: 16, fontWeight: 600, color: C.text }}>Wi-Fi watcher</div>
         <div style={{ fontSize: 13, color: C.muted, margin: '3px 0 12px', lineHeight: 1.5 }}>
           Nexora runs in the cloud and can’t see your home network, so one of your Nexora devices watches which
           phones are on the Wi-Fi. Pick one that stays powered on.
@@ -446,16 +446,16 @@ export default function PresencePanel({ people, settings, devices, onChanged, fa
               return (
                 <div key={d.id} style={{
                   display: 'flex', flexDirection: 'column', gap: 6, padding: '9px 12px', borderRadius: 11,
-                  border: `2px solid ${sel ? C.accent : C.border}`, background: sel ? 'rgba(167,139,250,0.10)' : C.raised,
+                  border: `1px solid ${sel ? C.accent : C.border}`, background: sel ? 'rgba(177,151,252,0.10)' : C.raised,
                 }}>
                   <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
                     <input type="checkbox" checked={sel} onChange={() => toggleScanner(d.id)} style={{ accentColor: C.accent, width: 16, height: 16 }} />
-                    <span style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 700, color: C.text }}>{d.name}</span>
+                    <span style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600, color: C.text }}>{d.name}</span>
                     {sel && (
                       <span style={{
-                        fontSize: 11, fontWeight: 800, borderRadius: 999, padding: '3px 9px', flexShrink: 0,
+                        fontSize: 11, fontWeight: 600, borderRadius: 999, padding: '3px 9px', flexShrink: 0,
                         color: w.state === 'working' ? C.on : C.warn,
-                        background: w.state === 'working' ? 'rgba(52,210,123,0.12)' : 'rgba(245,193,68,0.12)',
+                        background: w.state === 'working' ? 'rgba(124,207,154,0.12)' : 'rgba(245,193,68,0.12)',
                       }}>
                         {w.state === 'working' ? 'Watching' : w.state === 'stale' ? 'Quiet' : 'Pending'}
                       </span>
@@ -480,15 +480,15 @@ export default function PresencePanel({ people, settings, devices, onChanged, fa
           </div>
         )}
         {scanners.length === 0 && devices.length > 0 && (
-          <div style={{ marginTop: 10, fontSize: 13, fontWeight: 700, color: C.faint }}>No device is watching yet.</div>
+          <div style={{ marginTop: 10, fontSize: 13, fontWeight: 600, color: C.faint }}>No device is watching yet.</div>
         )}
         {scanners.length > 0 && !scanning && lastScan && (
-          <div style={{ marginTop: 10, fontSize: 13, fontWeight: 700, color: C.warn }}>No watcher has checked since {ago(lastScan, now)}.</div>
+          <div style={{ marginTop: 10, fontSize: 13, fontWeight: 600, color: C.warn }}>No watcher has checked since {ago(lastScan, now)}.</div>
         )}
       </div>
 
       <div style={card}>
-        <div style={{ fontSize: 16, fontWeight: 800, color: C.text }}>Leaving delay</div>
+        <div style={{ fontSize: 16, fontWeight: 600, color: C.text }}>Leaving delay</div>
         <div style={{ fontSize: 13, color: C.muted, margin: '3px 0 12px', lineHeight: 1.5 }}>
           Phones switch Wi-Fi off for a while to save battery. Someone only counts as gone after their phone has
           been missing this long — longer means fewer false “left” events, but slower leave rules.

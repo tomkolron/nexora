@@ -39,7 +39,7 @@ const badgeStyle: CSSProperties = {
   background: 'linear-gradient(135deg, #ff6a6a, #ff9152)',
   boxShadow: '0 20px 45px rgba(255, 106, 106, 0.35)',
   fontSize: 34,
-  fontWeight: 700,
+  fontWeight: 600,
   color: '#0c1018',
 };
 
@@ -54,7 +54,7 @@ const buttonStyle: CSSProperties = {
   border: 'none',
   cursor: 'pointer',
   fontSize: 16,
-  fontWeight: 700,
+  fontWeight: 600,
   letterSpacing: '0.03em',
   background: 'linear-gradient(135deg, #4f8cff, #7c5cff)',
   color: '#f5f8ff',
@@ -71,7 +71,7 @@ export default function ErrorPage({ error, reset }: ErrorPageProps) {
     <div style={outerStyle}>
       <div style={cardStyle}>
         <div style={badgeStyle}>!</div>
-        <h1 style={{ fontSize: 28, fontWeight: 800, marginBottom: 14 }}>Well, this is awkward</h1>
+        <h1 style={{ fontSize: 28, fontWeight: 600, marginBottom: 14 }}>Well, this is awkward</h1>
         <p style={{ lineHeight: 1.7, color: 'rgba(230, 236, 255, 0.72)' }}>
           Something broke while loading this page. Please try again — we&rsquo;ll keep an eye on it.
         </p>

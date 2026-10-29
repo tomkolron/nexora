@@ -1,98 +1,66 @@
 'use client';
-import { Reorder, useDragControls } from 'framer-motion';
+// The Commands row on Home: one chip per command (tap runs it), then
+// "New command", which opens the builder.
+
+import { Check, Plus } from 'lucide-react';
 import { Command } from '@/lib/commands';
 import { CommandGlyph } from '@/components/CommandIcons';
+import { alpha, FONT, T } from '../tokens';
 
 type Props = {
-  commands: Command[]; // already filtered to show_on_home
-  layout: 'wide' | 'narrow';
+  commands: Command[];
   appliedId: string | null;
   onRun: (cmd: Command) => void;
+  onNew: () => void;
 };
 
-function GripIcon() {
+export default function HomeCommands({ commands, appliedId, onRun, onNew }: Props) {
   return (
-    <svg width={16} height={16} viewBox="0 0 16 16" aria-hidden style={{ display: 'block' }}>
-      <g fill="#6f7787">
-        {[4, 8, 12].map(y => (
-          <g key={y}>
-            <circle cx={6} cy={y} r={1.4} />
-            <circle cx={10} cy={y} r={1.4} />
-          </g>
-        ))}
-      </g>
-    </svg>
-  );
-}
-
-export default function HomeCommands({ commands, layout, appliedId, onRun }: Props) {
-  const controls = useDragControls();
-  if (commands.length === 0) return null;
-  const isWide = layout === 'wide';
-
-  return (
-    <Reorder.Item
-      value="commands"
-      dragListener={false}
-      dragControls={controls}
-      as="div"
-      style={{ marginBottom: isWide ? 22 : 18, listStyle: 'none' }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: isWide ? 9 : 8, marginBottom: isWide ? 12 : 10 }}>
-        {/* Drag handle — only this starts a reorder, so command buttons stay tappable. */}
-        <span
-          onPointerDown={(e) => controls.start(e)}
-          style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            cursor: 'grab', touchAction: 'none', padding: 2, marginLeft: -2, flexShrink: 0,
-          }}
-          aria-label="Drag to reorder custom commands"
-        >
-          <GripIcon />
-        </span>
-        <span style={{ fontSize: isWide ? 16 : 15, fontWeight: 800, color: '#ffffff' }}>Custom commands</span>
-      </div>
-
-      <div style={isWide
-        ? {
-            display: 'grid',
-            gap: 12,
-            gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
-          }
-        : {
-            display: 'grid',
-            gap: 10,
-            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-          }}>
+    <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <span style={{ fontSize: 13, fontWeight: 600, color: T.muted }}>Commands</span>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
         {commands.map(cmd => {
-          const applied = appliedId === cmd.id;
+          const done = appliedId === cmd.id;
+          const n = Object.keys(cmd.actions).length;
           return (
             <button
               key={cmd.id}
+              type="button"
               onClick={() => onRun(cmd)}
               style={{
-                display: 'flex', alignItems: 'center', gap: 12, width: '100%', textAlign: 'left',
-                padding: isWide ? '13px 15px' : '12px 13px', borderRadius: 14, cursor: 'pointer',
-                fontFamily: 'inherit', background: applied ? 'rgba(52,210,123,0.12)' : '#15171d',
-                border: `2px solid ${applied ? '#34d27b' : '#2c313c'}`,
-                transition: 'background 0.15s ease, border-color 0.15s ease',
+                display: 'flex', alignItems: 'center', gap: 12, padding: '10px 18px 10px 10px', borderRadius: 14,
+                border: `1px solid ${done ? alpha(T.accent, 0.5) : T.border}`, background: T.surface,
+                cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left', transition: 'border-color .2s ease',
               }}
             >
               <span style={{
-                width: 40, height: 40, borderRadius: 12, background: cmd.color, flexShrink: 0,
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                width: 36, height: 36, borderRadius: 10, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                background: done ? T.accent : T.border, transition: 'background .2s ease',
               }}>
-                <CommandGlyph icon={cmd.icon} size={20} color="#16181f" />
+                {done
+                  ? <Check size={18} strokeWidth={2.2} color={T.inkOnAccent} aria-hidden />
+                  : <CommandGlyph icon={cmd.icon} size={18} color={T.text} />}
               </span>
-              <span style={{
-                flex: 1, minWidth: 0, fontSize: 15, fontWeight: 700, color: '#e8eaf0',
-                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-              }}>{cmd.name}</span>
-              {applied && <span style={{ fontSize: 13, fontWeight: 800, color: '#34d27b', flexShrink: 0 }}>✓</span>}
+              <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span style={{ fontSize: 14, fontWeight: 600, color: T.text }}>{done ? 'Done' : cmd.name}</span>
+                <span style={{ fontFamily: FONT.mono, fontSize: 11, color: T.muted }}>{n} device{n === 1 ? '' : 's'}</span>
+              </span>
             </button>
           );
         })}
+        <button
+          type="button"
+          onClick={onNew}
+          style={{
+            display: 'flex', alignItems: 'center', gap: 8, padding: '10px 16px', borderRadius: 14,
+            border: `1px dashed ${T.borderStrong}`, background: 'transparent', color: T.muted,
+            fontSize: 14, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit', minHeight: 58,
+          }}
+        >
+          <Plus size={16} strokeWidth={2.2} aria-hidden />
+          <span>New command</span>
+        </button>
       </div>
-    </Reorder.Item>
+    </section>
   );
 }

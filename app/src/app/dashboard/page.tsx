@@ -1,24 +1,22 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Reorder } from 'framer-motion';
 import NextLink from 'next/link';
 import { useRouter } from 'next/navigation';
-import NavBar from '@/components/NavBar';
-import MobileTabBar from '@/components/MobileTabBar';
 import DraggableRoom from '@/components/DraggableRoom';
-import HomeCommands from '@/components/HomeCommands';
-import { HealthNotice } from '@/components/DeviceHealth';
-import { AddRoomButton, DeleteRoomSheet, HiddenRoomsToggle, HomeSkeleton, NewRoomSheet } from '@nexora/ui/components/HomeRooms';
+import { DeleteRoomSheet, NewRoomSheet } from '@nexora/ui/components/HomeRooms';
+import HomeScreen, { RoomRenderOptions } from '@nexora/ui/components/HomeScreen';
+import { Button } from '@nexora/ui/components/AutomationUI';
+import { FONT, T } from '@nexora/ui/tokens';
 import { useStillConnecting } from '@nexora/ui/lib/connecting';
 import {
   DeviceDashboard, getDeviceDashboard, getTemplate, listAllIntegrationDevices,
-  listDevices, listTemplates, reorderHome, setRoomHidden, sortRoomDevices,
+  listDevices, listTemplates, reorderHome, setRoomHidden, sortRoomDevices, updateTemplate,
   IntegrationDevice, ManagedDevice, Template, TemplateComponent, useGetUser,
 } from '@/lib/api';
 import { apiErrorMessage } from '@nexora/ui/lib/apiError';
 import {
-  ActionState, applyActions, applyCommand, buildCatalog, Command,
-  flattenCatalog, listCommands, roomActions,
+  ActionState, applyActions, applyCommand, buildCatalog, Command, CommandInput, createCommand,
+  flattenCatalog, isDeviceOn, isLight, listCommands, roomActions,
 } from '@/lib/commands';
 import { AC_CMD_SUFFIX, acStateEntries } from '@/lib/ac';
 import { useMqtt } from '@/hooks/useMqtt';
@@ -54,7 +52,6 @@ export default function DashboardPage() {
   const [commandedStates, setCommandedStates] = useState<Record<string, string>>({});
   const [lanMessages, setLanMessages] = useState<Record<string, string>>({});
   const [commands, setCommands] = useState<Command[]>([]);
-  const [commandsPos, setCommandsPos] = useState(0);
   const [appliedCmdId, setAppliedCmdId] = useState<string | null>(null);
   const appliedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loading, setLoading] = useState(true);
@@ -137,7 +134,7 @@ export default function DashboardPage() {
 
   // containerRef is on a permanent outer wrapper so ResizeObserver always
   // observes the same element, regardless of which layout branch renders.
-  const isWide = useIsWide(560);
+  const isWide = useIsWide();
 
   useEffect(() => {
     if (!user) return;
@@ -149,7 +146,6 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (!user) return;
-    setCommandsPos(user.home_commands_position ?? 0);
     loadCommands();
   }, [user]);
 
@@ -255,10 +251,11 @@ export default function DashboardPage() {
   }, [intDevices]);
 
   // ── Custom commands pinned to home ──────────────────────────────────────────
-  const catalog = useMemo(
-    () => flattenCatalog(buildCatalog(rooms, dashboards, roomDevicesByTemplate)),
+  const catalogRooms = useMemo(
+    () => buildCatalog(rooms, dashboards, roomDevicesByTemplate),
     [rooms, dashboards, roomDevicesByTemplate]
   );
+  const catalog = useMemo(() => flattenCatalog(catalogRooms), [catalogRooms]);
   const homeCommands = useMemo(() => commands.filter(c => c.show_on_home), [commands]);
 
   const runCommand = (cmd: Command) => {
@@ -269,7 +266,7 @@ export default function DashboardPage() {
     applyCommand(cmd, catalog, handleCommand, getState);
     setAppliedCmdId(cmd.id);
     if (appliedTimer.current) clearTimeout(appliedTimer.current);
-    appliedTimer.current = setTimeout(() => setAppliedCmdId(null), 900);
+    appliedTimer.current = setTimeout(() => setAppliedCmdId(null), 1000);
   };
 
   // Per-room "All on" / "All off" — applies to every controllable device in the room.
@@ -278,83 +275,74 @@ export default function DashboardPage() {
     applyActions(roomActions(catalog, roomId, target), catalog, handleCommand, getState);
   };
 
-  // ── Home layout: rooms + the (optional) commands block, all draggable ───────
-  // The commands block is interleaved among the rooms at `commandsPos`.
-  type HomeItem =
-    | { key: 'commands'; kind: 'commands' }
-    | { key: string; kind: 'room'; room: Template; board: DeviceDashboard | null };
+  const renameRoom = (roomId: string, name: string) => {
+    const prev = rooms;
+    setRooms(rs => rs.map(r => (r.id === roomId ? { ...r, name } : r)));
+    updateTemplate(roomId, name).catch(e => {
+      console.error('[home] rename failed', e);
+      setRooms(prev);
+    });
+  };
 
-  const homeItems: HomeItem[] = useMemo(() => {
-    const roomItems: HomeItem[] = roomBoards.map(({ room, board }) => ({ key: room.id, kind: 'room', room, board }));
-    if (homeCommands.length === 0) return roomItems;
-    const idx = Math.min(Math.max(commandsPos, 0), roomItems.length);
-    const items = [...roomItems];
-    items.splice(idx, 0, { key: 'commands', kind: 'commands' });
-    return items;
-  }, [roomBoards, homeCommands.length, commandsPos]);
+  const createHomeCommand = (data: CommandInput) => {
+    createCommand(data)
+      .then(created => setCommands(prev => [...prev, created]))
+      .catch(e => console.error('[commands] save failed', e));
+  };
 
-  const handleReorder = (newKeys: string[]) => {
-    const commandsIdx = newKeys.indexOf('commands');
-    const roomIds = newKeys.filter(k => k !== 'commands');
+  // The Commands row sits above the rooms; the saved order keeps it first.
+  const handleReorder = (roomIds: string[]) => {
     const byId = new Map(rooms.map(r => [r.id, r] as const));
     const reordered = roomIds.map(id => byId.get(id)).filter((r): r is Template => Boolean(r));
     const rest = rooms.filter(r => !roomIds.includes(r.id));
     setRooms([...reordered, ...rest]);
-    if (commandsIdx >= 0) setCommandsPos(commandsIdx);
-    // Persist the full home order; append any rooms not currently displayed.
-    const persistKeys = [...newKeys, ...rest.map(r => r.id)];
-    reorderHome(persistKeys).catch(e => console.error('[home] reorder failed', e));
+    reorderHome(['commands', ...roomIds, ...rest.map(r => r.id)]).catch(e => console.error('[home] reorder failed', e));
   };
 
-  const homeLayout = (layout: 'wide' | 'narrow') => (
-    <Reorder.Group
-      axis="y"
-      as="div"
-      values={homeItems.map(it => it.key)}
-      onReorder={handleReorder}
-      style={{ listStyle: 'none', margin: 0, padding: 0 }}
-    >
-      {homeItems.map(it => it.kind === 'commands' ? (
-        <HomeCommands key="commands" commands={homeCommands} layout={layout} appliedId={appliedCmdId} onRun={runCommand} />
-      ) : (() => {
-        const roomDevs = roomDevicesByTemplate[it.room.id] ?? [];
-        const isDevConnected = (devId: string) =>
-          FORCE_CONNECTED || localDevices.has(devId) || (connected && getDeviceStatus(devId) === 'online');
-        // Room dot: green when at least one of the room's devices is reachable.
-        const devOnline = roomDevs.some(d => FORCE_CONNECTED || getDeviceStatus(d.id) === 'online');
-        return (
-          <DraggableRoom
-            key={it.room.id}
-            room={it.room}
-            board={it.board}
-            fallbackComponents={fallbackComponents[it.room.id]}
-            intDevices={intDevicesByRoom[it.room.id]}
-            roomDevices={roomDevs}
-            deviceConnected={isDevConnected}
-            deviceUpdating={isDeviceUpdating}
-            deviceConnecting={isDeviceConnecting}
-            boardError={!it.board && boardErrors.has(it.room.id)}
-            onRetry={() => { loadDashboardData().catch(() => {}); }}
-            layout={layout}
-            online={devOnline}
-            connected={roomDevs.some(d => isDevConnected(d.id))}
-            getState={getState}
-            onCommand={handleCommand}
-            onRoomAction={runRoomAction}
-            onEditRoom={(roomId) => router.push(`/rooms/view?id=${roomId}`)}
-            hidden={hiddenIds.has(it.room.id)}
-            onToggleHidden={toggleHidden}
-            onDeleteRoom={setDeletingRoom}
-          />
-        );
-      })())}
-    </Reorder.Group>
-  );
+  const lightsOn = Object.values(catalog).filter(d => isLight(d) && isDeviceOn(d, getState)).length;
+
+  const renderRoom = (room: Template, { reorderable }: RoomRenderOptions) => {
+    const board = dashboards[room.id] ?? null;
+    const roomDevs = roomDevicesByTemplate[room.id] ?? [];
+    const isDevConnected = (devId: string) =>
+      FORCE_CONNECTED || localDevices.has(devId) || (connected && getDeviceStatus(devId) === 'online');
+    // Room status: online when at least one of the room's devices is reachable.
+    const devOnline = roomDevs.some(d => FORCE_CONNECTED || getDeviceStatus(d.id) === 'online');
+    return (
+      <DraggableRoom
+        key={room.id}
+        room={room}
+        board={board}
+        fallbackComponents={fallbackComponents[room.id]}
+        intDevices={intDevicesByRoom[room.id]}
+        roomDevices={roomDevs}
+        deviceConnected={isDevConnected}
+        deviceUpdating={isDeviceUpdating}
+        deviceConnecting={isDeviceConnecting}
+        boardError={!board && boardErrors.has(room.id)}
+        onRetry={() => { loadDashboardData().catch(() => {}); }}
+        layout={isWide ? 'wide' : 'narrow'}
+        online={devOnline}
+        connected={roomDevs.some(d => isDevConnected(d.id))}
+        getState={getState}
+        onCommand={handleCommand}
+        onRoomAction={runRoomAction}
+        onEditRoom={(roomId) => router.push(`/rooms/view?id=${roomId}`)}
+        onRename={renameRoom}
+        hidden={hiddenIds.has(room.id)}
+        onToggleHidden={toggleHidden}
+        onDeleteRoom={setDeletingRoom}
+        reorderable={reorderable}
+      />
+    );
+  };
 
   const emptyState = loadError ? (
-    <div style={{ padding: '18px 20px', border: '2px solid #3a1e1e', borderRadius: 12, background: '#1b1217' }}>
-      <p style={{ color: '#ef7a6e', margin: '0 0 12px', fontSize: 14 }}>{loadError}</p>
-      <button
+    <div style={{ padding: '18px 20px', border: `1px solid ${T.border}`, borderRadius: 16, background: T.surface }}>
+      <p style={{ fontFamily: FONT.mono, color: T.danger, margin: '0 0 12px', fontSize: 13 }}>{loadError}</p>
+      <Button
+        kind="primary"
+        small
         onClick={() => {
           setLoading(true);
           loadDashboardData()
@@ -362,78 +350,43 @@ export default function DashboardPage() {
             .catch(e => setLoadError(apiErrorMessage(e, 'Could not load your home')))
             .finally(() => setLoading(false));
         }}
-        style={{ background: '#a78bfa', color: '#0e0f13', border: 'none', borderRadius: 10, padding: '8px 16px', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}
-      >Retry</button>
+      >Retry</Button>
     </div>
   ) : (
-    <div style={{
-      padding: '56px 24px', border: '2px dashed #2c313c',
-      borderRadius: 12, textAlign: 'center',
-    }}>
-      <p style={{ color: '#9aa1ad', margin: '0 0 6px', fontSize: 15, fontWeight: 700 }}>Welcome to Nexora</p>
-      <p style={{ color: '#6f7787', fontSize: 13.5, margin: '0 auto 16px', maxWidth: 380 }}>
+    <div style={{ padding: '56px 24px', border: `1px dashed ${T.borderStrong}`, borderRadius: 16, textAlign: 'center' }}>
+      <p style={{ fontFamily: FONT.display, color: T.text, margin: '0 0 6px', fontSize: 20, fontWeight: 600, letterSpacing: '-0.02em' }}>Welcome to Nexora</p>
+      <p style={{ color: T.muted, fontSize: 15, margin: '0 auto 18px', maxWidth: 380 }}>
         Create a room to start adding controls, or connect a brand you already use.
       </p>
       <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
-        <button onClick={() => setNewRoomOpen(true)} style={{ background: '#a78bfa', color: '#0e0f13', border: 'none', borderRadius: 10, padding: '9px 18px', fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>
-          Create a room
-        </button>
-        <NextLink href="/integrations" style={{ border: '2px solid #2c313c', color: '#c6cad4', borderRadius: 10, padding: '7px 16px', fontSize: 14, fontWeight: 700, textDecoration: 'none' }}>
+        <Button kind="primary" onClick={() => setNewRoomOpen(true)}>Create a room</Button>
+        <NextLink href="/integrations" style={{ border: `1px solid ${T.border}`, background: T.surface2, color: T.text, borderRadius: 10, padding: '11px 16px', fontSize: 14, fontWeight: 600, textDecoration: 'none' }}>
           Connect an integration
         </NextLink>
       </div>
     </div>
   );
 
-  // Single permanent outer wrapper — ResizeObserver always observes this element.
   return (
-    <div style={{ background: '#0e0f13', width: '100%' }}>
-      {(isLoading || loading) ? (
-        isWide ? (
-          <>
-            <NavBar />
-            <div style={{ padding: 24 }}><HomeSkeleton wide /></div>
-          </>
-        ) : (
-          <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-            <div style={{ flex: 1, overflow: 'hidden', padding: 'calc(20px + env(safe-area-inset-top, 0px)) 16px' }}>
-              <HomeSkeleton wide={false} />
-            </div>
-            <MobileTabBar />
-          </div>
-        )
-      ) : !user ? null : isWide ? (
-        // ── Wide layout (≥560px) ──────────────────────────────────────────────
-        <div style={{ minHeight: '100dvh' }}>
-          <NavBar />
-          <div style={{ padding: 24 }}>
-            <HealthNotice />
-            {homeLayout('wide')}
-            {rooms.length === 0 && emptyState}
-            <HiddenRoomsToggle count={hiddenCount} showing={showHidden} onToggle={() => setShowHidden(v => !v)} />
-          </div>
-        </div>
-      ) : (
-        // ── Narrow layout (<560px) ───────────────────────────────────────────
-        <div style={{
-          height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden',
-        }}>
-          <div style={{
-            flex: 1,
-            overflowY: 'auto',
-            padding: 'calc(20px + env(safe-area-inset-top, 0px)) 16px calc(18px + env(safe-area-inset-bottom, 0px))',
-          }}>
-            <HealthNotice />
-            {homeLayout('narrow')}
-            {rooms.length === 0 && <div style={{ paddingTop: homeCommands.length ? 0 : 16 }}>{emptyState}</div>}
-            <HiddenRoomsToggle count={hiddenCount} showing={showHidden} onToggle={() => setShowHidden(v => !v)} />
-            {/* Room for the "+" so it never covers the last room's controls. */}
-            {hiddenCount === 0 && <div style={{ height: 72 }} />}
-          </div>
-          <MobileTabBar />
-        </div>
-      )}
-      {user && !isLoading && !loading && <AddRoomButton wide={isWide} onClick={() => setNewRoomOpen(true)} />}
+    <HomeScreen
+      user={user}
+      isWide={isWide}
+      loading={isLoading || loading}
+      rooms={roomBoards.map(rb => rb.room)}
+      renderRoom={renderRoom}
+      emptyState={emptyState}
+      commands={homeCommands}
+      appliedCommandId={appliedCmdId}
+      onRunCommand={runCommand}
+      catalog={catalogRooms}
+      onCreateCommand={createHomeCommand}
+      hiddenRoomNames={rooms.filter(r => hiddenIds.has(r.id)).map(r => r.name)}
+      showHidden={showHidden}
+      onToggleShowHidden={() => setShowHidden(v => !v)}
+      lightsOn={lightsOn}
+      onReorder={handleReorder}
+      onAddRoom={() => setNewRoomOpen(true)}
+    >
       <NewRoomSheet
         open={newRoomOpen}
         onClose={() => setNewRoomOpen(false)}
@@ -449,6 +402,6 @@ export default function DashboardPage() {
           loadDashboardData().catch(() => {});
         }}
       />
-    </div>
+    </HomeScreen>
   );
 }

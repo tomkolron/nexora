@@ -5,13 +5,17 @@
 // next pending timer ("Off in 24 min") so it's obvious one is running.
 
 import { useState } from 'react';
+import { Clock, X } from 'lucide-react';
 import {
   apiError, Automation, automationsFor, createAutomation, deleteAutomation, describeAutomation,
-  describeCountdown, describeInstant, nextLocalTime, nextTimerFor, Power, quickTimer, setAutomationEnabled, shortCountdown,
+  describeCountdown, describeInstant, nextLocalTime, nextTimerFor, Power, quickTimer, setAutomationEnabled,
   SwitchTarget, Target, targetKey, useAutomations, useAutomationSettings, usePeople,
 } from '../lib/automations';
-import { Button, C, Choice, ClockIcon, Label, Note, Sheet, Switch, TimeInput } from './AutomationUI';
+import { Button, C, Choice, Label, Note, Sheet, Switch, TimeInput } from './AutomationUI';
 import { IconButton, TrashIcon } from './IconButton';
+import { HomeMenu, type MenuItem } from './HomeMenu';
+import { usePopover } from '../lib/homeUi';
+import { clock, T } from '../tokens';
 
 const QUICK_MINUTES = [15, 30, 60, 120];
 
@@ -73,7 +77,7 @@ export function DeviceTimerSheet({ open, onClose, target, name }: {
           options={[{ value: 'off', label: 'Turn off' }, { value: 'on', label: 'Turn on' }]}
         />
         <div>
-          <Label>IN…</Label>
+          <Label>In…</Label>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
             {QUICK_MINUTES.map(m => (
               <Button key={m} disabled={busy} onClick={() => addIn(m)}>{minutesLabel(m)}</Button>
@@ -81,7 +85,7 @@ export function DeviceTimerSheet({ open, onClose, target, name }: {
           </div>
         </div>
         <div>
-          <Label>…OR AT</Label>
+          <Label>…or at</Label>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
             <TimeInput label="At" value={at} onChange={setAt} />
             <Button kind="primary" disabled={busy || !settings} onClick={addAt}>Set for {describeInstant(nextLocalTime(at, undefined, tz), undefined, undefined, tz)}</Button>
@@ -89,8 +93,8 @@ export function DeviceTimerSheet({ open, onClose, target, name }: {
         </div>
         {error && <Note tone="error">{error}</Note>}
 
-        <div style={{ borderTop: '2px solid #21242c', paddingTop: 14 }}>
-          <Label>ALREADY SET FOR THIS DEVICE</Label>
+        <div style={{ borderTop: '1px solid #27262d', paddingTop: 14 }}>
+          <Label>Already set for this device</Label>
           {mine.length === 0 ? (
             <div style={{ fontSize: 13, color: C.faint, marginTop: 8 }}>Nothing yet.</div>
           ) : (
@@ -100,10 +104,10 @@ export function DeviceTimerSheet({ open, onClose, target, name }: {
                 return (
                   <div key={a.id} style={{
                     display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 12,
-                    background: C.raised, border: `2px solid ${C.border}`, opacity: a.enabled ? 1 : 0.6,
+                    background: C.raised, border: `1px solid ${C.border}`, opacity: a.enabled ? 1 : 0.6,
                   }}>
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 14, fontWeight: 700, color: C.text }}>{d.when} → {d.then}</div>
+                      <div style={{ fontSize: 14, fontWeight: 600, color: C.text }}>{d.when} → {d.then}</div>
                       <div style={{ fontSize: 12, color: C.muted, marginTop: 3 }}>{sub(a)}</div>
                     </div>
                     <Switch on={a.enabled} label="Enabled" disabled={busy} onChange={v => run(() => setAutomationEnabled(a.id, v))} />
@@ -113,7 +117,7 @@ export function DeviceTimerSheet({ open, onClose, target, name }: {
               })}
             </div>
           )}
-          <a href="/automations" style={{ display: 'inline-block', marginTop: 12, fontSize: 13, fontWeight: 800, color: C.accent, textDecoration: 'none' }}>
+          <a href="/automations" style={{ display: 'inline-block', marginTop: 12, fontSize: 13, fontWeight: 600, color: C.accent, textDecoration: 'none' }}>
             Schedules and arrive / leave rules →
           </a>
         </div>
@@ -122,48 +126,108 @@ export function DeviceTimerSheet({ open, onClose, target, name }: {
   );
 }
 
+/** A tile's timer: the next pending switch, and quick one-shot timers to set or cancel. */
+export function useTileTimer(target: Target | undefined) {
+  const { automations, reload } = useAutomations(Boolean(target));
+  const key = target ? targetKey(target) : '';
+  const next = target ? nextTimerFor(automations, key) : null;
+  // A one-shot timer is "the" timer; a weekly schedule only shows in the status.
+  const quick = next && next.automation.trigger.type === 'once' ? next : null;
+  const cancel = async () => {
+    if (!quick) return;
+    await deleteAutomation(quick.automation.id).catch(() => {});
+    await reload();
+  };
+  const set = async (state: Power, minutes: number) => {
+    if (!target) return;
+    if (quick) await deleteAutomation(quick.automation.id).catch(() => {});
+    await createAutomation(quickTimer(target, state, minutes)).catch(() => {});
+    await reload();
+  };
+  return { next, quick, set, cancel };
+}
+
+export type TileTimer = ReturnType<typeof useTileTimer>;
+
+const QUICK_OPTIONS = [
+  { minutes: 15, label: '15 min' },
+  { minutes: 30, label: '30 min' },
+  { minutes: 60, label: '1 hour' },
+  { minutes: 120, label: '2 hours' },
+];
+
 /**
- * Wraps a device tile with a timer badge in its top-right corner. Tapping the
- * badge opens the device's timer sheet; it never steals the tile's own tap.
+ * The clock in a tile's top-right corner. Opens a menu of quick timers that flip
+ * the device (off if it's on, on if it's off); the menu hangs under the tile, so
+ * the tile must be `position: relative`. Clicks never toggle the tile.
  */
-export function TimerAnchor({ target, name, layout, children }: {
+export function TimerButton({ id, target, name, isOn, lit, wide, timer }: {
+  /** Unique per tile, for "one menu open at a time". */
+  id: string;
   target: Target;
   name: string;
-  layout: 'wide' | 'narrow';
-  children: React.ReactNode;
+  isOn: boolean;
+  /** The tile is lit (accent background). */
+  lit: boolean;
+  wide: boolean;
+  timer: TileTimer;
 }) {
-  const [open, setOpen] = useState(false);
-  const { automations } = useAutomations();
-  const next = nextTimerFor(automations, targetKey(target));
-  const label = next
-    ? `${next.state === 'on' ? 'On' : 'Off'} in ${shortCountdown(next.automation.next_fire_at!)}`
-    : null;
-  const wide = layout === 'wide';
+  const [open, setOpen] = usePopover(`timer:${id}`);
+  const [sheet, setSheet] = useState(false);
+  const flip: Power = isOn ? 'off' : 'on';
+  const active = Boolean(timer.quick);
+  const items: MenuItem[] = [
+    ...QUICK_OPTIONS.map(o => ({
+      key: String(o.minutes), label: o.label, hint: clock(Date.now() + o.minutes * 60000),
+      onSelect: () => { timer.set(flip, o.minutes); },
+    })),
+    { key: 'more', label: 'More timers…', icon: Clock, divider: true, onSelect: () => setSheet(true) },
+    ...(active ? [{ key: 'cancel', label: 'Cancel timer', icon: X, danger: true, divider: true, onSelect: () => { timer.cancel(); } }] : []),
+  ];
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   return (
-    <div style={{ position: 'relative', minWidth: 0 }}>
-      {children}
+    <>
       <button
         type="button"
-        onClick={e => { e.stopPropagation(); setOpen(true); }}
-        aria-label={label ? `${name}: timer, ${label}` : `${name}: set a timer`}
-        title={label ?? 'Set a timer'}
+        onClick={e => { stop(e); setOpen(!open); }}
+        onPointerDown={stop}
+        onKeyDown={stop}
+        aria-label={active ? `${name}: timer, ${timer.quick!.state} at ${clock(timer.quick!.automation.next_fire_at!)}` : `${name}: set a timer`}
+        aria-expanded={open}
+        title={active ? `Turns ${timer.quick!.state} at ${clock(timer.quick!.automation.next_fire_at!)}` : 'Set a timer'}
         style={{
-          position: 'absolute', zIndex: 2,
-          // Wide tiles are rows with the switch on the right: straddle the top
-          // border. Narrow tiles have an empty top-right corner.
-          top: wide ? -9 : 8, right: wide ? 14 : 8,
-          display: 'flex', alignItems: 'center', gap: 5,
-          height: 22, padding: label ? '0 8px' : 0, width: label ? undefined : 22,
-          justifyContent: 'center', borderRadius: 999, cursor: 'pointer', fontFamily: 'inherit',
-          border: `2px solid ${label ? C.accent : C.border}`,
-          background: label ? '#241f3a' : C.card,
-          color: label ? C.accent : C.faint, fontSize: 11, fontWeight: 800, whiteSpace: 'nowrap',
+          width: 32, height: 32, borderRadius: '50%', border: 'none', padding: 0, flexShrink: 0, cursor: 'pointer',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'background 0.15s ease',
+          background: active ? T.accent : open ? (lit ? 'rgba(255,255,255,.10)' : T.border) : 'transparent',
+          color: active ? T.inkOnAccent : lit ? T.chartLine : T.muted2,
         }}
       >
-        <ClockIcon size={12} />
-        {label}
+        <Clock size={17} strokeWidth={1.9} aria-hidden />
       </button>
-      {open && <DeviceTimerSheet open={open} onClose={() => setOpen(false)} target={target} name={name} />}
-    </div>
+      <HomeMenu
+        open={open}
+        onClose={() => setOpen(false)}
+        title={`Turn ${flip} ${name} after`}
+        items={items}
+        wide={wide}
+        align="left"
+        width={236}
+      />
+      {sheet && <DeviceTimerSheet open={sheet} onClose={() => setSheet(false)} target={target} name={name} />}
+    </>
   );
 }
+
+/** The timer clock for a tile that doesn't own a timer itself (integration devices). */
+export function TimerCorner({ target, name, isOn, wide }: { target: Target; name: string; isOn: boolean; wide: boolean }) {
+  const timer = useTileTimer(target);
+  return <TimerButton id={targetKey(target)} target={target} name={name} isOn={isOn} lit={false} wide={wide} timer={timer} />;
+}
+
+/** "off at 20:12" for a tile's status line, or null. */
+export function timerNote(timer: TileTimer): string | null {
+  const n = timer.next;
+  if (!n?.automation.next_fire_at) return null;
+  return `${n.state} at ${clock(n.automation.next_fire_at)}`;
+}
+

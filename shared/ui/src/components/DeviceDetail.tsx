@@ -36,22 +36,22 @@ export interface DeviceDetailProps {
 }
 
 const card: CSSProperties = {
-  background: '#15171d', border: '2px solid #2c313c', borderRadius: 14, padding: '16px 18px',
+  background: '#1c1b21', border: '1px solid #2d2c33', borderRadius: 14, padding: '16px 18px',
 };
 const sectionLabel: CSSProperties = {
-  fontSize: 11, fontWeight: 800, letterSpacing: '0.06em', color: '#6f7787', margin: '0 0 10px',
+  fontSize: 11, fontWeight: 600, letterSpacing: '0.06em', color: '#6a6775', margin: '0 0 10px',
 };
 const primaryBtn: CSSProperties = {
-  background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 11, padding: '10px 16px',
-  fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap',
+  background: '#b197fc', color: '#16141c', border: 'none', borderRadius: 11, padding: '10px 16px',
+  fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap',
 };
 const ghostBtn: CSSProperties = {
-  background: 'transparent', border: '2px solid #2c313c', borderRadius: 10, padding: '7px 13px',
-  color: '#c6cad4', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap',
+  background: 'transparent', border: '1px solid #2d2c33', borderRadius: 10, padding: '7px 13px',
+  color: '#c4c1cc', fontSize: 12.5, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap',
 };
 const field: CSSProperties = {
-  width: '100%', boxSizing: 'border-box', background: '#1b1e26', border: '2px solid #2c313c',
-  borderRadius: 10, padding: '10px 12px', color: '#f4f5f8', fontSize: 14, fontFamily: 'inherit', outline: 'none',
+  width: '100%', boxSizing: 'border-box', background: '#25242b', border: '1px solid #2d2c33',
+  borderRadius: 10, padding: '10px 12px', color: '#f4f2f8', fontSize: 14, fontFamily: 'inherit', outline: 'none',
 };
 
 type Tab = 'overview' | 'code';
@@ -154,8 +154,8 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
   const statusPill = (
     <span style={{
       display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 10px', borderRadius: 999,
-      fontSize: 11, fontWeight: 800, letterSpacing: '0.06em', flexShrink: 0,
-      background: '#1b1e26', color: DEVICE_STATUS_COLOR[status],
+      fontSize: 11, fontWeight: 600, letterSpacing: '0.06em', flexShrink: 0,
+      background: '#25242b', color: DEVICE_STATUS_COLOR[status],
     }}>
       <span className={status === 'connecting' ? 'nx-pulse' : undefined} style={{ width: 7, height: 7, borderRadius: '50%', background: DEVICE_STATUS_COLOR[status] }} />
       {DEVICE_STATUS_LABEL[status]}
@@ -166,24 +166,24 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
     <div style={{
       display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0,
       padding: isWide ? '15px 22px' : 'calc(13px + env(safe-area-inset-top, 0px)) 16px 12px',
-      borderBottom: '2px solid #21242c',
+      borderBottom: '1px solid #27262d',
     }}>
       {!isWide && (
-        <button onClick={goBack} aria-label="Back to devices" style={{ background: 'transparent', border: 'none', color: '#9aa1ad', fontSize: 18, cursor: 'pointer', padding: 0, flexShrink: 0 }}>←</button>
+        <button onClick={goBack} aria-label="Back to devices" style={{ background: 'transparent', border: 'none', color: '#938f9e', fontSize: 18, cursor: 'pointer', padding: 0, flexShrink: 0 }}>←</button>
       )}
-      <span style={{ fontSize: isWide ? 20 : 18, fontWeight: 800, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
+      <span style={{ fontSize: isWide ? 20 : 18, fontWeight: 600, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
         {device?.name ?? (loading ? 'Device' : 'Device not found')}
       </span>
       {device && statusPill}
       <div style={{ flex: 1 }} />
       {isWide && (
-        <button onClick={goBack} style={{ background: 'transparent', border: 'none', color: '#9aa1ad', fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>← Devices</button>
+        <button onClick={goBack} style={{ background: 'transparent', border: 'none', color: '#938f9e', fontSize: 14, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>← Devices</button>
       )}
     </div>
   );
 
   const tabBar = (
-    <div style={{ display: 'flex', gap: 26, padding: isWide ? '0 22px' : '0 16px', borderBottom: '2px solid #21242c', flexShrink: 0 }}>
+    <div style={{ display: 'flex', gap: 26, padding: isWide ? '0 22px' : '0 16px', borderBottom: '1px solid #27262d', flexShrink: 0 }}>
       {([['overview', 'Overview'], ['code', 'Code']] as const).map(([key, label]) => {
         const active = tab === key;
         return (
@@ -192,9 +192,9 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
             onClick={() => setTab(key)}
             style={{
               background: 'transparent', border: 'none', cursor: 'pointer', fontFamily: 'inherit',
-              fontSize: isWide ? 14 : 13, fontWeight: 800, padding: isWide ? '14px 0' : '11px 0',
+              fontSize: isWide ? 14 : 13, fontWeight: 600, padding: isWide ? '14px 0' : '11px 0',
               color: active ? '#fff' : '#6b7280',
-              borderBottom: `3px solid ${active ? '#a78bfa' : 'transparent'}`, marginBottom: -2,
+              borderBottom: `3px solid ${active ? '#b197fc' : 'transparent'}`, marginBottom: -2,
             }}
           >{label}</button>
         );
@@ -204,8 +204,8 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
 
   const infoRow = (label: string, value: React.ReactNode) => (
     <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, padding: '7px 0', borderBottom: '1px solid #1f2229' }}>
-      <span style={{ width: 92, flexShrink: 0, fontSize: 12.5, color: '#6f7787', fontWeight: 700 }}>{label}</span>
-      <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: '#c6cad4', fontWeight: 600, overflowWrap: 'anywhere' }}>{value}</span>
+      <span style={{ width: 92, flexShrink: 0, fontSize: 12.5, color: '#6a6775', fontWeight: 600 }}>{label}</span>
+      <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: '#c4c1cc', fontWeight: 600, overflowWrap: 'anywhere' }}>{value}</span>
     </div>
   );
 
@@ -219,17 +219,17 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
         {editing ? (
           <div style={{ display: 'grid', gap: 12, marginTop: 12 }}>
             <label style={{ display: 'grid', gap: 6 }}>
-              <span style={{ fontSize: 12, fontWeight: 700, color: '#9aa1ad' }}>Name</span>
+              <span style={{ fontSize: 12, fontWeight: 600, color: '#938f9e' }}>Name</span>
               <input value={editName} onChange={e => setEditName(e.target.value)} onKeyDown={e => e.key === 'Enter' && save()} autoFocus style={field} />
             </label>
             <label style={{ display: 'grid', gap: 6 }}>
-              <span style={{ fontSize: 12, fontWeight: 700, color: '#9aa1ad' }}>Room</span>
+              <span style={{ fontSize: 12, fontWeight: 600, color: '#938f9e' }}>Room</span>
               <select value={editRoomId} onChange={e => setEditRoomId(e.target.value)} style={field}>
                 <option value="">Unassigned</option>
                 {rooms.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
               </select>
             </label>
-            {saveError && <div style={{ color: '#ef7a6e', fontSize: 13 }}>{saveError}</div>}
+            {saveError && <div style={{ color: '#f08a7a', fontSize: 13 }}>{saveError}</div>}
             <div style={{ display: 'flex', gap: 8 }}>
               <button onClick={save} disabled={saving || !editName.trim()} style={{ ...primaryBtn, opacity: saving || !editName.trim() ? 0.6 : 1 }}>{saving ? 'Saving…' : 'Save'}</button>
               <button onClick={() => setEditing(false)} disabled={saving} style={ghostBtn}>Cancel</button>
@@ -238,10 +238,10 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
         ) : (
           <div style={{ marginTop: 6 }}>
             {infoRow('Room', room
-              ? <button onClick={() => router.push(`/rooms/view?id=${room.id}`)} style={{ background: 'none', border: 'none', padding: 0, color: '#c4b5fd', fontWeight: 700, fontSize: 13.5, cursor: 'pointer', fontFamily: 'inherit' }}>{room.name} →</button>
+              ? <button onClick={() => router.push(`/rooms/view?id=${room.id}`)} style={{ background: 'none', border: 'none', padding: 0, color: '#b197fc', fontWeight: 600, fontSize: 13.5, cursor: 'pointer', fontFamily: 'inherit' }}>{room.name} →</button>
               : <span style={{ color: '#e3b341' }}>Unassigned</span>)}
             {infoRow('Status', <span style={{ color: DEVICE_STATUS_COLOR[status] }}>{DEVICE_STATUS_LABEL[status].toLowerCase()}{!connected && !stillConnecting && ' (not connected to the broker)'}</span>)}
-            {infoRow('Firmware', fwVersion ?? <span style={{ color: '#6f7787' }}>unknown — reported once the device is online</span>)}
+            {infoRow('Firmware', fwVersion ?? <span style={{ color: '#6a6775' }}>unknown — reported once the device is online</span>)}
             {infoRow('Device ID', <span style={{ fontFamily: 'monospace', fontSize: 12 }}>{device.id}</span>)}
           </div>
         )}
@@ -257,20 +257,20 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
           )}
         </div>
         {!room ? (
-          <div style={{ color: '#8a919d', fontSize: 13, lineHeight: 1.5 }}>
+          <div style={{ color: '#938f9e', fontSize: 13, lineHeight: 1.5 }}>
             Assign this device to a room, then add components (lights, sensors, …) in the room to build them into its firmware.
             <div style={{ marginTop: 12 }}><button onClick={startEdit} style={primaryBtn}>Assign to a room</button></div>
           </div>
         ) : components.length === 0 ? (
-          <div style={{ color: '#8a919d', fontSize: 13, lineHeight: 1.5 }}>
+          <div style={{ color: '#938f9e', fontSize: 13, lineHeight: 1.5 }}>
             No components build into this device yet. Add them from the room’s layout.
           </div>
         ) : (
           <div style={{ display: 'grid', gap: 8 }}>
             {components.map(c => (
-              <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 12px', borderRadius: 10, background: '#1b1e26', border: '2px solid #2c313c' }}>
-                <span style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 700, color: '#e8eaf0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.label}</span>
-                <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: '0.05em', color: '#8a919d' }}>{c.component_type.toUpperCase()}</span>
+              <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 12px', borderRadius: 10, background: '#25242b', border: '1px solid #2d2c33' }}>
+                <span style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600, color: '#e6e4ec', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.label}</span>
+                <span style={{ fontSize: 10.5, fontWeight: 600, letterSpacing: '0.05em', color: '#938f9e' }}>{c.component_type.toUpperCase()}</span>
               </div>
             ))}
           </div>
@@ -279,8 +279,8 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
 
       <div style={{ ...card, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <div style={{ flex: 1, minWidth: 200 }}>
-          <div style={{ fontSize: 14, fontWeight: 800, color: '#f4f5f8' }}>Firmware code</div>
-          <div style={{ fontSize: 12.5, color: '#8a919d', marginTop: 3 }}>View or edit the sketch, sync components and push an update over the air.</div>
+          <div style={{ fontSize: 14, fontWeight: 600, color: '#f4f2f8' }}>Firmware code</div>
+          <div style={{ fontSize: 12.5, color: '#938f9e', marginTop: 3 }}>View or edit the sketch, sync components and push an update over the air.</div>
         </div>
         <button onClick={() => setTab('code')} style={{ ...primaryBtn, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
           <CodeIcon size={15} aria-hidden /> Edit code
@@ -291,19 +291,19 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
 
   let body: React.ReactNode;
   if (loading) {
-    body = <div style={{ color: '#6f7787', fontSize: 14 }}>Loading device…</div>;
+    body = <div style={{ color: '#6a6775', fontSize: 14 }}>Loading device…</div>;
   } else if (loadError) {
     body = (
       <div style={{ ...card, maxWidth: 520 }}>
-        <div style={{ color: '#ef7a6e', fontSize: 14, marginBottom: 12 }}>{loadError}</div>
+        <div style={{ color: '#f08a7a', fontSize: 14, marginBottom: 12 }}>{loadError}</div>
         <button onClick={() => { setLoading(true); load(); }} style={primaryBtn}>Retry</button>
       </div>
     );
   } else if (!device) {
     body = (
-      <div style={{ border: '2px dashed #2c313c', borderRadius: 14, padding: '34px 18px', textAlign: 'center', maxWidth: 520 }}>
-        <div style={{ color: '#c6cad4', fontSize: 15, fontWeight: 800, marginBottom: 6 }}>Device not found</div>
-        <div style={{ color: '#7b8290', fontSize: 13, marginBottom: 16 }}>It may have been deleted.</div>
+      <div style={{ border: '1px dashed #2d2c33', borderRadius: 14, padding: '34px 18px', textAlign: 'center', maxWidth: 520 }}>
+        <div style={{ color: '#c4c1cc', fontSize: 15, fontWeight: 600, marginBottom: 6 }}>Device not found</div>
+        <div style={{ color: '#85818e', fontSize: 13, marginBottom: 16 }}>It may have been deleted.</div>
         <button onClick={goBack} style={primaryBtn}>All devices</button>
       </div>
     );
@@ -321,7 +321,7 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
 
   return (
     <div style={{
-      background: '#0e0f13', width: '100%',
+      background: '#151419', width: '100%',
       ...(isWide ? { minHeight: '100dvh' } : { height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }),
     }}>
       {isWide && <NavBar />}

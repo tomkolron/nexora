@@ -35,16 +35,16 @@ const RAIL_WIDTH = 232;
 // Full-width rail button.
 function railBtn(active: boolean, activeColor = '#5ed0c5'): CSSProperties {
   return {
-    background: active ? '#1c2e2b' : '#1b1e26',
-    border: `2px solid ${active ? activeColor : '#2c313c'}`,
-    color: active ? activeColor : '#9aa1ad',
-    borderRadius: 10, padding: '9px 12px', fontSize: 12.5, fontWeight: 700,
+    background: active ? '#1c2e2b' : '#25242b',
+    border: `1px solid ${active ? activeColor : '#2d2c33'}`,
+    color: active ? activeColor : '#938f9e',
+    borderRadius: 10, padding: '9px 12px', fontSize: 12.5, fontWeight: 600,
     cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap',
     width: '100%', textAlign: 'left',
   };
 }
 
-const divider: CSSProperties = { height: 1, background: '#21242c', margin: '2px 0' };
+const divider: CSSProperties = { height: 1, background: '#27262d', margin: '2px 0' };
 
 // What a phone keyboard buries on its second and third pages.
 const KEYS = ['{', '}', '(', ')', ';', '=', '<', '>', '[', ']', '"', "'", '/', '&', '|', '!', '+', '-', '*', '#', ':', ',', '.', '_'];
@@ -58,8 +58,8 @@ function KeyRow({ view }: { view: EditorView | null }) {
     view.focus();
   };
   const key: CSSProperties = {
-    minWidth: 38, height: 38, flexShrink: 0, borderRadius: 9, border: '2px solid #2c313c',
-    background: '#1b1e26', color: '#e8eaf0', fontSize: 15, fontWeight: 700,
+    minWidth: 38, height: 38, flexShrink: 0, borderRadius: 9, border: '1px solid #2d2c33',
+    background: '#25242b', color: '#e6e4ec', fontSize: 15, fontWeight: 600,
     fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", cursor: 'pointer', padding: '0 8px',
     display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
   };
@@ -199,36 +199,36 @@ export default function SketchPanel({
   };
 
   const chevron: CSSProperties = {
-    background: '#1b1e26', border: '2px solid #2c313c', color: '#9aa1ad',
-    borderRadius: 10, cursor: 'pointer', fontFamily: 'inherit', fontWeight: 800,
+    background: '#25242b', border: '1px solid #2d2c33', color: '#938f9e',
+    borderRadius: 10, cursor: 'pointer', fontFamily: 'inherit', fontWeight: 600,
     fontSize: 13, padding: '8px 10px', lineHeight: 1, flexShrink: 0,
   };
 
-  const errLine = err && <div style={{ marginBottom: 10, color: '#ef7a6e', fontSize: 12.5, fontWeight: 600 }}>{err}</div>;
+  const errLine = err && <div style={{ marginBottom: 10, color: '#f08a7a', fontSize: 12.5, fontWeight: 600 }}>{err}</div>;
   const syncBanner = syncAvailable && mode === 'managed' && (
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 10, padding: '10px 14px', borderRadius: 10, background: 'rgba(167,139,250,0.10)', border: '2px solid #3a3358' }}>
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 10, padding: '10px 14px', borderRadius: 10, background: 'rgba(177,151,252,0.10)', border: '1px solid #3a3358' }}>
       <span style={{ fontSize: 12.5, color: '#cdc4f0' }}>Components changed since this file was last synced. Sync inserts the new code without touching your edits.</span>
-      <button onClick={doSync} disabled={syncing} style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 9, padding: '7px 14px', fontSize: 12.5, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}>{syncing ? 'Syncing…' : 'Sync now'}</button>
+      <button onClick={doSync} disabled={syncing} style={{ background: '#b197fc', color: '#16141c', border: 'none', borderRadius: 9, padding: '7px 14px', fontSize: 12.5, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}>{syncing ? 'Syncing…' : 'Sync now'}</button>
     </div>
   );
   const modeChip = (
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
       <span style={{
-        fontSize: 10, fontWeight: 800, letterSpacing: 0.3, textTransform: 'uppercase',
+        fontSize: 10, fontWeight: 600, letterSpacing: 0.3, textTransform: 'uppercase',
         padding: '3px 7px', borderRadius: 6,
         background: mode === 'custom' ? 'rgba(251,191,36,0.14)' : 'rgba(94,208,197,0.13)',
         color: mode === 'custom' ? '#fbbf24' : '#5ed0c5',
       }}>{mode}</span>
-      {dirty && <span style={{ fontSize: 11, color: '#fbbf24', fontWeight: 700 }}>● unsaved</span>}
+      {dirty && <span style={{ fontSize: 11, color: '#fbbf24', fontWeight: 600 }}>● unsaved</span>}
     </div>
   );
   const boardPicker = boards.length > 0 && (
     <label style={{ display: 'block', marginTop: 2 }}>
-      <span style={{ display: 'block', fontSize: 10.5, color: '#6f7787', fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.3, marginBottom: 4 }}>Board</span>
+      <span style={{ display: 'block', fontSize: 10.5, color: '#6a6775', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.3, marginBottom: 4 }}>Board</span>
       <select
         value={board}
         onChange={e => changeBoard(e.target.value)}
-        style={{ width: '100%', background: '#1b1e26', border: '2px solid #2c313c', color: '#c6cad4', borderRadius: 10, padding: '8px 10px', fontSize: isWide ? 12.5 : 15, fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer' }}
+        style={{ width: '100%', background: '#25242b', border: '1px solid #2d2c33', color: '#c4c1cc', borderRadius: 10, padding: '8px 10px', fontSize: isWide ? 12.5 : 15, fontWeight: 600, fontFamily: 'inherit', cursor: 'pointer' }}
       >
         {boards.map(b => <option key={b.id} value={b.id}>{b.label}</option>)}
       </select>
@@ -238,7 +238,7 @@ export default function SketchPanel({
   if (!isWide) {
     const seg = (active: boolean): CSSProperties => ({
       padding: '8px 16px', borderRadius: 9, border: 'none', cursor: 'pointer', fontFamily: 'inherit',
-      fontSize: 13.5, fontWeight: 800, background: active ? '#2c313c' : 'transparent', color: active ? '#fff' : '#8a919d',
+      fontSize: 13.5, fontWeight: 600, background: active ? '#2d2c33' : 'transparent', color: active ? '#fff' : '#938f9e',
     });
     const big: CSSProperties = { ...railBtn(false), padding: '13px 14px', fontSize: 14.5 };
     return (
@@ -246,11 +246,11 @@ export default function SketchPanel({
         {errLine}
         {syncBanner}
         {railTop && (
-          <div style={{ padding: 12, borderRadius: 12, border: '2px solid #21242c', background: '#131720', marginBottom: 10 }}>{railTop}</div>
+          <div style={{ padding: 12, borderRadius: 12, border: '1px solid #27262d', background: '#131720', marginBottom: 10 }}>{railTop}</div>
         )}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
           {onToggleDebug && (
-            <div role="tablist" style={{ display: 'flex', padding: 3, borderRadius: 12, background: '#1b1e26', border: '2px solid #2c313c' }}>
+            <div role="tablist" style={{ display: 'flex', padding: 3, borderRadius: 12, background: '#25242b', border: '1px solid #2d2c33' }}>
               <button role="tab" aria-selected={!showDebug} onClick={() => showDebug && onToggleDebug()} style={seg(!showDebug)}>Code</button>
               <button role="tab" aria-selected={!!showDebug} onClick={() => !showDebug && onToggleDebug()} style={seg(!!showDebug)}>Log</button>
             </div>
@@ -260,8 +260,8 @@ export default function SketchPanel({
             onClick={doSave}
             disabled={!dirty || saving}
             style={{
-              background: dirty && !saving ? '#a78bfa' : '#2a2e38', color: dirty && !saving ? '#16181f' : '#6f7787',
-              border: 'none', borderRadius: 10, padding: '10px 16px', fontSize: 13.5, fontWeight: 800,
+              background: dirty && !saving ? '#b197fc' : '#2a2e38', color: dirty && !saving ? '#16141c' : '#6a6775',
+              border: 'none', borderRadius: 10, padding: '10px 16px', fontSize: 13.5, fontWeight: 600,
               cursor: dirty && !saving ? 'pointer' : 'default', fontFamily: 'inherit',
             }}
           >{saving ? 'Saving…' : dirty ? 'Save' : 'Saved'}</button>
@@ -271,10 +271,10 @@ export default function SketchPanel({
         </div>
 
         {!showDebug && (loading ? (
-          <div style={{ padding: 40, textAlign: 'center', color: '#6f7787', fontSize: 13, border: '2px solid #21242c', borderRadius: 12 }}>Loading source…</div>
+          <div style={{ padding: 40, textAlign: 'center', color: '#6a6775', fontSize: 13, border: '1px solid #27262d', borderRadius: 12 }}>Loading source…</div>
         ) : (
           <>
-            <div style={{ border: '2px solid #21242c', borderRadius: 12, overflow: 'hidden' }}>
+            <div style={{ border: '1px solid #27262d', borderRadius: 12, overflow: 'hidden' }}>
               <SketchEditor
                 value={source}
                 onChange={setSource}
@@ -300,8 +300,8 @@ export default function SketchPanel({
             )}
             <button onClick={doCopy} style={{ ...big, ...(copied ? railBtn(true) : {}), padding: '13px 14px', fontSize: 14.5 }}>{copied ? 'Copied' : 'Copy the whole file'}</button>
             {boardPicker}
-            <button onClick={toggleVim} style={{ ...railBtn(vim, '#a78bfa'), padding: '13px 14px', fontSize: 14.5 }}>Vim keys {vim ? 'on' : 'off'}</button>
-            <div style={{ fontSize: 12, color: '#6f7787', lineHeight: 1.5 }}>
+            <button onClick={toggleVim} style={{ ...railBtn(vim, '#b197fc'), padding: '13px 14px', fontSize: 14.5 }}>Vim keys {vim ? 'on' : 'off'}</button>
+            <div style={{ fontSize: 12, color: '#6a6775', lineHeight: 1.5 }}>
               {mode === 'managed'
                 ? 'Tinted lines are auto-generated. Edit anything — adding a component inserts its code without touching your edits.'
                 : 'Custom mode: you own the whole file. Adding components no longer inserts code automatically.'}
@@ -322,9 +322,9 @@ export default function SketchPanel({
         {/* ── Main panel: the editor ─────────────────────────────────────── */}
         <div style={{ flex: 1, minWidth: 0 }}>
           {loading ? (
-            <div style={{ padding: 40, textAlign: 'center', color: '#6f7787', fontSize: 13, border: '2px solid #21242c', borderRadius: 12 }}>Loading source…</div>
+            <div style={{ padding: 40, textAlign: 'center', color: '#6a6775', fontSize: 13, border: '1px solid #27262d', borderRadius: 12 }}>Loading source…</div>
           ) : (
-            <div style={{ border: '2px solid #21242c', borderRadius: 12, overflow: 'hidden' }}>
+            <div style={{ border: '1px solid #27262d', borderRadius: 12, overflow: 'hidden' }}>
               <SketchEditor
                 value={source}
                 onChange={setSource}
@@ -344,9 +344,9 @@ export default function SketchPanel({
 
         {/* ── Collapsible action rail ────────────────────────────────────── */}
         {railOpen ? (
-          <aside style={{ width: RAIL_WIDTH, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 8, padding: 12, borderRadius: 12, border: '2px solid #21242c', background: '#131720' }}>
+          <aside style={{ width: RAIL_WIDTH, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 8, padding: 12, borderRadius: 12, border: '1px solid #27262d', background: '#131720' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <span style={{ fontSize: 12.5, color: '#c6cad4', fontWeight: 700 }}>Actions</span>
+              <span style={{ fontSize: 12.5, color: '#c4c1cc', fontWeight: 600 }}>Actions</span>
               <button onClick={toggleRail} style={chevron} title="Collapse panel" aria-label="Collapse panel">›</button>
             </div>
 
@@ -363,9 +363,9 @@ export default function SketchPanel({
               onClick={doSave}
               disabled={!dirty || saving}
               style={{
-                background: dirty && !saving ? '#a78bfa' : '#2a2e38',
-                color: dirty && !saving ? '#16181f' : '#6f7787',
-                border: 'none', borderRadius: 10, padding: '10px 12px', fontSize: 13, fontWeight: 800,
+                background: dirty && !saving ? '#b197fc' : '#2a2e38',
+                color: dirty && !saving ? '#16141c' : '#6a6775',
+                border: 'none', borderRadius: 10, padding: '10px 12px', fontSize: 13, fontWeight: 600,
                 cursor: dirty && !saving ? 'pointer' : 'not-allowed', fontFamily: 'inherit', width: '100%',
               }}
             >{saving ? 'Saving…' : 'Save'}</button>
@@ -382,7 +382,7 @@ export default function SketchPanel({
 
             <div style={divider} />
 
-            <button onClick={toggleVim} style={railBtn(vim, '#a78bfa')}>Vim {vim ? 'on' : 'off'}</button>
+            <button onClick={toggleVim} style={railBtn(vim, '#b197fc')}>Vim {vim ? 'on' : 'off'}</button>
             {onToggleDebug && (
               <button onClick={onToggleDebug} style={railBtn(!!showDebug)}>Debug</button>
             )}

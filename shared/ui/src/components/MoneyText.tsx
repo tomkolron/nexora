@@ -9,7 +9,7 @@ type MoneyTextProps = {
 
 export default function MoneyText({ amount, symbol, fontSize, mobileFontSize }: MoneyTextProps) {return(
     <Text 
-        fontWeight="bold" 
+        fontWeight="semibold" 
         color={amount >= 0 ? 'green.500' : 'red.500'} 
         fontSize={useBreakpointValue({ base: mobileFontSize, lg: fontSize })}
         fontFamily="mono"

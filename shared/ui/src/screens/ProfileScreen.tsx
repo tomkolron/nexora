@@ -16,34 +16,34 @@ import {
 import { mutate } from 'swr';
 import { PASSWORD_MAX_LENGTH, passwordProblem } from '../lib/passwordPolicy';
 
-const font = 'var(--font-manrope, system-ui, sans-serif)';
+const font = 'var(--font-onest, system-ui, sans-serif)';
 
 const card: CSSProperties = {
-  border: '2px solid #21242c', borderRadius: 16, background: '#15171d',
+  border: '1px solid #27262d', borderRadius: 16, background: '#1c1b21',
   padding: 20, display: 'flex', flexDirection: 'column', gap: 14,
 };
 const sectionTitle: CSSProperties = {
-  margin: 0, fontSize: 11, fontWeight: 800, letterSpacing: '0.12em',
-  color: '#565e6c', textTransform: 'uppercase',
+  margin: 0, fontSize: 11, fontWeight: 600, letterSpacing: '0.12em',
+  color: '#6a6775', textTransform: 'uppercase',
 };
-const label: CSSProperties = { fontSize: 13, fontWeight: 700, color: '#c6cad4' };
+const label: CSSProperties = { fontSize: 13, fontWeight: 600, color: '#c4c1cc' };
 const input: CSSProperties = {
   width: '100%', boxSizing: 'border-box', padding: '11px 13px', borderRadius: 12,
-  border: '2px solid #2c313c', background: '#0e0f13', color: '#e8eaf0',
+  border: '1px solid #2d2c33', background: '#151419', color: '#e6e4ec',
   fontSize: 15, fontFamily: font, outline: 'none',
 };
 const button = (variant: 'primary' | 'ghost' | 'danger' = 'ghost'): CSSProperties => ({
-  padding: '10px 16px', borderRadius: 12, fontSize: 14, fontWeight: 800, fontFamily: font,
+  padding: '10px 16px', borderRadius: 12, fontSize: 14, fontWeight: 600, fontFamily: font,
   cursor: 'pointer', whiteSpace: 'nowrap',
   ...(variant === 'primary'
-    ? { border: '2px solid #a78bfa', background: '#7c5cf0', color: '#fff' }
+    ? { border: '1px solid #b197fc', background: '#7c5cf0', color: '#fff' }
     : variant === 'danger'
-      ? { border: '2px solid rgba(239,122,110,0.45)', background: '#1b1217', color: '#ef7a6e' }
-      : { border: '2px solid #2c313c', background: '#15171d', color: '#e8eaf0' }),
+      ? { border: '1px solid rgba(240,138,122,0.45)', background: '#1b1217', color: '#f08a7a' }
+      : { border: '1px solid #2d2c33', background: '#1c1b21', color: '#e6e4ec' }),
 });
 
 function Notice({ kind, children }: { kind: 'error' | 'success' | 'info'; children: ReactNode }) {
-  const color = kind === 'error' ? '#f87171' : kind === 'success' ? '#62d580' : '#9aa1ad';
+  const color = kind === 'error' ? '#f87171' : kind === 'success' ? '#62d580' : '#938f9e';
   return (
     <p role={kind === 'error' ? 'alert' : 'status'} style={{ margin: 0, fontSize: 13, lineHeight: 1.45, color }}>
       {children}
@@ -67,9 +67,9 @@ function Avatar({ user, size = 64 }: { user: User; size?: number }) {
   return (
     <div aria-hidden style={{
       width: size, height: size, borderRadius: '50%', flexShrink: 0,
-      background: 'rgba(167,139,250,0.16)', color: '#a78bfa',
+      background: 'rgba(177,151,252,0.16)', color: '#b197fc',
       display: 'flex', alignItems: 'center', justifyContent: 'center',
-      fontSize: size * 0.42, fontWeight: 800,
+      fontSize: size * 0.42, fontWeight: 600,
     }}>
       {initial}
     </div>
@@ -182,7 +182,7 @@ function PasswordForm({ user }: { user: User }) {
         />
         <PasswordPolicy password={next} email={user.email} />
       </div>
-      <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#9aa1ad', cursor: 'pointer' }}>
+      <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#938f9e', cursor: 'pointer' }}>
         <input type="checkbox" checked={show} onChange={e => setShow(e.target.checked)} />
         Show passwords
       </label>
@@ -206,11 +206,11 @@ function MethodRow({ title, detail, action }: { title: string; detail: string; a
   return (
     <div style={{
       display: 'flex', alignItems: 'center', gap: 12, justifyContent: 'space-between',
-      padding: '12px 14px', border: '2px solid #21242c', borderRadius: 12, background: '#12141a',
+      padding: '12px 14px', border: '1px solid #27262d', borderRadius: 12, background: '#12141a',
     }}>
       <div style={{ minWidth: 0 }}>
-        <div style={{ fontSize: 14, fontWeight: 800, color: '#e8eaf0' }}>{title}</div>
-        <div style={{ fontSize: 13, color: '#9aa1ad' }}>{detail}</div>
+        <div style={{ fontSize: 14, fontWeight: 600, color: '#e6e4ec' }}>{title}</div>
+        <div style={{ fontSize: 13, color: '#938f9e' }}>{detail}</div>
       </div>
       {action}
     </div>
@@ -346,7 +346,7 @@ export default function ProfileScreen() {
   return (
     <div
       style={{
-        background: '#0e0f13', width: '100%', fontFamily: font,
+        background: '#151419', width: '100%', fontFamily: font,
         ...(isWide
           ? { minHeight: '100dvh' }
           : { height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }),
@@ -361,18 +361,18 @@ export default function ProfileScreen() {
             ? '28px 24px 48px'
             : 'calc(26px + env(safe-area-inset-top, 0px)) 16px calc(28px + env(safe-area-inset-bottom, 0px))',
         }}>
-          <h1 style={{ fontSize: isWide ? 22 : 19, fontWeight: 800, color: '#fff', margin: 0 }}>Profile</h1>
+          <h1 style={{ fontSize: isWide ? 22 : 19, fontWeight: 600, color: '#fff', margin: 0 }}>Profile</h1>
 
           {isLoading || !user ? (
-            <p style={{ color: '#6f7787', margin: 0 }}>Loading…</p>
+            <p style={{ color: '#6a6775', margin: 0 }}>Loading…</p>
           ) : (
             <>
               <section style={{ ...card, flexDirection: 'row', alignItems: 'center', gap: 16 }}>
                 <Avatar user={user} />
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 18, fontWeight: 800, color: '#fff', overflowWrap: 'anywhere' }}>{user.name}</div>
-                  <div style={{ fontSize: 14, color: '#9aa1ad', overflowWrap: 'anywhere' }}>{user.email}</div>
-                  {since && <div style={{ fontSize: 12.5, color: '#6f7787', marginTop: 2 }}>Member since {since}</div>}
+                  <div style={{ fontSize: 18, fontWeight: 600, color: '#fff', overflowWrap: 'anywhere' }}>{user.name}</div>
+                  <div style={{ fontSize: 14, color: '#938f9e', overflowWrap: 'anywhere' }}>{user.email}</div>
+                  {since && <div style={{ fontSize: 12.5, color: '#6a6775', marginTop: 2 }}>Member since {since}</div>}
                 </div>
               </section>
 
@@ -381,7 +381,7 @@ export default function ProfileScreen() {
                 <NameForm user={user} />
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <span style={label}>Email</span>
-                  <span style={{ fontSize: 15, color: '#9aa1ad', overflowWrap: 'anywhere' }}>{user.email}</span>
+                  <span style={{ fontSize: 15, color: '#938f9e', overflowWrap: 'anywhere' }}>{user.email}</span>
                 </div>
               </section>
 

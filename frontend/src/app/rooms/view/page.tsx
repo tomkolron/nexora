@@ -39,7 +39,7 @@ function slugify(s: string) {
 type GaugePreset = 'percentage' | 'temperature' | 'range';
 
 // Accent palette from the edit-layout handoff.
-const ACCENT_PALETTE = ['#a78bfa', '#7aa2f7', '#5ed0c5', '#6bd089', '#e3b341', '#ef7a6e', '#e08bb8'];
+const ACCENT_PALETTE = ['#b197fc', '#7aa2f7', '#5ed0c5', '#7ccf9a', '#e3b341', '#f08a7a', '#e08bb8'];
 const CONTROLLABLE: ComponentType[] = ['toggle', 'ac', 'tv', 'dimmer'];
 // Types whose commands go to a single `<topic_suffix>_cmd` topic (mirrors DeviceWidget).
 const SIMPLE_CMD_TYPES: ComponentType[] = ['toggle', 'dimmer', 'rgb'];
@@ -47,7 +47,7 @@ const SIMPLE_CMD_TYPES: ComponentType[] = ['toggle', 'dimmer', 'rgb'];
 
 function rgba16(hex: string): string {
   const m = hex.match(/^#([0-9a-f]{6})$/i);
-  if (!m) return 'rgba(167,139,250,0.16)';
+  if (!m) return 'rgba(177,151,252,0.16)';
   const n = parseInt(m[1], 16);
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},0.16)`;
 }
@@ -85,7 +85,7 @@ const defaultForm = {
   gaugePreset: 'percentage' as GaugePreset,
   tempScale: 'C' as 'C' | 'F',
   rangeMin: '0', rangeMax: '100', rangeUnit: '',
-  color: '#a78bfa',
+  color: '#b197fc',
   trackHistory: false as boolean,
   // AC
   acProtocol: 'ir' as AcProtocol,
@@ -165,7 +165,7 @@ function buildConfig(form: typeof defaultForm) {
 function GripIcon() {
   return (
     <svg width={16} height={16} viewBox="0 0 16 16" aria-hidden style={{ display: 'block' }}>
-      <g fill="#565e6c">
+      <g fill="#6a6775">
         {[4, 8, 12].map(y => (
           <g key={y}><circle cx={6} cy={y} r={1.55} /><circle cx={10} cy={y} r={1.55} /></g>
         ))}
@@ -198,10 +198,10 @@ function IconTile({ type, on, color, size }: { type: ComponentType; on: boolean;
   return (
     <span style={{
       width: size, height: size, borderRadius: size >= 36 ? 10 : 9, flexShrink: 0,
-      background: on ? color : '#23262f', display: 'flex', alignItems: 'center', justifyContent: 'center',
+      background: on ? color : '#27262d', display: 'flex', alignItems: 'center', justifyContent: 'center',
       transition: 'background 0.18s ease',
     }}>
-      <TypeGlyph type={type} stroke={on ? '#16181f' : '#7b8290'} size={Math.round(size * 0.56)} />
+      <TypeGlyph type={type} stroke={on ? '#16141c' : '#85818e'} size={Math.round(size * 0.56)} />
     </span>
   );
 }
@@ -209,8 +209,8 @@ function IconTile({ type, on, color, size }: { type: ComponentType; on: boolean;
 function DeviceChip({ name }: { name: string }) {
   return (
     <span style={{
-      display: 'inline-block', fontSize: 10.5, fontWeight: 700, letterSpacing: '0.04em',
-      color: '#8a919d', background: '#22252e', borderRadius: 5, padding: '2px 7px',
+      display: 'inline-block', fontSize: 10.5, fontWeight: 600, letterSpacing: '0.04em',
+      color: '#938f9e', background: '#22252e', borderRadius: 5, padding: '2px 7px',
       maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'bottom',
     }}>{name}</span>
   );
@@ -219,7 +219,7 @@ function DeviceChip({ name }: { name: string }) {
 function TypeBadge({ type, color }: { type: ComponentType; color: string }) {
   return (
     <span style={{
-      display: 'inline-block', fontSize: 10.5, fontWeight: 800, letterSpacing: '0.08em',
+      display: 'inline-block', fontSize: 10.5, fontWeight: 600, letterSpacing: '0.08em',
       color, background: rgba16(color), borderRadius: 5, padding: '2px 7px',
     }}>{type.toUpperCase()}</span>
   );
@@ -229,7 +229,7 @@ function TogglePill({ on, color }: { on: boolean; color: string }) {
   return (
     <span style={{
       width: 46, height: 26, borderRadius: 999, flexShrink: 0, display: 'block',
-      background: on ? color : '#373d49', position: 'relative', transition: 'background 0.18s ease',
+      background: on ? color : '#34333b', position: 'relative', transition: 'background 0.18s ease',
     }}>
       <span style={{
         position: 'absolute', width: 20, height: 20, borderRadius: '50%', background: '#fff',
@@ -241,7 +241,7 @@ function TogglePill({ on, color }: { on: boolean; color: string }) {
 
 function smallBtnStyle(size: number): React.CSSProperties {
   return {
-    width: size, height: size, borderRadius: 9, border: '2px solid #2c313c', background: '#1b1e26',
+    width: size, height: size, borderRadius: 9, border: '1px solid #2d2c33', background: '#25242b',
     display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
     flexShrink: 0, fontFamily: 'inherit', padding: 0,
   };
@@ -263,14 +263,14 @@ function PhoneRow({ c, color, tileOn, deviceName, onGear, onRemove, onPersist }:
       as="div"
       style={{
         listStyle: 'none', display: 'flex', alignItems: 'center', gap: 10, padding: '10px 11px',
-        borderRadius: 13, background: '#15171d', cursor: 'grab',
-        border: dragging ? `2px dashed ${color}` : '2px solid #2c313c', opacity: dragging ? 0.5 : 1,
+        borderRadius: 13, background: '#1c1b21', cursor: 'grab',
+        border: dragging ? `1px dashed ${color}` : '1px solid #2d2c33', opacity: dragging ? 0.5 : 1,
       }}
     >
       <span style={{ flexShrink: 0, display: 'flex' }} aria-hidden><GripIcon /></span>
       <IconTile type={c.component_type} on={tileOn} color={color} size={32} />
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
-        <span style={{ fontSize: 14, fontWeight: 800, color: '#f4f5f8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.label}</span>
+        <span style={{ fontSize: 14, fontWeight: 600, color: '#f4f2f8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.label}</span>
         <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           <TypeBadge type={c.component_type} color={color} />
           {deviceName && <DeviceChip name={deviceName} />}
@@ -385,7 +385,7 @@ function RoomPageContent() {
   const [editingName, setEditingName] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<EditDraftState>({
-    label: '', type: 'toggle', color: '#a78bfa', deviceId: '', pin: '', activeLow: false, sensorType: 'analog',
+    label: '', type: 'toggle', color: '#b197fc', deviceId: '', pin: '', activeLow: false, sensorType: 'analog',
     sdaPin: '', sclPin: '', shtc3Output: 'temperature',
     acProtocol: 'ir', auxEmail: '', auxPassword: '', auxRegion: 'usa',
     tvProtocol: 'ir', lgTvIp: '', lgTvPort: '3001', lgTvMac: '', lgTvKey: '',
@@ -928,7 +928,7 @@ function RoomPageContent() {
   };
 
   if (!data) {
-    return <div style={{ background: '#0e0f13', minHeight: '100dvh', padding: 22, color: '#6f7787' }}>Loading…</div>;
+    return <div style={{ background: '#151419', minHeight: '100dvh', padding: 22, color: '#6a6775' }}>Loading…</div>;
   }
 
   const byId = new Map(data.components.map(c => [c.id, c] as const));
@@ -980,11 +980,11 @@ function RoomPageContent() {
   const onlinePill = (
     <span style={{
       display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 10px', borderRadius: 999,
-      fontSize: 11, fontWeight: 800, letterSpacing: '0.06em',
-      background: isUpdating ? 'rgba(234,179,8,0.12)' : (deviceOnline ? 'rgba(167,139,250,0.16)' : '#1b1e26'),
-      color: isUpdating ? '#fbbf24' : (deviceOnline ? '#c4b5fd' : '#8a919d'),
+      fontSize: 11, fontWeight: 600, letterSpacing: '0.06em',
+      background: isUpdating ? 'rgba(234,179,8,0.12)' : (deviceOnline ? 'rgba(177,151,252,0.16)' : '#25242b'),
+      color: isUpdating ? '#fbbf24' : (deviceOnline ? '#b197fc' : '#938f9e'),
     }}>
-      <span className={roomConnecting ? 'nx-pulse' : undefined} style={{ width: 7, height: 7, borderRadius: '50%', background: isUpdating ? '#fbbf24' : (deviceOnline || roomConnecting ? '#a78bfa' : '#6f7787') }} />
+      <span className={roomConnecting ? 'nx-pulse' : undefined} style={{ width: 7, height: 7, borderRadius: '50%', background: isUpdating ? '#fbbf24' : (deviceOnline || roomConnecting ? '#b197fc' : '#6a6775') }} />
       {isUpdating
         ? (isWide ? 'DEVICE UPDATING' : 'UPDATING')
         : (isWide && !multiDevice && !roomConnecting ? `DEVICE ${onlineText}` : onlineText)
@@ -1001,23 +1001,23 @@ function RoomPageContent() {
           onKeyDown={e => e.key === 'Enter' && saveName()}
           autoFocus
           style={{
-            background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 10, padding: '6px 10px',
-            color: '#fff', fontSize: isWide ? 18 : 16, fontWeight: 800, fontFamily: 'inherit', outline: 'none', width: 200,
+            background: '#25242b', border: '1px solid #2d2c33', borderRadius: 10, padding: '6px 10px',
+            color: '#fff', fontSize: isWide ? 18 : 16, fontWeight: 600, fontFamily: 'inherit', outline: 'none', width: 200,
           }}
         />
-        <button onClick={saveName} style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 9, padding: '6px 12px', fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit' }}>Save</button>
-        <button onClick={() => { setEditingName(false); setRoomName(data.template.name); }} style={{ background: 'transparent', border: 'none', color: '#7b8290', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>Cancel</button>
+        <button onClick={saveName} style={{ background: '#b197fc', color: '#16141c', border: 'none', borderRadius: 9, padding: '6px 12px', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>Save</button>
+        <button onClick={() => { setEditingName(false); setRoomName(data.template.name); }} style={{ background: 'transparent', border: 'none', color: '#85818e', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>Cancel</button>
       </div>
     ) : (
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-        <span style={{ fontSize: isWide ? 20 : 19, fontWeight: 800, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{data.template.name}</span>
+        <span style={{ fontSize: isWide ? 20 : 19, fontWeight: 600, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{data.template.name}</span>
         <IconButton icon={EditIcon} label="Rename room" size={30} onClick={() => setEditingName(true)} />
       </div>
     )
   );
 
   const tabBar = (
-    <div style={{ display: 'flex', gap: 26, padding: isWide ? '0 22px' : '0 16px', borderBottom: '2px solid #21242c' }}>
+    <div style={{ display: 'flex', gap: 26, padding: isWide ? '0 22px' : '0 16px', borderBottom: '1px solid #27262d' }}>
       {([['layout', 'Edit layout'], ['devices', 'Devices']] as const).map(([key, label]) => {
         const active = tab === key;
         return (
@@ -1026,9 +1026,9 @@ function RoomPageContent() {
             onClick={() => setTab(key)}
             style={{
               background: 'transparent', border: 'none', cursor: 'pointer', fontFamily: 'inherit',
-              fontSize: isWide ? 14 : 13, fontWeight: 800, padding: isWide ? '14px 0' : '11px 0',
+              fontSize: isWide ? 14 : 13, fontWeight: 600, padding: isWide ? '14px 0' : '11px 0',
               color: active ? '#fff' : '#6b7280',
-              borderBottom: `3px solid ${active ? '#a78bfa' : 'transparent'}`, marginBottom: -2,
+              borderBottom: `3px solid ${active ? '#b197fc' : 'transparent'}`, marginBottom: -2,
             }}
           >{label}</button>
         );
@@ -1037,7 +1037,7 @@ function RoomPageContent() {
   );
 
   const deviceCardStyle: React.CSSProperties = {
-    background: '#15171d', border: '2px solid #2c313c', borderRadius: 14,
+    background: '#1c1b21', border: '1px solid #2d2c33', borderRadius: 14,
     padding: 16, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 14,
   };
 
@@ -1060,8 +1060,8 @@ function RoomPageContent() {
         onDragEnter={() => onDragEnter(c.id)}
         onDragOver={e => e.preventDefault()}
         style={{
-          background: '#15171d', borderRadius: 14, padding: '13px 14px', cursor: 'grab',
-          border: isDragging ? `2px dashed ${color}` : '2px solid #2c313c',
+          background: '#1c1b21', borderRadius: 14, padding: '13px 14px', cursor: 'grab',
+          border: isDragging ? `1px dashed ${color}` : '1px solid #2d2c33',
           opacity: isDragging ? 0.5 : 1, display: 'flex', flexDirection: 'column',
         }}
       >
@@ -1073,11 +1073,11 @@ function RoomPageContent() {
         </div>
         <div style={{
           display: 'flex', alignItems: 'center', gap: 12, marginTop: 13,
-          background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 11, padding: '12px 13px',
+          background: '#25242b', border: '1px solid #2d2c33', borderRadius: 11, padding: '12px 13px',
         }}>
           <IconTile type={c.component_type} on={tileOn} color={color} size={36} />
           <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ fontSize: 15, fontWeight: 800, color: '#f4f5f8', lineHeight: 1.2 }}>{c.label}</span>
+            <span style={{ fontSize: 15, fontWeight: 600, color: '#f4f2f8', lineHeight: 1.2 }}>{c.label}</span>
             <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <TypeBadge type={c.component_type} color={color} />
               {multiDevice && deviceFor(c) && <DeviceChip name={deviceFor(c)!.name} />}
@@ -1094,7 +1094,7 @@ function RoomPageContent() {
               <TogglePill on={on} color={color} />
             </button>
           ) : (
-            <span style={{ fontSize: 14, fontWeight: 800, color, marginLeft: 4 }}>{getState(c, c.topic_suffix) ?? '—'}</span>
+            <span style={{ fontSize: 14, fontWeight: 600, color, marginLeft: 4 }}>{getState(c, c.topic_suffix) ?? '—'}</span>
           )}
         </div>
       </div>
@@ -1107,22 +1107,22 @@ function RoomPageContent() {
       <div
         key={c.id}
         style={{
-          background: '#15171d', borderRadius: 14, padding: '13px 14px',
-          border: `2px dashed ${color}`, opacity: 0.85, display: 'flex', flexDirection: 'column',
+          background: '#1c1b21', borderRadius: 14, padding: '13px 14px',
+          border: `1px dashed ${color}`, opacity: 0.85, display: 'flex', flexDirection: 'column',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
           <span style={{ flex: 1 }} />
-          <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.08em', color: '#e3b341', background: 'rgba(227,179,65,0.13)', borderRadius: 5, padding: '2px 7px' }}>PENDING</span>
+          <span style={{ fontSize: 10, fontWeight: 600, letterSpacing: '0.08em', color: '#e3b341', background: 'rgba(227,179,65,0.13)', borderRadius: 5, padding: '2px 7px' }}>PENDING</span>
           <IconButton icon={TrashIcon} label="Remove component" tone="danger" size={30} onClick={() => handleDeleteComponent(c.id)} />
         </div>
         <div style={{
           display: 'flex', alignItems: 'center', gap: 12, marginTop: 13,
-          background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 11, padding: '12px 13px',
+          background: '#25242b', border: '1px solid #2d2c33', borderRadius: 11, padding: '12px 13px',
         }}>
           <IconTile type={c.component_type} on={false} color={color} size={36} />
           <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ fontSize: 15, fontWeight: 800, color: '#f4f5f8', lineHeight: 1.2 }}>{c.label}</span>
+            <span style={{ fontSize: 15, fontWeight: 600, color: '#f4f2f8', lineHeight: 1.2 }}>{c.label}</span>
             <span><TypeBadge type={c.component_type} color={color} /></span>
           </div>
         </div>
@@ -1137,15 +1137,15 @@ function RoomPageContent() {
         key={c.id}
         style={{
           listStyle: 'none', display: 'flex', alignItems: 'center', gap: 10, padding: '10px 11px',
-          borderRadius: 13, background: '#15171d', border: `2px dashed ${color}`, opacity: 0.85,
+          borderRadius: 13, background: '#1c1b21', border: `1px dashed ${color}`, opacity: 0.85,
         }}
       >
         <IconTile type={c.component_type} on={false} color={color} size={32} />
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
-          <span style={{ fontSize: 14, fontWeight: 800, color: '#f4f5f8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.label}</span>
+          <span style={{ fontSize: 14, fontWeight: 600, color: '#f4f2f8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.label}</span>
           <span><TypeBadge type={c.component_type} color={color} /></span>
         </div>
-        <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.08em', color: '#e3b341', background: 'rgba(227,179,65,0.13)', borderRadius: 5, padding: '2px 7px' }}>PENDING</span>
+        <span style={{ fontSize: 10, fontWeight: 600, letterSpacing: '0.08em', color: '#e3b341', background: 'rgba(227,179,65,0.13)', borderRadius: 5, padding: '2px 7px' }}>PENDING</span>
         <IconButton icon={TrashIcon} label="Remove component" tone="danger" size={32} onClick={() => handleDeleteComponent(c.id)} />
       </div>
     );
@@ -1195,14 +1195,14 @@ function RoomPageContent() {
         }}
         onDragOver={e => e.preventDefault()}
         style={{
-          background: '#15171d', borderRadius: 14, padding: '13px 14px', cursor: 'grab',
-          border: isDragging ? '2px dashed #7aa2f7' : '2px solid #2c313c',
+          background: '#1c1b21', borderRadius: 14, padding: '13px 14px', cursor: 'grab',
+          border: isDragging ? '1px dashed #7aa2f7' : '1px solid #2d2c33',
           opacity: isDragging ? 0.5 : 1, display: 'flex', flexDirection: 'column',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 10 }}>
           <span style={{ display: 'flex', flexShrink: 0 }} aria-hidden><GripIcon /></span>
-          <span style={{ flex: 1, fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', color: '#565e6c' }}>INTEGRATION</span>
+          <span style={{ flex: 1, fontSize: 11, fontWeight: 600, letterSpacing: '0.08em', color: '#6a6775' }}>INTEGRATION</span>
           <IconButton icon={UnplugIcon} label="Detach from room" size={30} onClick={() => handleDetach(dev)} stopPropagation />
         </div>
         <IntegrationDeviceTile dev={dev} effectiveState={effectiveState} onCommand={intCmd(dev)} />
@@ -1222,12 +1222,12 @@ function RoomPageContent() {
         key={key}
         as="div"
         onDragEnd={() => persistIntOrder(intOrderRef.current)}
-        style={{ listStyle: 'none', borderRadius: 13, background: '#15171d', border: '2px solid #2c313c', overflow: 'hidden' }}
+        style={{ listStyle: 'none', borderRadius: 13, background: '#1c1b21', border: '1px solid #2d2c33', overflow: 'hidden' }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 11px', cursor: 'grab' }}>
           <span style={{ flexShrink: 0, display: 'flex' }} aria-hidden><GripIcon /></span>
-          <span style={{ flex: 1, fontSize: 14, fontWeight: 800, color: '#f4f5f8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{dev.name}</span>
-          <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.06em', color: '#565e6c', flexShrink: 0 }}>{dev.device_type.toUpperCase()}</span>
+          <span style={{ flex: 1, fontSize: 14, fontWeight: 600, color: '#f4f2f8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{dev.name}</span>
+          <span style={{ fontSize: 10, fontWeight: 600, letterSpacing: '0.06em', color: '#6a6775', flexShrink: 0 }}>{dev.device_type.toUpperCase()}</span>
           <IconButton icon={UnplugIcon} label="Detach from room" size={32} onClick={() => handleDetach(dev)} stopPropagation />
         </div>
         {/* Stop pointer events on controls so slider drags don't trigger row reorder */}
@@ -1244,10 +1244,10 @@ function RoomPageContent() {
     <>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 12, marginBottom: 18 }}>
         <div>
-          <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: '0.16em', color: '#7b8290', textTransform: 'uppercase', marginBottom: 6 }}>
+          <div style={{ fontSize: 12, fontWeight: 600, letterSpacing: '0.16em', color: '#85818e', textTransform: 'uppercase', marginBottom: 6 }}>
             COMPONENTS · {totalCount}
           </div>
-          <div style={{ fontSize: 14, color: '#8a919d' }}>Drag a card to reorder. Order flows left → right, then to the next row.</div>
+          <div style={{ fontSize: 14, color: '#938f9e' }}>Drag a card to reorder. Order flows left → right, then to the next row.</div>
         </div>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(258px, 1fr))', gap: 12, alignItems: 'start' }}>
@@ -1258,7 +1258,7 @@ function RoomPageContent() {
     </>
   ) : (
     <>
-      <div style={{ fontSize: 12, color: '#7b8290', marginBottom: 12 }}>
+      <div style={{ fontSize: 12, color: '#85818e', marginBottom: 12 }}>
         Drag a row to reorder · tap the pencil to edit it.
       </div>
       <Reorder.Group
@@ -1288,7 +1288,7 @@ function RoomPageContent() {
       {pendingAddComponents.map(pendingAddPhoneRow)}
       {intOrder.length > 0 && (
         <>
-          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.12em', color: '#565e6c', textTransform: 'uppercase', margin: '14px 0 8px' }}>
+          <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: '0.12em', color: '#6a6775', textTransform: 'uppercase', margin: '14px 0 8px' }}>
             Integrations
           </div>
           <Reorder.Group
@@ -1310,8 +1310,8 @@ function RoomPageContent() {
     <div style={{ maxWidth: 820 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
         <div>
-          <div style={{ fontSize: isWide ? 18 : 16, fontWeight: 800, color: '#fff' }}>Assigned devices</div>
-          <div style={{ fontSize: 13, color: '#7b8290', marginTop: 3 }}>ESP32 devices in this room. Open one to see its status, firmware code and updates.</div>
+          <div style={{ fontSize: isWide ? 18 : 16, fontWeight: 600, color: '#fff' }}>Assigned devices</div>
+          <div style={{ fontSize: 13, color: '#85818e', marginTop: 3 }}>ESP32 devices in this room. Open one to see its status, firmware code and updates.</div>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           {roomDevices.length > 0 && (
@@ -1320,8 +1320,8 @@ function RoomPageContent() {
               disabled={otaBusy || isApplying}
               title="Rebuild every device's firmware in this room and update the ones that are online"
               style={{
-                background: 'transparent', border: '2px solid #3a4150', borderRadius: 11, padding: '8px 14px',
-                color: otaBusy || isApplying ? '#6f7787' : '#c4b5fd', fontSize: 13, fontWeight: 800,
+                background: 'transparent', border: '1px solid #3b3a43', borderRadius: 11, padding: '8px 14px',
+                color: otaBusy || isApplying ? '#6a6775' : '#b197fc', fontSize: 13, fontWeight: 600,
                 cursor: otaBusy || isApplying ? 'not-allowed' : 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap',
               }}
             >{otaBusy ? 'Updating…' : roomDevices.length > 1 ? `Update all (${roomDevices.length})` : 'Build & Update'}</button>
@@ -1330,10 +1330,10 @@ function RoomPageContent() {
       </div>
 
       {roomDevices.length === 0 ? (
-        <div style={{ border: '2px dashed #2c313c', borderRadius: 14, padding: '34px 18px', textAlign: 'center' }}>
-          <div style={{ color: '#c6cad4', fontSize: 15, fontWeight: 800, marginBottom: 6 }}>No ESP32 devices assigned</div>
-          <div style={{ color: '#7b8290', fontSize: 13, marginBottom: 16 }}>Add a new device or assign an unassigned one — the room’s components are built into its firmware.</div>
-          <button onClick={onDeviceOpen} style={{ background: '#a78bfa', color: '#16181f', border: 'none', borderRadius: 11, padding: '10px 16px', fontSize: 13, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit' }}>Add device</button>
+        <div style={{ border: '1px dashed #2d2c33', borderRadius: 14, padding: '34px 18px', textAlign: 'center' }}>
+          <div style={{ color: '#c4c1cc', fontSize: 15, fontWeight: 600, marginBottom: 6 }}>No ESP32 devices assigned</div>
+          <div style={{ color: '#85818e', fontSize: 13, marginBottom: 16 }}>Add a new device or assign an unassigned one — the room’s components are built into its firmware.</div>
+          <button onClick={onDeviceOpen} style={{ background: '#b197fc', color: '#16141c', border: 'none', borderRadius: 11, padding: '10px 16px', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>Add device</button>
         </div>
       ) : (
         <div style={{ display: 'grid', gap: 10 }}>
@@ -1345,19 +1345,19 @@ function RoomPageContent() {
                 <div style={{ minWidth: 0, flex: '1 1 220px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                     <span className={status === 'connecting' ? 'nx-pulse' : undefined} style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: DEVICE_STATUS_COLOR[status] }} />
-                    <span style={{ color: '#fff', fontSize: 15, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.name}</span>
+                    <span style={{ color: '#fff', fontSize: 15, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.name}</span>
                     {status === 'updating' && (
-                      <span style={{ color: DEVICE_STATUS_COLOR.updating, fontSize: 10.5, fontWeight: 800, flexShrink: 0 }}>UPDATING</span>
+                      <span style={{ color: DEVICE_STATUS_COLOR.updating, fontSize: 10.5, fontWeight: 600, flexShrink: 0 }}>UPDATING</span>
                     )}
                   </div>
-                  <div style={{ color: '#6f7787', fontSize: 11, fontFamily: 'monospace', marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.id}</div>
-                  <div style={{ color: '#8a919d', fontSize: 12, marginTop: 4 }}>
+                  <div style={{ color: '#6a6775', fontSize: 11, fontFamily: 'monospace', marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.id}</div>
+                  <div style={{ color: '#938f9e', fontSize: 12, marginTop: 4 }}>
                     {compCount} component{compCount === 1 ? '' : 's'} in firmware
                   </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                   {multiDevice && index === 0 && (
-                    <span title="Components without an explicit device build into this device" style={{ color: '#a78bfa', background: 'rgba(167,139,250,0.14)', borderRadius: 999, padding: '4px 9px', fontSize: 11, fontWeight: 800 }}>DEFAULT TARGET</span>
+                    <span title="Components without an explicit device build into this device" style={{ color: '#b197fc', background: 'rgba(177,151,252,0.14)', borderRadius: 999, padding: '4px 9px', fontSize: 11, fontWeight: 600 }}>DEFAULT TARGET</span>
                   )}
                   <IconButton
                     icon={EditIcon}
@@ -1379,7 +1379,7 @@ function RoomPageContent() {
 
   return (
     <div style={{
-      background: '#0e0f13', width: '100%',
+      background: '#151419', width: '100%',
       ...(isWide ? { minHeight: '100dvh' } : { height: '100dvh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }),
     }}>
       {isWide && <NavBar />}
@@ -1388,13 +1388,13 @@ function RoomPageContent() {
       <div style={{
         display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 14, flexShrink: 0,
         padding: isWide ? '15px 22px' : 'calc(13px + env(safe-area-inset-top, 0px)) 16px 12px',
-        borderBottom: '2px solid #21242c',
+        borderBottom: '1px solid #27262d',
       }}>
         {!isWide && (
           <button onClick={() => {
             if (hasPendingChanges && !confirm('You have unsaved changes. Leave without applying?')) return;
             router.push('/dashboard');
-          }} aria-label="Back to home" style={{ background: 'transparent', border: 'none', color: '#9aa1ad', fontSize: 18, cursor: 'pointer', padding: 0, flexShrink: 0 }}>←</button>
+          }} aria-label="Back to home" style={{ background: 'transparent', border: 'none', color: '#938f9e', fontSize: 18, cursor: 'pointer', padding: 0, flexShrink: 0 }}>←</button>
         )}
         {nameBlock}
         {onlinePill}
@@ -1403,7 +1403,7 @@ function RoomPageContent() {
           <button onClick={() => {
             if (hasPendingChanges && !confirm('You have unsaved changes. Leave without applying?')) return;
             router.push('/dashboard');
-          }} style={{ background: 'transparent', border: 'none', color: '#9aa1ad', fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>← Home</button>
+          }} style={{ background: 'transparent', border: 'none', color: '#938f9e', fontSize: 14, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>← Home</button>
         )}
       </div>
 
@@ -1412,15 +1412,15 @@ function RoomPageContent() {
         <div key={devId} style={{
           display: 'flex', alignItems: 'center', gap: 9, flexShrink: 0,
           padding: isWide ? '7px 22px' : '6px 16px',
-          background: run.status === 'error' ? 'rgba(239,122,110,0.07)' : 'rgba(94,208,197,0.06)',
+          background: run.status === 'error' ? 'rgba(240,138,122,0.07)' : 'rgba(94,208,197,0.06)',
           borderBottom: `1px solid ${run.status === 'error' ? '#3a1e1e' : '#1c2e2b'}`,
         }}>
           {(run.status === 'building' || run.status === 'deploying') && (
-            <span style={{ width: 12, height: 12, border: '2px solid #4a5268', borderTopColor: '#a78bfa', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.8s linear infinite', flexShrink: 0 }} />
+            <span style={{ width: 12, height: 12, border: '1px solid #4a5268', borderTopColor: '#b197fc', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.8s linear infinite', flexShrink: 0 }} />
           )}
           <span style={{
-            fontSize: 12.5, fontWeight: 700,
-            color: run.status === 'error' ? '#ef7a6e' : (run.status === 'done' || run.status === 'built') ? '#6bd089' : '#c6cad4',
+            fontSize: 12.5, fontWeight: 600,
+            color: run.status === 'error' ? '#f08a7a' : (run.status === 'done' || run.status === 'built') ? '#7ccf9a' : '#c4c1cc',
           }}>
             {multiDevice ? `${deviceNameOf(devId)}: ` : ''}
             {run.status === 'building'  ? 'Building firmware…' :
@@ -1432,7 +1432,7 @@ function RoomPageContent() {
           {run.status === 'error' && (
             <button
               onClick={() => setRun(devId, null)}
-              style={{ marginLeft: 'auto', background: 'none', border: 'none', color: '#8a919d', cursor: 'pointer', fontSize: 14, padding: '0 4px' }}
+              style={{ marginLeft: 'auto', background: 'none', border: 'none', color: '#938f9e', cursor: 'pointer', fontSize: 14, padding: '0 4px' }}
             >✕</button>
           )}
         </div>
@@ -1493,12 +1493,12 @@ function RoomPageContent() {
           bottom: isWide ? 24 : `calc(72px + env(safe-area-inset-bottom, 0px))`,
           left: '50%', transform: 'translateX(-50%)',
           zIndex: 50, display: 'flex', alignItems: 'center', gap: 14,
-          background: '#1b1e26', border: '2px solid #3a4150', borderRadius: 16,
+          background: '#25242b', border: '1px solid #3b3a43', borderRadius: 16,
           padding: '13px 20px', boxShadow: '0 8px 40px rgba(0,0,0,0.55)',
           whiteSpace: 'nowrap',
         }}>
           {device && (
-            <span style={{ fontSize: 13, fontWeight: 700, color: '#c6cad4' }}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: '#c4c1cc' }}>
               {pendingCount} unsaved {pendingCount === 1 ? 'change' : 'changes'}
             </span>
           )}
@@ -1506,10 +1506,10 @@ function RoomPageContent() {
             onClick={applyChanges}
             disabled={isApplying || otaBusy}
             style={{
-              background: isApplying ? '#3a4150' : '#a78bfa',
-              color: isApplying ? '#8a919d' : '#16181f',
+              background: isApplying ? '#3b3a43' : '#b197fc',
+              color: isApplying ? '#938f9e' : '#16141c',
               border: 'none', borderRadius: 11,
-              padding: '10px 18px', fontSize: 14, fontWeight: 800,
+              padding: '10px 18px', fontSize: 14, fontWeight: 600,
               cursor: isApplying ? 'not-allowed' : 'pointer', fontFamily: 'inherit',
             }}
           >{isApplying ? 'Saving…' : device ? 'Apply & Build Firmware' : 'Save changes'}</button>
@@ -1518,10 +1518,10 @@ function RoomPageContent() {
 
       {/* Edit component modal — name, type, accent color */}
       {editingComponent && (() => {
-        const labelStyle: React.CSSProperties = { fontSize: 12, fontWeight: 700, letterSpacing: '0.04em', color: '#9aa1ad', margin: '0 0 9px', display: 'block' };
+        const labelStyle: React.CSSProperties = { fontSize: 12, fontWeight: 600, letterSpacing: '0.04em', color: '#938f9e', margin: '0 0 9px', display: 'block' };
         const fieldStyle: React.CSSProperties = {
-          width: '100%', boxSizing: 'border-box', background: '#1b1e26', border: '2px solid #2c313c',
-          borderRadius: 11, padding: '11px 13px', color: '#f4f5f8', fontSize: 14, fontWeight: 600,
+          width: '100%', boxSizing: 'border-box', background: '#25242b', border: '1px solid #2d2c33',
+          borderRadius: 11, padding: '11px 13px', color: '#f4f2f8', fontSize: 14, fontWeight: 600,
           fontFamily: 'inherit', outline: 'none',
         };
         return (
@@ -1529,21 +1529,21 @@ function RoomPageContent() {
             <div onClick={() => setEditingId(null)} style={{ position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(8,9,12,0.64)' }} />
             <div style={{
               position: 'fixed', zIndex: 61, overflowY: 'auto',
-              background: '#15171d', border: '2px solid #2c313c',
+              background: '#1c1b21', border: '1px solid #2d2c33',
               ...(isWide
                 ? { top: '50%', left: '50%', transform: 'translate(-50%, -50%)', width: 360, maxWidth: 'calc(100% - 32px)', maxHeight: '92dvh', borderRadius: 18, padding: 20, boxShadow: '0 26px 70px rgba(0,0,0,0.6)' }
                 : { left: 0, right: 0, bottom: 0, maxHeight: '94dvh', borderBottom: 'none', borderRadius: '22px 22px 0 0', padding: '8px 16px calc(18px + env(safe-area-inset-bottom, 0px))' }),
             }}>
-              {!isWide && <div style={{ width: 40, height: 5, borderRadius: 999, background: '#373d49', margin: '6px auto 14px' }} />}
+              {!isWide && <div style={{ width: 40, height: 5, borderRadius: 999, background: '#34333b', margin: '6px auto 14px' }} />}
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18 }}>
                 <span style={{ width: 44, height: 44, borderRadius: 12, background: editDraft.color, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                  <TypeGlyph type={editDraft.type} stroke="#16181f" size={22} />
+                  <TypeGlyph type={editDraft.type} stroke="#16141c" size={22} />
                 </span>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 16, fontWeight: 800, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{editDraft.label || 'Component'}</div>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#6f7787' }}>{editDraft.type.toUpperCase()} · edit component</div>
+                  <div style={{ fontSize: 16, fontWeight: 600, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{editDraft.label || 'Component'}</div>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#6a6775' }}>{editDraft.type.toUpperCase()} · edit component</div>
                 </div>
-                <button onClick={() => setEditingId(null)} aria-label="Close" style={{ ...smallBtnStyle(34), borderRadius: 10, color: '#9aa1ad', fontSize: 14 }}>✕</button>
+                <button onClick={() => setEditingId(null)} aria-label="Close" style={{ ...smallBtnStyle(34), borderRadius: 10, color: '#938f9e', fontSize: 14 }}>✕</button>
               </div>
 
               <label style={labelStyle}>NAME</label>
@@ -1665,10 +1665,10 @@ function RoomPageContent() {
                   <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
                     {(['temperature', 'humidity'] as Shtc3Output[]).map(o => (
                       <button key={o} onClick={() => setEditDraft(d => ({ ...d, shtc3Output: o }))}
-                        style={{ flex: 1, padding: '9px 0', borderRadius: 10, fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
-                          border: editDraft.shtc3Output === o ? '2px solid #a78bfa' : '2px solid #2c313c',
-                          background: editDraft.shtc3Output === o ? 'rgba(167,139,250,0.13)' : '#1b1e26',
-                          color: editDraft.shtc3Output === o ? '#f4f1fd' : '#c6cad4' }}>
+                        style={{ flex: 1, padding: '9px 0', borderRadius: 10, fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
+                          border: editDraft.shtc3Output === o ? '1px solid #b197fc' : '1px solid #2d2c33',
+                          background: editDraft.shtc3Output === o ? 'rgba(177,151,252,0.13)' : '#25242b',
+                          color: editDraft.shtc3Output === o ? '#f4f2f8' : '#c4c1cc' }}>
                         {o === 'temperature' ? 'Temperature' : 'Humidity'}
                       </button>
                     ))}
@@ -1745,7 +1745,7 @@ function RoomPageContent() {
                   </>
                 )}
                 {editDraft.type === 'toggle' && (
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, color: '#c6cad4', fontSize: 13, cursor: 'pointer' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, color: '#c4c1cc', fontSize: 13, cursor: 'pointer' }}>
                     <input type="checkbox" checked={editDraft.activeLow}
                       onChange={e => setEditDraft(d => ({ ...d, activeLow: e.target.checked }))} />
                     Active-low (ON drives the pin LOW)
@@ -1759,7 +1759,7 @@ function RoomPageContent() {
                   />
                 )}
                 {editDraft.type === 'gauge' && (
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, color: '#c6cad4', fontSize: 13, cursor: 'pointer' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, color: '#c4c1cc', fontSize: 13, cursor: 'pointer' }}>
                     <input type="checkbox" checked={editDraft.trackHistory} onChange={e => setEditDraft(d => ({ ...d, trackHistory: e.target.checked }))} />
                     Track values over time (history chart in dashboard)
                   </label>
@@ -1775,7 +1775,7 @@ function RoomPageContent() {
                         aria-label={clr}
                         style={{
                           width: 44, height: 44, borderRadius: '50%', background: 'transparent', cursor: 'pointer', padding: 0,
-                          border: `2px solid ${selected ? '#fff' : 'transparent'}`,
+                          border: `1px solid ${selected ? '#fff' : 'transparent'}`,
                           display: 'flex', alignItems: 'center', justifyContent: 'center',
                         }}
                       >
@@ -2009,7 +2009,7 @@ function RoomPageContent() {
                   <HStack spacing={3} flexWrap="wrap">
                     {ACCENT_PALETTE.map(c => (
                       <Box key={c} w={7} h={7} bg={c} borderRadius="full" cursor="pointer"
-                        border="2px solid" borderColor={form.color === c ? 'white' : 'transparent'}
+                        border="1px solid" borderColor={form.color === c ? 'white' : 'transparent'}
                         onClick={() => setForm(f => ({ ...f, color: c }))} />
                     ))}
                   </HStack>
@@ -2031,7 +2031,7 @@ function RoomPageContent() {
 
 export default function RoomPage() {
   return (
-    <Suspense fallback={<div style={{ background: '#0e0f13', minHeight: '100dvh', padding: 22, color: '#6f7787' }}>Loading…</div>}>
+    <Suspense fallback={<div style={{ background: '#151419', minHeight: '100dvh', padding: 22, color: '#6a6775' }}>Loading…</div>}>
       <RoomPageContent />
     </Suspense>
   );

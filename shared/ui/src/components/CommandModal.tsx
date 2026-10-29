@@ -1,12 +1,16 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { X } from 'lucide-react';
 import {
-  ActionState, CatalogRoom, Command, CommandIcon, COMMAND_COLORS, COMMAND_ICONS,
+  ActionState, CatalogRoom, Command, CommandIcon, COMMAND_ICONS,
   DEFAULT_COLOR, DEFAULT_ICON, isCommandValid,
 } from '@/lib/commands';
 import { CommandGlyph } from '@/components/CommandIcons';
 import { useSwipeToClose } from '../lib/swipeToClose';
 import { Advanced } from './IconButton';
+import { Switch } from './AutomationUI';
+import { FONT, SHADOW, T } from '../tokens';
 
 type Props = {
   open: boolean;
@@ -21,35 +25,8 @@ type Props = {
 const TRI: { value: ActionState | 'ignore'; label: string }[] = [
   { value: 'on', label: 'On' },
   { value: 'off', label: 'Off' },
-  { value: 'ignore', label: '—' },
+  { value: 'ignore', label: 'Skip' },
 ];
-
-function PillSwitch({ on, color }: { on: boolean; color: string }) {
-  return (
-    <span style={{
-      width: 46, height: 26, borderRadius: 999, flexShrink: 0, display: 'block',
-      background: on ? color : '#373d49', position: 'relative', transition: 'background 0.18s ease',
-    }}>
-      <span style={{
-        position: 'absolute', width: 20, height: 20, borderRadius: '50%', background: '#fff',
-        top: 3, left: 3, transition: 'transform 0.18s ease', transform: on ? 'translateX(20px)' : 'translateX(0)',
-      }} />
-    </span>
-  );
-}
-
-function triStyle(state: ActionState | 'ignore', selected: boolean): React.CSSProperties {
-  const base: React.CSSProperties = {
-    flex: 1, padding: '8px 0', borderRadius: 9, fontSize: 12, fontWeight: 700,
-    cursor: 'pointer', fontFamily: 'inherit',
-    border: '2px solid #2c313c', background: '#1b1e26', color: '#7b8290',
-    transition: 'background 0.15s ease, border-color 0.15s ease, color 0.15s ease',
-  };
-  if (!selected) return base;
-  if (state === 'on') return { ...base, color: '#34d27b', borderColor: '#34d27b', background: 'rgba(52,210,123,0.14)' };
-  if (state === 'off') return { ...base, color: '#ef7a6e', borderColor: '#ef7a6e', background: 'rgba(239,122,110,0.14)' };
-  return { ...base, color: '#8a919d', borderColor: '#8a919d', background: 'rgba(138,145,157,0.14)' };
-}
 
 export default function CommandModal({ open, editing, catalog, layout, onSave, onClose }: Props) {
   const [name, setName] = useState('');
@@ -72,12 +49,12 @@ export default function CommandModal({ open, editing, catalog, layout, onSave, o
       setIcon(DEFAULT_ICON);
       setColor(DEFAULT_COLOR);
       setActions({});
-      setShowOnHome(false);
+      setShowOnHome(true);
     }
   }, [open, editing]);
 
   const swipeRef = useSwipeToClose<HTMLDivElement>(onClose, layout !== 'wide');
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
   const setDevice = (key: string, next: ActionState | 'ignore') => {
     setActions(prev => {
@@ -103,157 +80,139 @@ export default function CommandModal({ open, editing, catalog, layout, onSave, o
   };
 
   const labelStyle: React.CSSProperties = {
-    fontSize: 12, fontWeight: 700, letterSpacing: '0.04em', color: '#9aa1ad',
-    marginBottom: 10, display: 'block',
+    fontSize: 13, fontWeight: 600, color: T.muted, marginBottom: 10, display: 'block',
   };
 
   const cardStyle: React.CSSProperties = isWide
     ? {
         position: 'fixed', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
-        width: 'calc(100% - 48px)', maxWidth: 440, borderRadius: 18,
-        padding: 20, maxHeight: '90dvh',
+        width: 'calc(100% - 48px)', maxWidth: 460, borderRadius: 20, boxShadow: SHADOW.modal,
+        padding: 24, maxHeight: '90dvh', animation: 'nxModalIn 0.2s ease',
       }
     : {
-        position: 'fixed', bottom: 0, left: 0, right: 0,
-        borderRadius: '22px 22px 0 0', padding: '8px 16px calc(24px + env(safe-area-inset-bottom, 0px))', maxHeight: '94dvh',
+        position: 'fixed', bottom: 0, left: 0, right: 0, borderBottom: 'none',
+        borderRadius: '20px 20px 0 0', padding: '8px 16px calc(20px + env(safe-area-inset-bottom, 0px))', maxHeight: '94dvh',
+        animation: 'nxSheetIn 0.28s cubic-bezier(.22,1,.36,1)',
       };
 
-  return (
+  const seg = (dev: string, current: ActionState | undefined) => (
+    <div role="radiogroup" style={{ display: 'flex', padding: 3, borderRadius: 9, background: T.bg, border: `1px solid ${T.border}`, flexShrink: 0 }}>
+      {TRI.map(t => {
+        const sel = t.value === 'ignore' ? !current : current === t.value;
+        const on = sel && t.value === 'on';
+        const off = sel && t.value === 'off';
+        return (
+          <button
+            key={t.value}
+            type="button"
+            role="radio"
+            aria-checked={sel}
+            onClick={() => setDevice(dev, t.value)}
+            style={{
+              padding: '5px 10px', minWidth: 44, borderRadius: 6, border: 'none', cursor: 'pointer', fontFamily: 'inherit',
+              fontSize: 12.5, fontWeight: sel ? 600 : 500,
+              background: on ? T.accent : off ? T.text : sel ? T.border : 'transparent',
+              color: on || off ? T.inkOnAccent : sel ? T.text : T.muted,
+            }}
+          >{t.label}</button>
+        );
+      })}
+    </div>
+  );
+
+  return createPortal(
     <>
       <div
         onClick={onClose}
-        style={{ position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(8,9,12,0.66)' }}
+        style={{ position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(12,11,15,.6)' }}
       />
       <div
         ref={swipeRef}
+        role="dialog"
+        aria-label={editing ? 'Edit command' : 'New command'}
         onClick={e => e.stopPropagation()}
         style={{
-          ...cardStyle, zIndex: 61, background: '#15171d', border: '2px solid #2c313c',
-          overflowY: 'auto', display: 'flex', flexDirection: 'column',
-          animation: isWide ? 'cmdModalIn 0.2s ease' : 'cmdSheetIn 0.28s cubic-bezier(.22,1,.36,1)',
+          ...cardStyle, zIndex: 61, background: T.surface, border: `1px solid ${T.border}`,
+          overflowY: 'auto', display: 'flex', flexDirection: 'column', boxSizing: 'border-box',
         }}
       >
-        <style>{`
-          @keyframes cmdSheetIn { from { transform: translateY(100%); } to { transform: translateY(0); } }
-          @keyframes cmdModalIn { from { opacity: 0; transform: translate(-50%, -50%) scale(0.97); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
-        `}</style>
-
-        {/* Drag handle (mobile sheet only) */}
         {!isWide && (
-          <div style={{ width: 40, height: 5, borderRadius: 999, background: '#373d49', margin: '6px auto 14px' }} />
+          <div style={{ width: 36, height: 4, borderRadius: 999, background: T.borderStrong, margin: '4px auto 14px', flexShrink: 0 }} />
         )}
 
-        {/* Header */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 13, marginBottom: 18 }}>
-          <span style={{
-            width: 44, height: 44, borderRadius: 12, background: color,
-            display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
-          }}>
-            <CommandGlyph icon={icon} size={22} color="#16181f" />
-          </span>
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
-            <span style={{ fontSize: 17, fontWeight: 800, color: '#fff' }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, marginBottom: 22 }}>
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+            <span style={{ fontFamily: FONT.display, fontSize: 22, fontWeight: 600, letterSpacing: '-0.02em', color: T.text }}>
               {editing ? 'Edit command' : 'New command'}
             </span>
-            <span style={{ fontSize: 12, fontWeight: 600, color: '#6f7787' }}>
-              {editing ? 'Update what this command does' : 'Runs across every room at once'}
-            </span>
+            <span style={{ fontSize: 14, color: T.muted }}>Runs across every room at once</span>
           </div>
-          <button onClick={onClose} style={{
-            width: 38, height: 38, borderRadius: 11, border: '2px solid #2c313c',
-            background: '#1b1e26', color: '#9aa1ad', fontSize: 15, cursor: 'pointer',
-            display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, fontFamily: 'inherit',
-          }}>✕</button>
+          <button type="button" onClick={onClose} aria-label="Close" style={{
+            width: 32, height: 32, borderRadius: 9, border: 'none', background: T.surface2, color: T.text2, padding: 0,
+            cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+          }}><X size={16} strokeWidth={1.75} aria-hidden /></button>
         </div>
 
-        {/* NAME */}
-        <div style={{ marginBottom: 18 }}>
-          <span style={labelStyle}>NAME</span>
+        <div style={{ marginBottom: 20 }}>
+          <span style={labelStyle}>Name</span>
           <input
             value={name}
             onChange={e => setName(e.target.value)}
-            placeholder="e.g. Good Night, Movie Time"
+            placeholder="e.g. Good night, Movie time"
             spellCheck={false}
             onKeyDown={e => { if (e.key === 'Enter' && valid) handleSave(); }}
             style={{
-              width: '100%', boxSizing: 'border-box', background: '#1b1e26',
-              border: '2px solid #2c313c', borderRadius: 12, padding: '13px 15px',
-              fontSize: 15, fontWeight: 600, color: '#fff', fontFamily: 'inherit', outline: 'none',
+              width: '100%', boxSizing: 'border-box', background: T.bg,
+              border: `1px solid ${T.border}`, borderRadius: 10, padding: '12px 14px',
+              fontSize: 15, fontWeight: 500, color: T.text, fontFamily: 'inherit', outline: 'none',
             }}
           />
         </div>
 
-        {/* ICON */}
-        <div style={{ marginBottom: 18 }}>
-          <span style={labelStyle}>ICON</span>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+        <div style={{ marginBottom: 20 }}>
+          <span style={labelStyle}>Icon</span>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             {COMMAND_ICONS.map(ic => {
               const sel = ic === icon;
               return (
-                <button key={ic} onClick={() => setIcon(ic)} style={{
-                  width: 46, height: 46, borderRadius: 12, cursor: 'pointer',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'inherit',
-                  border: `2px solid ${sel ? color : '#2c313c'}`,
-                  background: sel ? color : '#1b1e26',
+                <button key={ic} type="button" aria-pressed={sel} aria-label={ic} onClick={() => setIcon(ic)} style={{
+                  width: 44, height: 44, borderRadius: 12, cursor: 'pointer', padding: 0,
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  border: `1px solid ${sel ? T.accent : T.border}`, background: sel ? T.accent : T.bg,
                   transition: 'background 0.15s ease, border-color 0.15s ease',
                 }}>
-                  <CommandGlyph icon={ic} size={22} color={sel ? '#16181f' : '#9aa1ad'} />
+                  <CommandGlyph icon={ic} size={20} color={sel ? T.inkOnAccent : T.text2} />
                 </button>
               );
             })}
           </div>
         </div>
 
-        {/* COLOR */}
-        <div style={{ marginBottom: 18 }}>
-          <span style={labelStyle}>COLOR</span>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
-            {COMMAND_COLORS.map(c => {
-              const sel = c === color;
-              return (
-                <button key={c} onClick={() => setColor(c)} style={{
-                  width: 30, height: 30, borderRadius: '50%', background: c, cursor: 'pointer',
-                  border: 'none', padding: 0, flexShrink: 0,
-                  boxShadow: sel ? `0 0 0 2px #15171d, 0 0 0 4px ${c}` : 'none',
-                  transition: 'box-shadow 0.15s ease',
-                }} />
-              );
-            })}
-          </div>
+        <div style={{
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12,
+          padding: '12px 14px', borderRadius: 12, background: T.bg, border: `1px solid ${T.border}`, marginBottom: 20,
+        }}>
+          <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+            <span style={{ fontSize: 14, fontWeight: 600, color: T.text }}>Show on Home</span>
+            <span style={{ fontSize: 12.5, color: T.muted }}>In the Commands row above your rooms</span>
+          </span>
+          <Switch on={showOnHome} onChange={setShowOnHome} label="Show on Home" />
         </div>
 
-        {/* SHOW ON HOME */}
-        <button
-          onClick={() => setShowOnHome(v => !v)}
-          style={{
-            width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-            gap: 12, textAlign: 'left', cursor: 'pointer', fontFamily: 'inherit',
-            background: '#1b1e26', border: '2px solid #2c313c', borderRadius: 12,
-            padding: '12px 14px', marginBottom: 18,
-          }}
-        >
-          <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-            <span style={{ fontSize: 14, fontWeight: 700, color: '#e8eaf0' }}>Show on home screen</span>
-            <span style={{ fontSize: 12, fontWeight: 600, color: '#6f7787' }}>Pin as a one-tap button on Home</span>
-          </span>
-          <PillSwitch on={showOnHome} color={color} />
-        </button>
-
-        {/* DEVICES */}
-        <div style={{ borderTop: '1px solid #21242c', paddingTop: 16 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-            <span style={labelStyle}>DEVICES</span>
-            <span style={{ fontSize: 12, fontWeight: 600, color: '#8a919d' }}>
-              {setCount === 0 ? 'No devices selected' : `${setCount} device${setCount === 1 ? '' : 's'} set`}
+        <div style={{ borderTop: `1px solid ${T.hairline}`, paddingTop: 18 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 12 }}>
+            <span style={{ ...labelStyle, marginBottom: 0 }}>Devices</span>
+            <span style={{ fontFamily: FONT.mono, fontSize: 11.5, color: T.faint }}>
+              {setCount === 0 ? 'none set' : `${setCount} set`}
             </span>
           </div>
 
           {catalog.length === 0 ? (
-            <p style={{ fontSize: 13, color: '#6f7787', margin: 0 }}>
-              No controllable devices found. Add toggles, ACs or TVs to your rooms first.
+            <p style={{ fontSize: 14, color: T.muted, margin: 0 }}>
+              No controllable devices yet. Add lights, ACs or TVs to your rooms first.
             </p>
           ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {catalog.map(room => {
             // One collapsible per room, closed unless it already has devices set.
             const roomSet = room.devices.filter(d => actions[d.key]).length;
@@ -266,30 +225,16 @@ export default function CommandModal({ open, editing, catalog, layout, onSave, o
               summary={roomSet ? `${roomSet} of ${room.devices.length} set` : `${room.devices.length} device${room.devices.length === 1 ? '' : 's'}`}
               defaultOpen={catalog.length === 1 || room.devices.some(d => editing?.actions[d.key])}
             >
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {room.devices.map(dev => {
-                  const current = actions[dev.key];
-                  return (
-                    <div key={dev.key} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                      <span style={{
-                        flex: 1, fontSize: 14, fontWeight: 700, color: '#e8eaf0', minWidth: 0,
-                        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-                      }}>{dev.name}</span>
-                      <div style={{ display: 'flex', gap: 6, width: 168, flexShrink: 0 }}>
-                        {TRI.map(t => {
-                          const selected = t.value === 'ignore' ? !current : current === t.value;
-                          return (
-                            <button
-                              key={t.value}
-                              onClick={() => setDevice(dev.key, t.value)}
-                              style={triStyle(t.value, selected)}
-                            >{t.label}</button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {room.devices.map(dev => (
+                  <div key={dev.key} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <span style={{
+                      flex: 1, fontSize: 14, fontWeight: 500, color: T.text, minWidth: 0,
+                      whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                    }}>{dev.name}</span>
+                    {seg(dev.key, actions[dev.key])}
+                  </div>
+                ))}
               </div>
             </Advanced>
             );
@@ -298,27 +243,26 @@ export default function CommandModal({ open, editing, catalog, layout, onSave, o
           )}
         </div>
 
-        {/* Footer */}
         <div style={{ display: 'flex', gap: 10, marginTop: 24 }}>
-          <button onClick={onClose} style={{
-            padding: '14px 22px', borderRadius: 13, border: '2px solid #2c313c',
-            background: '#1b1e26', color: '#c6cad4', fontSize: 14, fontWeight: 700,
+          <button type="button" onClick={onClose} style={{
+            padding: '12px 18px', borderRadius: 10, border: `1px solid ${T.border}`,
+            background: T.surface2, color: T.text, fontSize: 14, fontWeight: 600,
             cursor: 'pointer', fontFamily: 'inherit',
           }}>Cancel</button>
           <button
+            type="button"
             onClick={handleSave}
             disabled={!valid}
             style={{
-              flex: 1, padding: '14px 0', borderRadius: 13, border: 'none',
-              fontSize: 15, fontWeight: 800, fontFamily: 'inherit',
-              background: valid ? '#a78bfa' : '#2c313c',
-              color: valid ? '#16181f' : '#6f7787',
-              cursor: valid ? 'pointer' : 'not-allowed',
-              transition: 'background 0.15s ease, color 0.15s ease',
+              flex: 1, padding: '12px 0', borderRadius: 10, border: 'none',
+              fontSize: 14, fontWeight: 600, fontFamily: 'inherit',
+              background: valid ? T.accent : T.border, color: valid ? T.inkOnAccent : T.faint,
+              cursor: valid ? 'pointer' : 'not-allowed', transition: 'background 0.15s ease, color 0.15s ease',
             }}
-          >{editing ? 'Save changes' : 'Save command'}</button>
+          >Save</button>
         </div>
       </div>
-    </>
+    </>,
+    document.body,
   );
 }

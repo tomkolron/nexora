@@ -194,11 +194,11 @@ function ValueInput({
             type="button"
             onClick={() => onChange(v)}
             style={{
-              padding: '8px 12px', borderRadius: 8, fontSize: 12, fontWeight: 700,
+              padding: '8px 12px', borderRadius: 8, fontSize: 12, fontWeight: 600,
               cursor: 'pointer', fontFamily: 'inherit',
-              border: value === v ? '2px solid #a78bfa' : '2px solid #2c313c',
-              background: value === v ? 'rgba(167,139,250,0.13)' : '#1b1e26',
-              color: value === v ? '#f4f1fd' : '#c6cad4',
+              border: value === v ? '1px solid #b197fc' : '1px solid #2d2c33',
+              background: value === v ? 'rgba(177,151,252,0.13)' : '#25242b',
+              color: value === v ? '#f4f2f8' : '#c4c1cc',
             }}
           >
             {v}
@@ -214,7 +214,7 @@ function ValueInput({
         type="color"
         value={/^#[0-9a-fA-F]{6}$/.test(value) ? value : '#ffffff'}
         onChange={e => onChange(e.target.value)}
-        style={{ width: 44, height: 36, padding: 2, borderRadius: 8, border: '2px solid #2c313c', background: '#1b1e26', cursor: 'pointer' }}
+        style={{ width: 44, height: 36, padding: 2, borderRadius: 8, border: '1px solid #2d2c33', background: '#25242b', cursor: 'pointer' }}
         aria-label="Colour"
       />
     );
@@ -245,7 +245,7 @@ const ruleCardStyle: React.CSSProperties = {
   border: '1px solid #262a33', background: '#171a21',
 };
 const labelStyle: React.CSSProperties = {
-  fontSize: 12, fontWeight: 700, letterSpacing: '0.04em', color: '#9aa1ad',
+  fontSize: 12, fontWeight: 600, letterSpacing: '0.04em', color: '#938f9e',
   margin: '0 0 6px', display: 'block',
 };
 const helpStyle: React.CSSProperties = {
@@ -255,24 +255,24 @@ const fieldStyle: React.CSSProperties = {
   // border-box or the padding and 2px border push a width:100% field past its
   // parent — which is what made the whole dialog scroll sideways.
   width: '100%', boxSizing: 'border-box',
-  padding: '9px 11px', borderRadius: 10, border: '2px solid #2c313c',
-  background: '#1b1e26', color: '#e8eaf0', fontSize: 13, fontFamily: 'inherit',
+  padding: '9px 11px', borderRadius: 10, border: '1px solid #2d2c33',
+  background: '#25242b', color: '#e6e4ec', fontSize: 13, fontFamily: 'inherit',
   marginBottom: 16, outline: 'none',
 };
 const dashStyle: React.CSSProperties = { fontSize: 12, color: '#6f7681', flexShrink: 0 };
 const addBtnStyle: React.CSSProperties = {
-  background: '#1b1e26', border: '2px solid #2c313c', color: '#c6cad4',
-  borderRadius: 10, padding: '8px 14px', fontSize: 12, fontWeight: 700,
+  background: '#25242b', border: '1px solid #2d2c33', color: '#c4c1cc',
+  borderRadius: 10, padding: '8px 14px', fontSize: 12, fontWeight: 600,
   cursor: 'pointer', fontFamily: 'inherit',
 };
 const removeBtnStyle: React.CSSProperties = {
-  background: 'transparent', border: 'none', color: '#8a919d', fontSize: 14,
+  background: 'transparent', border: 'none', color: '#938f9e', fontSize: 14,
   cursor: 'pointer', fontFamily: 'inherit', padding: '4px 6px', marginLeft: 'auto',
 };
 const linkBtnStyle: React.CSSProperties = {
-  background: 'none', border: 'none', color: '#a78bfa', fontSize: 12,
+  background: 'none', border: 'none', color: '#b197fc', fontSize: 12,
   cursor: 'pointer', fontFamily: 'inherit', padding: 0, textDecoration: 'underline',
 };
 const errorStyle: React.CSSProperties = {
-  fontSize: 11, color: '#ef7a6e', marginTop: 4, marginLeft: 2,
+  fontSize: 11, color: '#f08a7a', marginTop: 4, marginLeft: 2,
 };

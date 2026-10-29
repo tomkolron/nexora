@@ -14,7 +14,7 @@ function DevicePageContent() {
 
 export default function DevicePage() {
   return (
-    <Suspense fallback={<div style={{ background: '#0e0f13', minHeight: '100dvh', padding: 22, color: '#6f7787' }}>Loading…</div>}>
+    <Suspense fallback={<div style={{ background: '#151419', minHeight: '100dvh', padding: 22, color: '#6a6775' }}>Loading…</div>}>
       <DevicePageContent />
     </Suspense>
   );

@@ -173,8 +173,8 @@ export default function AutomationBuilder({
   ];
 
   const triStyle = (sel: boolean, color: string): React.CSSProperties => ({
-    padding: '7px 12px', borderRadius: 9, fontSize: 12, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit',
-    border: `2px solid ${sel ? color : C.border}`, background: sel ? `${color}22` : C.raised, color: sel ? color : '#7b8290',
+    padding: '7px 12px', borderRadius: 9, fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
+    border: `1px solid ${sel ? color : C.border}`, background: sel ? `${color}22` : C.raised, color: sel ? color : '#85818e',
   });
 
   return (
@@ -187,9 +187,9 @@ export default function AutomationBuilder({
       footer={
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ fontSize: 14, lineHeight: 1.5, color: C.body }}>
-            <span style={{ color: C.text, fontWeight: 800 }}>{sentence.when}</span>
-            <span style={{ color: C.accent, fontWeight: 800 }}> → </span>
-            <span style={{ fontWeight: 700 }}>{sentence.then}</span>
+            <span style={{ color: C.text, fontWeight: 600 }}>{sentence.when}</span>
+            <span style={{ color: C.accent, fontWeight: 600 }}> → </span>
+            <span style={{ fontWeight: 600 }}>{sentence.then}</span>
           </div>
           {error && <Note tone="error">{error}</Note>}
           <div style={{ display: 'flex', gap: 9 }}>
@@ -242,12 +242,12 @@ export default function AutomationBuilder({
         )}
         {presenceKind && (
           <>
-            <Label>WHO</Label>
+            <Label>Who</Label>
             <Choice value={draft.who} onChange={who => set({ who })} options={whoOptions} />
             {people.length === 0 && (
               <Note tone="warn">
                 No phones registered yet, so only &ldquo;Anyone&rdquo; rules can run once you add one.{' '}
-                <button onClick={onManagePeople} style={{ background: 'none', border: 'none', padding: 0, color: C.accent, fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', fontSize: 13 }}>
+                <button onClick={onManagePeople} style={{ background: 'none', border: 'none', padding: 0, color: C.accent, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit', fontSize: 13 }}>
                   Add a phone →
                 </button>
               </Note>
@@ -295,9 +295,9 @@ export default function AutomationBuilder({
               return (
                 <div key={t.key} style={{
                   display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 11,
-                  background: C.raised, border: `2px solid ${st ? (st === 'on' ? `${C.on}66` : `${C.off}66`) : C.border}`,
+                  background: C.raised, border: `1px solid ${st ? (st === 'on' ? `${C.on}66` : `${C.off}66`) : C.border}`,
                 }}>
-                  <span style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 700, color: st ? C.text : C.body, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600, color: st ? C.text : C.body, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {t.name}
                   </span>
                   <button type="button" aria-pressed={st === 'on'} onClick={() => setAction(t.key, 'on')} style={triStyle(st === 'on', C.on)}>Turn on</button>
@@ -319,7 +319,7 @@ export default function AutomationBuilder({
         >
           {presenceKind ? (
             <>
-              <Label>TIME OF DAY</Label>
+              <Label>Time of day</Label>
               <Choice<WindowMode>
                 size="sm"
                 value={draft.windowMode}
@@ -332,7 +332,7 @@ export default function AutomationBuilder({
                 ]}
               />
               {draft.windowMode !== 'any' && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', color: C.muted, fontSize: 13, fontWeight: 700 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', color: C.muted, fontSize: 13, fontWeight: 600 }}>
                   {draft.windowMode !== 'before' && <TimeInput label="From" value={draft.from} onChange={from => set({ from })} />}
                   {draft.windowMode === 'between' && <span>and</span>}
                   {draft.windowMode !== 'after' && <TimeInput label="Until" value={draft.to} onChange={to => set({ to })} />}
@@ -340,7 +340,7 @@ export default function AutomationBuilder({
                   {draft.windowMode === 'before' && <span>from midnight</span>}
                 </div>
               )}
-              <Label>DAYS</Label>
+              <Label>Days</Label>
               <Choice<'all' | 'some'>
                 size="sm"
                 value={draft.onlySomeDays ? 'some' : 'all'}
@@ -351,7 +351,7 @@ export default function AutomationBuilder({
             </>
           ) : (
             <>
-              <Label>WHO&apos;S HOME</Label>
+              <Label>Who&apos;s home</Label>
               <Choice<Draft['presence']>
                 size="sm"
                 value={draft.presence}
@@ -364,7 +364,7 @@ export default function AutomationBuilder({
               />
             </>
           )}
-          <Label>NAME</Label>
+          <Label>Name</Label>
           <TextInput value={draft.name} maxLength={80} placeholder="e.g. Porch light at dusk" onChange={e => set({ name: e.target.value })} />
         </Advanced>
       </div>

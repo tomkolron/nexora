@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 /**
  * Returns true when the viewport is wide enough to show the desktop layout.
  */
-export function useIsWide(threshold = 560): boolean {
+export function useIsWide(threshold = 900): boolean {
   const measure = () => {
     if (typeof window === 'undefined') return false;
     return window.matchMedia(`(min-width: ${threshold}px)`).matches;

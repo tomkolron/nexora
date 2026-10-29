@@ -13,7 +13,7 @@ function matches(threshold: number): boolean {
  * On native (Tauri mobile) builds we always force the narrow layout regardless
  * of the reported viewport size so the mobile navigation is used.
  */
-export function useIsWide(threshold = 560): boolean {
+export function useIsWide(threshold = 900): boolean {
   const [isWide, setIsWide] = useState(() => matches(threshold));
 
   useEffect(() => {

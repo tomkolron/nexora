@@ -11,8 +11,8 @@ import { useIsWide } from '@/hooks/useIsWide';
 const NO_TAB_BAR = ['/login', '/signup', '/auth', '/provision'];
 
 const btn: React.CSSProperties = {
-  borderRadius: 8, padding: '7px 14px', fontSize: 12, fontWeight: 800,
-  cursor: 'pointer', fontFamily: 'inherit', border: '2px solid transparent',
+  borderRadius: 8, padding: '7px 14px', fontSize: 12, fontWeight: 600,
+  cursor: 'pointer', fontFamily: 'inherit', border: '1px solid transparent',
 };
 
 /**
@@ -49,13 +49,13 @@ export default function UpdatePrompt() {
           ? 'calc(84px + env(safe-area-inset-bottom, 0px))'
           : 'calc(16px + env(safe-area-inset-bottom, 0px))',
         maxWidth: isWide ? 340 : undefined,
-        background: '#15171d', border: '2px solid #2c313c', borderRadius: 14,
+        background: '#1c1b21', border: '1px solid #2d2c33', borderRadius: 14,
         padding: '14px 16px', boxShadow: '0 12px 32px rgba(0,0,0,0.45)',
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-        <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#a78bfa', flexShrink: 0 }} />
-        <span style={{ fontSize: 14, fontWeight: 800, color: '#fff' }}>
+        <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#b197fc', flexShrink: 0 }} />
+        <span style={{ fontSize: 14, fontWeight: 600, color: '#fff' }}>
           {installing
             ? 'Updating Nexora…'
             : failed
@@ -66,21 +66,21 @@ export default function UpdatePrompt() {
 
       {installing ? (
         <>
-          <p style={{ fontSize: 12, color: '#9aa1ad', margin: '0 0 8px' }}>
+          <p style={{ fontSize: 12, color: '#938f9e', margin: '0 0 8px' }}>
             {progress && progress.downloaded > 0
               ? `Downloading ${formatBytes(progress.downloaded)}${progress.total ? ` of ${formatBytes(progress.total)}` : ''}. The app restarts when it's done.`
               : 'Starting the download. The app restarts when it\'s done.'}
           </p>
-          <div style={{ height: 6, borderRadius: 3, background: '#21242c', overflow: 'hidden' }}>
+          <div style={{ height: 6, borderRadius: 3, background: '#27262d', overflow: 'hidden' }}>
             <div style={{
-              height: '100%', background: '#a78bfa', borderRadius: 3,
+              height: '100%', background: '#b197fc', borderRadius: 3,
               width: pct === null ? '35%' : `${pct}%`, transition: 'width 0.2s ease',
             }} />
           </div>
         </>
       ) : (
         <>
-          <p style={{ fontSize: 12, color: failed ? '#ef7a6e' : '#9aa1ad', margin: '0 0 12px', wordBreak: 'break-word' }}>
+          <p style={{ fontSize: 12, color: failed ? '#f08a7a' : '#938f9e', margin: '0 0 12px', wordBreak: 'break-word' }}>
             {failed
               ? `${update.error ?? 'Unknown error'}. You're still on ${status?.currentVersion ?? 'the current version'}.`
               : status?.install === 'inApp'
@@ -91,7 +91,7 @@ export default function UpdatePrompt() {
             <button
               type="button"
               onClick={dismissUpdate}
-              style={{ ...btn, background: 'transparent', color: '#9aa1ad', borderColor: '#2c313c' }}
+              style={{ ...btn, background: 'transparent', color: '#938f9e', borderColor: '#2d2c33' }}
             >
               Later
             </button>
@@ -99,7 +99,7 @@ export default function UpdatePrompt() {
               type="button"
               disabled={update.phase === 'checking'}
               onClick={() => void (failed ? retryUpdate() : installUpdate())}
-              style={{ ...btn, background: '#a78bfa', color: '#0e0f13', opacity: update.phase === 'checking' ? 0.6 : 1 }}
+              style={{ ...btn, background: '#b197fc', color: '#151419', opacity: update.phase === 'checking' ? 0.6 : 1 }}
             >
               {failed
                 ? (update.phase === 'checking' ? 'Checking…' : 'Retry')
