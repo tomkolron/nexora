@@ -4,6 +4,9 @@ import axios from 'axios';
 import useSWR, { mutate as globalMutate } from 'swr';
 import { isNative, getSessionToken } from '@/lib/mobileSession';
 import { mutations } from './localMutations';
+import { isPublicPath } from './publicPaths';
+
+export { isPublicPath };
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
 
@@ -56,14 +59,9 @@ export const useGetUser = () => {
         const res = await api.get(url);
         return res.data;
       } catch (err: unknown) {
-        if (axios.isAxiosError(err) && err.response?.status === 401) {
-          // trailingSlash: true (Next static export) means the URL can be
-          // '/login/' as well as '/login' — compare loosely or this reloads
-          // to '/login' while already there, forever.
-          const path = typeof window !== 'undefined' ? window.location.pathname.replace(/\/+$/, '') : '';
-          if (typeof window !== 'undefined' && path !== '/login' && path !== '/signup' && path !== '/reset-password') {
-            window.location.replace('/login');
-          }
+        if (axios.isAxiosError(err) && err.response?.status === 401
+          && typeof window !== 'undefined' && !isPublicPath(window.location.pathname)) {
+          window.location.replace('/login');
         }
         throw err;
       }
