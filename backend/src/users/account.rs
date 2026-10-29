@@ -12,8 +12,10 @@
 //! - A Google user can add a password from the profile page within a few
 //!   minutes of signing in, so a stolen old session can't plant one.
 //!
-//! There is no email-sending infrastructure, so addresses are not verified and
-//! there is no password reset by email yet.
+//! When email is on (see crate::email), sign-up first proves the address with
+//! an emailed code (`signup_start`, then `signup` with the code), and
+//! forgotten passwords are reset the same way (password_reset.rs). With email
+//! off, sign-up takes no code, as before.
 
 use actix_web::{HttpRequest, HttpResponse, web};
 use log::{error, info};
@@ -21,6 +23,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::db::link_google;
+use super::email_codes::{self, CODE_TTL_SECS, Issued, Purpose};
 use super::db::{
     bump_session_version, create_password_user, get_user_by_email_ci, set_password, update_name,
 };
@@ -32,6 +35,7 @@ use super::password::{
 };
 use super::web::{authenticate, clear_session_cookie, require_auth, session_cookie};
 use crate::db::{DbPool, db_conn};
+use crate::email::{Mailer, templates};
 use crate::login_throttle::{FREE_GLOBAL_FAILURES, Limit, LoginThrottle, MAX_FAILURES, network_of};
 use crate::rate_limit::request_client_ip;
 use crate::tokens::{create_device_token, create_session_token, verify_device_token};
@@ -46,22 +50,45 @@ const FRESH_SIGN_IN_SECS: i64 = 15 * 60;
 
 const INVALID_CREDENTIALS: &str = "Incorrect email or password.";
 const LOCKED_OUT: &str = "Too many failed attempts. Try again in a few minutes.";
-/// Signing up with an email that has an account. Without email verification
-/// sign-up can't hide that an address is registered; the per-IP rate limit on
-/// /auth bounds how fast anyone can probe.
+/// Signing up with an email that has an account. With email on, only someone
+/// holding a code for the address gets this far. With email off, sign-up
+/// can't hide that an address is registered; the per-IP rate limit on /auth
+/// bounds how fast anyone can probe.
 const SIGNUP_EMAIL_TAKEN: &str =
     "Couldn't create an account with that email. If you already have one, sign in instead.";
 
-fn bad_request(message: &str) -> HttpResponse {
+/// Wrong, expired, used-up or never-sent code: one message for all of them.
+pub(super) const INVALID_CODE: &str = "That code is wrong or has expired. Check the latest email, or send a new code.";
+
+pub(super) fn invalid_code() -> HttpResponse {
+    HttpResponse::BadRequest().json(json!({ "error": "invalid_code", "message": INVALID_CODE }))
+}
+
+pub(super) fn too_many_codes(retry_after: std::time::Duration) -> HttpResponse {
+    let secs = retry_after.as_secs().max(1);
+    HttpResponse::TooManyRequests()
+        .insert_header(("Retry-After", secs.to_string()))
+        .json(json!({
+            "error": "too_many_codes",
+            "message": if secs <= 60 {
+                format!("Wait {secs} seconds before asking for another code.")
+            } else {
+                format!("Too many codes asked for. Try again in {} minutes.", secs.div_ceil(60))
+            },
+            "retry_after": secs,
+        }))
+}
+
+pub(super) fn bad_request(message: &str) -> HttpResponse {
     HttpResponse::BadRequest().json(json!({ "error": "invalid_input", "message": message }))
 }
 
-fn internal_error() -> HttpResponse {
+pub(super) fn internal_error() -> HttpResponse {
     HttpResponse::InternalServerError()
         .json(json!({ "error": "internal", "message": "Something went wrong. Try again." }))
 }
 
-fn locked_out(retry_after: std::time::Duration) -> HttpResponse {
+pub(super) fn locked_out(retry_after: std::time::Duration) -> HttpResponse {
     HttpResponse::TooManyRequests()
         .insert_header(("Retry-After", retry_after.as_secs().max(1).to_string()))
         .json(json!({ "error": "locked_out", "message": LOCKED_OUT }))
@@ -70,7 +97,7 @@ fn locked_out(retry_after: std::time::Duration) -> HttpResponse {
 /// A signed-in response: the session cookie for the web app and the token in
 /// the body for native clients. Password sign-ins (`device_email`) also get
 /// a device token, as a cookie and in the body.
-fn signed_in(
+pub(super) fn signed_in(
     mut resp: actix_web::HttpResponseBuilder,
     user: &User,
     session_version: i32,
@@ -99,7 +126,7 @@ fn signed_in(
 }
 
 /// Argon2 is deliberately slow; keep it off the async workers.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(super) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     match web::block(f).await {
         Ok(v) => Some(v),
         Err(e) => {
@@ -156,13 +183,66 @@ fn user_limits(user_id: &str) -> Vec<Limit> {
 // ── Sign up ──────────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
+pub struct EmailBody {
+    pub email: String,
+}
+
+/// Step one of sign-up: emails a code to the address. Answers the same
+/// whether or not the address has an account (which gets a "you already have
+/// an account" email instead), so this can't be used to find accounts.
+/// `verification: "none"` tells the client email is off and `signup` needs
+/// no code.
+pub async fn signup_start(
+    pool: web::Data<DbPool>,
+    mailer: web::Data<Mailer>,
+    body: web::Json<EmailBody>,
+) -> HttpResponse {
+    let email = match normalize_email(&body.email) {
+        Ok(e) => e,
+        Err(msg) => return bad_request(msg),
+    };
+    if !mailer.is_enabled() {
+        return HttpResponse::Ok().json(json!({ "verification": "none" }));
+    }
+    let conn = &mut db_conn!(pool);
+    let exists = match get_user_by_email_ci(conn, &email) {
+        Ok(u) => u.is_some(),
+        Err(e) => {
+            error!("[auth] signup start lookup failed: {e}");
+            return internal_error();
+        }
+    };
+    match email_codes::issue(conn, &email, Purpose::Signup) {
+        Ok(Issued::Code(code)) => {
+            mailer.dispatch(if exists {
+                templates::signup_existing_account(&email)
+            } else {
+                templates::signup_code(&email, &code, CODE_TTL_SECS)
+            });
+            HttpResponse::Accepted().json(json!({ "verification": "email" }))
+        }
+        Ok(Issued::RetryAfter(wait)) => too_many_codes(wait),
+        Err(e) => {
+            error!("[auth] issuing signup code failed: {e}");
+            internal_error()
+        }
+    }
+}
+
+#[derive(Deserialize)]
 pub struct SignupBody {
     pub email: String,
     pub password: String,
     pub name: Option<String>,
+    /// The emailed code from `signup_start`; required while email is on.
+    pub code: Option<String>,
 }
 
-pub async fn signup(pool: web::Data<DbPool>, body: web::Json<SignupBody>) -> HttpResponse {
+pub async fn signup(
+    pool: web::Data<DbPool>,
+    mailer: web::Data<Mailer>,
+    body: web::Json<SignupBody>,
+) -> HttpResponse {
     let body = body.into_inner();
     let email = match normalize_email(&body.email) {
         Ok(e) => e,
@@ -185,10 +265,24 @@ pub async fn signup(pool: web::Data<DbPool>, body: web::Json<SignupBody>) -> Htt
         return bad_request(msg);
     }
 
-    // Cheap pre-check so a taken address doesn't cost an Argon2 hash. The
-    // insert re-checks inside a transaction.
     {
         let conn = &mut db_conn!(pool);
+        // Checked after the fields above, so a typo in the password doesn't
+        // use up the code. Before the "taken" check: only someone who can
+        // read the inbox learns whether the address has an account.
+        if mailer.is_enabled() {
+            let code = body.code.as_deref().unwrap_or_default();
+            match email_codes::redeem(conn, &email, Purpose::Signup, code) {
+                Ok(true) => {}
+                Ok(false) => return invalid_code(),
+                Err(e) => {
+                    error!("[auth] signup code check failed: {e}");
+                    return internal_error();
+                }
+            }
+        }
+        // Cheap pre-check so a taken address doesn't cost an Argon2 hash. The
+        // insert re-checks inside a transaction.
         match get_user_by_email_ci(conn, &email) {
             Ok(Some(_)) => return bad_request(SIGNUP_EMAIL_TAKEN),
             Ok(None) => {}
