@@ -397,10 +397,13 @@ Attempts are reserved before the Argon2 check, so parallel guesses count.
 | `PUT` | `/home/members/{user_id}` | Change a member's `role` and/or `access` limits (owner/admin; only the owner touches admins) |
 | `DELETE` | `/home/members/{user_id}` | Remove a member (owner/admin), or `me` to leave |
 | `GET` | `/home/invites` | Pending invites (owner/admin) |
-| `POST` | `/home/invites` | `{role, email?, access?}` → single-use link `{url, token}` valid 7 days; with `email`, only that account can accept |
+| `POST` | `/home/invites` | `{email, role, access?}` → emails the invitee a single-use link valid 7 days (worded for whether the address already has an account) → `{…, sent: true}`; the link is never returned to the inviter. Without email on the server: `sent: false` plus `{url, token}` to share. A new invite to the same address replaces the old one; 20 invite emails per home per hour |
 | `DELETE` | `/home/invites/{id}` | Cancel an invite |
-| `GET` | `/invites/{token}` | Public preview: home name, inviter, role, masked email |
-| `POST` | `/invites/{token}/accept` | Join (signed in; not for accounts that already have rooms/devices or a home) |
+| `POST` | `/home/invites/{id}/resend` | Emails it again with a new link (the old one stops working) and a fresh week; once a minute |
+| `GET` | `/invites/{token}` | Public preview: home name, inviter, role, invited `email`, `has_account`; signed in, also `signed_in_as` and `join_problem` (`wrong_account`, `has_own_home`, `already_member`, `own_home`) |
+| `POST` | `/invites/{token}/accept` | Join, signed in as the invited address (not for accounts that already have rooms/devices or a home) |
+| `POST` | `/invites/{token}/signup` | `{name?, password}`: creates the invitee's account and joins in one step, signed in. The emailed link proves the address, so no code. Only for addresses without an account (`409 account_exists`: sign in instead) |
+| `POST` | `/invites/{token}/decline` | The invitee says no; the link stops working |
 
 `GET /users/me` includes `home: {id, role, owner_name, shared, restricted, access, device_login}`:
 `access` is the caller's own limits; `device_login` is the owner's MQTT login for Bluetooth device

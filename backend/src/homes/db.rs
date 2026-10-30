@@ -206,6 +206,66 @@ pub fn revoke_invite(conn: &mut SqliteConnection, home_id: &str, id: &str) -> Qu
     .execute(conn)
 }
 
+/// Retires any pending invite to `email` in this home: one live invite per
+/// person, so an old link stops working when a new one is sent.
+pub fn revoke_pending_for_email(conn: &mut SqliteConnection, home_id: &str, email: &str) -> QueryResult<usize> {
+    diesel::update(
+        home_invites::table
+            .filter(home_invites::home_id.eq(home_id))
+            .filter(home_invites::email.eq(email))
+            .filter(home_invites::accepted_at.is_null())
+            .filter(home_invites::revoked_at.is_null()),
+    )
+    .set(home_invites::revoked_at.eq(Some(Utc::now().naive_utc())))
+    .execute(conn)
+}
+
+/// Invite emails a home sent since `since` (new invites and resends; a
+/// resend moves `created_at`).
+pub fn invites_sent_since(conn: &mut SqliteConnection, home_id: &str, since: NaiveDateTime) -> QueryResult<i64> {
+    home_invites::table
+        .filter(home_invites::home_id.eq(home_id))
+        .filter(home_invites::created_at.gt(since))
+        .count()
+        .get_result(conn)
+}
+
+/// A pending invite of this home, by id.
+pub fn pending_invite(conn: &mut SqliteConnection, home_id: &str, id: &str) -> QueryResult<Option<InviteRow>> {
+    let now = Utc::now().naive_utc();
+    Ok(home_invites::table
+        .filter(home_invites::id.eq(id))
+        .filter(home_invites::home_id.eq(home_id))
+        .select(InviteRow::as_select())
+        .first(conn)
+        .optional()?
+        .filter(|i| i.is_pending(now)))
+}
+
+/// Gives an invite a new link (only its hash is stored, so resending means a
+/// new token) and a fresh expiry. The old link stops working.
+pub fn rotate_invite(conn: &mut SqliteConnection, id: &str, token_hash: &str, expires_at: NaiveDateTime) -> QueryResult<usize> {
+    diesel::update(home_invites::table.find(id))
+        .set((
+            home_invites::token_hash.eq(token_hash),
+            home_invites::created_at.eq(Utc::now().naive_utc()),
+            home_invites::expires_at.eq(expires_at),
+        ))
+        .execute(conn)
+}
+
+/// The invitee turned it down.
+pub fn decline_invite(conn: &mut SqliteConnection, id: &str) -> QueryResult<usize> {
+    diesel::update(
+        home_invites::table
+            .filter(home_invites::id.eq(id))
+            .filter(home_invites::accepted_at.is_null())
+            .filter(home_invites::revoked_at.is_null()),
+    )
+    .set(home_invites::revoked_at.eq(Some(Utc::now().naive_utc())))
+    .execute(conn)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum AcceptOutcome {
     Joined,

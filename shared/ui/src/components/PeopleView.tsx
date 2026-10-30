@@ -4,12 +4,12 @@
 // leave a home they were invited to. See lib/home and backend/src/homes.
 
 import { useState } from 'react';
-import { Check, Copy, Link2, LogOut, Share2, Trash2, UserCog } from 'lucide-react';
+import { Check, Copy, Link2, LogOut, Mail, Send, Share2, Trash2, UserCog } from 'lucide-react';
 import { type User, useGetUser } from '@/lib/api';
 import { apiErrorMessage } from '../lib/apiError';
 import { type AccessRule, type HomeRole, ROLE_DESCRIPTION, ROLE_LABEL, canManage } from '../lib/home';
 import {
-  type CreatedInvite, type HomeMember, type Invite, createInvite, removeMember, revokeInvite, updateMember,
+  type CreatedInvite, type HomeMember, type Invite, createInvite, removeMember, resendInvite, revokeInvite, updateMember,
   useHomePeople, useInvites,
 } from '../lib/people';
 import AccessEditor from './AccessEditor';
@@ -77,6 +77,10 @@ function InviteSheet({ open, onClose, me }: { open: boolean; onClose: () => void
   };
 
   const create = async () => {
+    if (!email.trim()) {
+      setError('Enter their email address: the invite is sent there.');
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -89,7 +93,7 @@ function InviteSheet({ open, onClose, me }: { open: boolean; onClose: () => void
   };
 
   const copy = async () => {
-    if (!created) return;
+    if (!created?.url) return;
     try {
       await navigator.clipboard.writeText(created.url);
       setCopied(true);
@@ -101,7 +105,7 @@ function InviteSheet({ open, onClose, me }: { open: boolean; onClose: () => void
 
   const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
   const share = () => {
-    if (!created) return;
+    if (!created?.url) return;
     navigator.share({
       title: 'Join my Nexora home',
       text: `${me?.name ?? 'I'} invited you to ${me?.home?.owner_name ?? me?.name ?? 'my'}’s home on Nexora.`,
@@ -113,16 +117,32 @@ function InviteSheet({ open, onClose, me }: { open: boolean; onClose: () => void
     <Sheet
       open={open}
       onClose={close}
-      title={created ? 'Invite link ready' : 'Invite someone'}
-      subtitle={created ? undefined : 'They’ll get a link to join this home with their own account.'}
+      title={created ? (created.sent ? 'Invite sent' : 'Invite link ready') : 'Invite someone'}
+      subtitle={created ? undefined : 'We’ll email them a link to join this home with their own account.'}
       maxWidth={560}
       footer={created ? (
         <Button kind="primary" full onClick={close}>Done</Button>
       ) : (
-        <Button kind="primary" full onClick={create} disabled={saving}>{saving ? 'Creating…' : 'Create invite link'}</Button>
+        <Button kind="primary" full onClick={create} disabled={saving}>{saving ? 'Sending…' : 'Send invite'}</Button>
       )}
     >
-      {created ? (
+      {created?.sent ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 12, padding: '14px 16px', borderRadius: 12,
+            border: `1px solid ${C.border}`, background: C.raised,
+          }}>
+            <Mail size={18} color={T.accent} style={{ flexShrink: 0 }} aria-hidden />
+            <span style={{ fontSize: 14.5, color: T.text, minWidth: 0, overflowWrap: 'anywhere' }}>
+              We emailed an invite to <strong>{created.email}</strong>.
+            </span>
+          </div>
+          <Note>
+            The link in it works once and {daysLeft(created.expires_at)}. If they’re new to Nexora, it lets them create their
+            account and join in one step; if they already have one, they sign in and join. You can resend or cancel it below.
+          </Note>
+        </div>
+      ) : created ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div style={{
             display: 'flex', alignItems: 'center', gap: 10, padding: '12px 14px', borderRadius: 12,
@@ -148,8 +168,8 @@ function InviteSheet({ open, onClose, me }: { open: boolean; onClose: () => void
           </div>
           {error && <Note tone="error">{error}</Note>}
           <Note>
-            Send it to {created.email ?? 'them'} however you like. It works once and {daysLeft(created.expires_at)}.
-            {created.email ? ` Only ${created.email} can use it.` : ''} They’ll create an account (or sign in) and can then get the app.
+            This server can’t send email, so send the link to {created.email ?? 'them'} yourself. It works once and
+            {' '}{daysLeft(created.expires_at)}{created.email ? `, and only for ${created.email}` : ''}.
           </Note>
         </div>
       ) : (
@@ -159,9 +179,9 @@ function InviteSheet({ open, onClose, me }: { open: boolean; onClose: () => void
             <RolePicker value={role} onChange={setRole} roles={roles} />
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <Label>Their email (optional)</Label>
-            <TextInput type="email" inputMode="email" autoCapitalize="none" placeholder="name@example.com" value={email} onChange={e => setEmail(e.target.value)} />
-            <span style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45 }}>Only an account with this email can use the link. Leave it empty for anyone who has the link.</span>
+            <Label>Their email</Label>
+            <TextInput type="email" inputMode="email" autoCapitalize="none" autoComplete="off" placeholder="name@example.com" value={email} onChange={e => setEmail(e.target.value)} />
+            <span style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45 }}>The invite link is emailed here, and only this address can use it.</span>
           </div>
           {role !== 'admin' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -276,6 +296,23 @@ export default function PeopleView({ wide }: { wide: boolean }) {
     }
   };
 
+  const [resent, setResent] = useState<string | null>(null);
+  const resend = async (inv: Invite) => {
+    setActionError(null);
+    try {
+      const res = await resendInvite(inv.id);
+      if (res.sent) {
+        setResent(inv.id);
+        setTimeout(() => setResent(r => (r === inv.id ? null : r)), 3000);
+      } else if (res.url) {
+        await navigator.clipboard?.writeText(res.url).catch(() => {});
+        setActionError('This server can’t send email; a new link was copied to your clipboard.');
+      }
+    } catch (e) {
+      setActionError(apiErrorMessage(e, 'Couldn’t resend the invite. Try again.'));
+    }
+  };
+
   const cancelInvite = async (inv: Invite) => {
     try {
       await revokeInvite(inv.id);
@@ -336,7 +373,7 @@ export default function PeopleView({ wide }: { wide: boolean }) {
             ))}
           </div>
           {isOwner && people.members.length === 1 && (
-            <Note>Only you so far. Tap + to invite someone; they’ll get a link to join with their own account.</Note>
+            <Note>Only you so far. Tap + to invite someone by email; they’ll get a link to join with their own account.</Note>
           )}
         </section>
       )}
@@ -358,6 +395,11 @@ export default function PeopleView({ wide }: { wide: boolean }) {
                   </div>
                   <div style={{ fontFamily: FONT.mono, fontSize: 12, color: T.muted, marginTop: 3 }}>{daysLeft(inv.expires_at)}</div>
                 </div>
+                {resent === inv.id ? (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, color: T.online }}><Check size={14} aria-hidden />Sent</span>
+                ) : (
+                  <IconButton icon={Send} label={`Resend invite to ${inv.email ?? 'them'}`} onClick={() => resend(inv)} />
+                )}
                 <IconButton icon={Trash2} label="Cancel invite" tone="danger" onClick={() => cancelInvite(inv)} />
               </div>
             ))}

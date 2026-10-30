@@ -259,8 +259,11 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/home/invites", web::get().to(crate::homes::web::list_invites))
         .route("/home/invites", web::post().to(crate::homes::web::create_invite))
         .route("/home/invites/{id}", web::delete().to(crate::homes::web::revoke_invite))
+        .route("/home/invites/{id}/resend", web::post().to(crate::homes::web::resend_invite))
         .route("/invites/{token}", web::get().to(crate::homes::web::preview_invite))
         .route("/invites/{token}/accept", web::post().to(crate::homes::web::accept_invite))
+        .route("/invites/{token}/signup", web::post().to(crate::homes::web::signup_with_invite))
+        .route("/invites/{token}/decline", web::post().to(crate::homes::web::decline_invite))
         // Units we sell: set one up from its QR label; register them at the factory
         .route("/units/lookup", web::post().to(crate::products::web::lookup_unit))
         .route("/units/claim", web::post().to(crate::products::web::claim_unit))
