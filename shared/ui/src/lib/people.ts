@@ -27,6 +27,7 @@ export type HomePeople = {
 
 export type Invite = {
   id: string;
+  /** Always set on new invites; null only on ones made before email was required. */
   email: string | null;
   role: Exclude<HomeRole, 'owner'>;
   access: AccessRule[];
@@ -34,15 +35,27 @@ export type Invite = {
   expires_at: string;
 };
 
-/** A new invite: the link is only ever shown here, once. */
-export type CreatedInvite = Invite & { url: string; token: string };
+/** A new (or resent) invite. Normally emailed to the invitee (`sent`); only
+ *  a server without email hands the link back to share. */
+export type CreatedInvite = Invite & { sent: boolean; url?: string; token?: string };
+
+export type JoinProblem = {
+  error: 'wrong_account' | 'own_home' | 'already_member' | 'has_own_home';
+  message: string;
+};
 
 export type InvitePreview = {
   home_name: string;
   invited_by: string | null;
   role: Exclude<HomeRole, 'owner'>;
-  email_hint: string | null;
+  email: string | null;
+  /** The invited address already has a Nexora account (sign in to join). */
+  has_account: boolean;
   expires_at: string;
+  /** Present when signed in. */
+  signed_in_as?: string;
+  /** Why this account can't join; null when it can. Present when signed in. */
+  join_problem?: JoinProblem | null;
 };
 
 const MEMBERS_KEY = '/home/members';
@@ -60,8 +73,15 @@ export function useInvites(enabled: boolean) {
   return { invites: data ?? [], error, isLoading, reload };
 }
 
-export async function createInvite(input: { role: Invite['role']; email?: string; access: AccessRule[] }): Promise<CreatedInvite> {
-  const res = await api.post<CreatedInvite>(INVITES_KEY, { ...input, email: input.email?.trim() || undefined });
+export async function createInvite(input: { role: Invite['role']; email: string; access: AccessRule[] }): Promise<CreatedInvite> {
+  const res = await api.post<CreatedInvite>(INVITES_KEY, { ...input, email: input.email.trim() });
+  await mutate(INVITES_KEY);
+  return res.data;
+}
+
+/** Emails a pending invite again, with a new link (the old one stops working). */
+export async function resendInvite(id: string): Promise<CreatedInvite> {
+  const res = await api.post<CreatedInvite>(`${INVITES_KEY}/${id}/resend`);
   await mutate(INVITES_KEY);
   return res.data;
 }
@@ -90,4 +110,9 @@ export async function previewInvite(token: string): Promise<InvitePreview> {
 export async function acceptInvite(token: string): Promise<void> {
   await api.post(`/invites/${encodeURIComponent(token)}/accept`);
   await mutate(() => true, undefined, { revalidate: true });
+}
+
+/** "No thanks": the invite stops working. */
+export async function declineInvite(token: string): Promise<void> {
+  await api.post(`/invites/${encodeURIComponent(token)}/decline`);
 }
