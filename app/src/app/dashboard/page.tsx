@@ -1,10 +1,10 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import NextLink from 'next/link';
 import { useRouter } from 'next/navigation';
 import DraggableRoom from '@/components/DraggableRoom';
 import { DeleteRoomSheet, NewRoomSheet } from '@nexora/ui/components/HomeRooms';
 import HomeScreen, { RoomRenderOptions } from '@nexora/ui/components/HomeScreen';
+import HomeEmptyState from '@nexora/ui/components/HomeEmptyState';
 import { Button } from '@nexora/ui/components/AutomationUI';
 import { FONT, T } from '@nexora/ui/tokens';
 import { useStillConnecting } from '@nexora/ui/lib/connecting';
@@ -24,7 +24,7 @@ import { activeOta, otaStateTopic } from '@/lib/otaState';
 import { useIsWide } from '@/hooks/useIsWide';
 import { useDeviceTransport } from '@/lib/transport';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
-import { canAuthor, canManage, deviceLevel, integrationDeviceLevel, homeIdOf, lanSecretOf } from '@nexora/ui/lib/home';
+import { canAuthor, canManage, deviceLevel, integrationDeviceLevel, homeIdOf, roomLevel, lanSecretOf } from '@nexora/ui/lib/home';
 
 export default function DashboardPage() {
   const router = useRouter();
@@ -328,6 +328,7 @@ export default function DashboardPage() {
         canControlDevice={(devId) => deviceLevel(user, devId, room.id) === 'control'}
         canControlIntegration={(dev) => integrationDeviceLevel(user, dev.id, dev.room_id) === 'control'}
         timers={canAuthor(user)}
+        viewOnly={roomLevel(user, room.id) === 'view'}
       />
     );
   };
@@ -348,18 +349,7 @@ export default function DashboardPage() {
       >Retry</Button>
     </div>
   ) : (
-    <div style={{ padding: '56px 24px', border: `1px dashed ${T.borderStrong}`, borderRadius: 16, textAlign: 'center' }}>
-      <p style={{ fontFamily: FONT.display, color: T.text, margin: '0 0 6px', fontSize: 20, fontWeight: 600, letterSpacing: '-0.02em' }}>Welcome to Nexora</p>
-      <p style={{ color: T.muted, fontSize: 15, margin: '0 auto 18px', maxWidth: 380 }}>
-        Create a room to start adding controls, or connect a brand you already use.
-      </p>
-      <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
-        <Button kind="primary" onClick={() => setNewRoomOpen(true)}>Create a room</Button>
-        <NextLink href="/integrations" style={{ border: `1px solid ${T.border}`, background: T.surface2, color: T.text, borderRadius: 10, padding: '11px 16px', fontSize: 14, fontWeight: 600, textDecoration: 'none' }}>
-          Connect an integration
-        </NextLink>
-      </div>
-    </div>
+    <HomeEmptyState user={user} onCreateRoom={() => setNewRoomOpen(true)} />
   );
 
   return (

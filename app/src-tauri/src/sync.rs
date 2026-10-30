@@ -150,14 +150,9 @@ pub async fn sync_now(
         return Ok(SyncStatus::Offline);
     }
 
-    // Per account and home: joining or leaving a shared home starts from a full
-    // snapshot instead of a cursor from the other home.
-    let sync_key = if home == user_id {
-        format!("last_synced_at:{user_id}")
-    } else {
-        format!("last_synced_at:{user_id}:{home}")
-    };
-    let since = db::get_meta(&pool, &sync_key).await;
+    let sync_key = sync_key(&user_id, &home);
+    // Empty: a refused push reset it (see `push_dirty_to_backend`).
+    let since = db::get_meta(&pool, &sync_key).await.filter(|s| !s.is_empty());
     let mut result = pull_from_backend(&client, &api_base, &token, &pool, &home, since.as_deref()).await;
 
     // A failed pull never advances last_synced_at, so an incremental request the
@@ -260,6 +255,18 @@ async fn push_dirty_to_backend(
         .await
         .map_err(|e| e.to_string())?;
 
+    // Refused (a member editing rooms, say): the server will never take these,
+    // and retrying them forever would keep them on screen. Drop them and start
+    // the next pull from a full snapshot, which puts back what the server has.
+    if res.status() == reqwest::StatusCode::FORBIDDEN {
+        log::warn!("[sync] push refused (403); discarding {total} local changes");
+        db::clear_pushed_dirty(pool, &user_id, &rooms, &components, &devices, &commands, &deletes)
+            .await
+            .map_err(|e| e.to_string())?;
+        let me = user_id_from_token(token)?;
+        db::set_meta(pool, &sync_key(&me, home), "").await.map_err(|e| e.to_string())?;
+        return Ok(());
+    }
     if !res.status().is_success() {
         return Err(format!("push returned {}", res.status()));
     }
@@ -442,6 +449,16 @@ async fn pull_from_backend(
     }
 
     Ok(snap.server_time)
+}
+
+/// Where the pull cursor lives. Per account and home: joining or leaving a
+/// shared home starts from a full snapshot instead of a cursor from the other home.
+fn sync_key(user_id: &str, home: &str) -> String {
+    if home == user_id {
+        format!("last_synced_at:{user_id}")
+    } else {
+        format!("last_synced_at:{user_id}:{home}")
+    }
 }
 
 /// Whose rows the local database holds: the shared home's id, else the
