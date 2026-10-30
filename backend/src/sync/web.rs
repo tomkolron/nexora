@@ -78,6 +78,59 @@ fn hide_restricted(
     Ok(())
 }
 
+/// Whether a member's role or limits changed after `since`. Nothing in the home
+/// changed then, so a plain diff would miss rooms that just came into sight
+/// and keep the ones that just went out of it.
+fn access_changed_since(
+    home: &crate::homes::HomeCtx,
+    conn: &mut diesel::SqliteConnection,
+    since: chrono::NaiveDateTime,
+) -> diesel::QueryResult<bool> {
+    if home.is_owner() {
+        return Ok(false);
+    }
+    Ok(crate::homes::db::membership(conn, &home.user.id)?.is_some_and(|m| m.updated_at > since))
+}
+
+/// Everything the member can see, as changes, plus a tombstone for each room,
+/// device and component they can't: both clients keep what they have and apply
+/// tombstones, so this needs no fresh snapshot.
+fn resend_visible(
+    home: &crate::homes::HomeCtx,
+    conn: &mut diesel::SqliteConnection,
+    now: chrono::NaiveDateTime,
+) -> diesel::QueryResult<db::Changes> {
+    let mut snap = db::snapshot(conn, &home.home_id)?;
+    let everything: Vec<(&str, String)> = snap
+        .templates
+        .iter()
+        .map(|t| ("templates", t.id.clone()))
+        .chain(snap.components.iter().map(|c| ("components", c.id.clone())))
+        .chain(snap.devices.iter().map(|d| ("devices", d.id.clone())))
+        .collect();
+    hide_restricted(home, conn, &mut snap.templates, &mut snap.components, &mut snap.devices, &mut snap.device_states)?;
+    let visible: std::collections::HashSet<&str> = snap
+        .templates
+        .iter()
+        .map(|t| t.id.as_str())
+        .chain(snap.components.iter().map(|c| c.id.as_str()))
+        .chain(snap.devices.iter().map(|d| d.id.as_str()))
+        .collect();
+    let tombstones = everything
+        .into_iter()
+        .filter(|(_, id)| !visible.contains(id.as_str()))
+        .map(|(kind, entity_id)| db::Tombstone { kind: kind.to_string(), entity_id, deleted_at: now })
+        .collect();
+    Ok(db::Changes {
+        templates: snap.templates,
+        components: snap.components,
+        devices: snap.devices,
+        commands: snap.commands,
+        device_states: snap.device_states,
+        tombstones,
+    })
+}
+
 #[derive(Deserialize)]
 pub struct ChangesQuery {
     pub since: String,
@@ -101,7 +154,12 @@ pub async fn changes_api(
         }
     };
     let read_started = Utc::now().naive_utc();
-    match db::changes_since(conn, &home.home_id, since).and_then(|mut c| {
+    let changes = match access_changed_since(&home, conn, since) {
+        Ok(true) => resend_visible(&home, conn, read_started),
+        Ok(false) => db::changes_since(conn, &home.home_id, since),
+        Err(e) => Err(e),
+    };
+    match changes.and_then(|mut c| {
         hide_restricted(&home, conn, &mut c.templates, &mut c.components, &mut c.devices, &mut c.device_states)?;
         Ok(c)
     }) {

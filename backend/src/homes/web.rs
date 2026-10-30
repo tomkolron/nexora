@@ -158,6 +158,7 @@ pub struct UpdateMemberBody {
 
 pub async fn update_member(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<rumqttc::AsyncClient>,
     req: HttpRequest,
     path: web::Path<String>,
     body: web::Json<UpdateMemberBody>,
@@ -192,6 +193,8 @@ pub async fn update_member(
         try_db!(conn.immediate_transaction(|c| db::set_access(c, &target, &rules)), "set access");
     }
     info!("[homes] {} updated member {} of {}", ctx.user.id, target, ctx.home_id);
+    // What they can see changed: their open apps pull now, not on the next sync.
+    crate::sync::notify::publish_sync_available(mqtt.get_ref(), &ctx.home_id).await;
     HttpResponse::Ok().json(json!({ "ok": true }))
 }
 
