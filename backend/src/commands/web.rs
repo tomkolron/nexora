@@ -3,11 +3,30 @@ use rumqttc::AsyncClient;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::db::{create_command, delete_command, list_commands, update_command};
+use super::db::{controls_all, create_command, delete_command, list_commands, update_command};
 use super::models::Command;
 use crate::db::{DbPool, db_conn};
 use crate::sync::notify::publish_sync_available;
 use crate::homes::require_home;
+
+const NOT_ALLOWED_DEVICE: &str = "This command switches a device you can't control. Ask the owner or an admin.";
+
+/// The caller may switch everything the command did and will switch.
+fn check_devices(
+    conn: &mut diesel::SqliteConnection,
+    home: &crate::homes::HomeCtx,
+    existing: Option<&str>,
+    new_actions: Option<&str>,
+) -> Result<(), HttpResponse> {
+    match controls_all(conn, home, existing, new_actions) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(crate::homes::forbidden(NOT_ALLOWED_DEVICE)),
+        Err(e) => {
+            log::error!("{e}");
+            Err(HttpResponse::InternalServerError().finish())
+        }
+    }
+}
 
 #[derive(Deserialize)]
 pub struct CommandBody {
@@ -76,6 +95,9 @@ pub async fn create_command_api(
     if let Err(r) = home.require_author() {
         return r;
     }
+    if let Err(r) = check_devices(conn, &home, None, Some(&body.actions_string())) {
+        return r;
+    }
     match create_command(
         conn,
         &home.home_id,
@@ -111,9 +133,13 @@ pub async fn update_command_api(
     if let Err(r) = home.require_author() {
         return r;
     }
+    let id = path.into_inner();
+    if let Err(r) = check_devices(conn, &home, Some(&id), Some(&body.actions_string())) {
+        return r;
+    }
     match update_command(
         conn,
-        &path.into_inner(),
+        &id,
         &home.home_id,
         &body.name,
         &body.icon,
@@ -147,7 +173,11 @@ pub async fn delete_command_api(
     if let Err(r) = home.require_author() {
         return r;
     }
-    match delete_command(conn, &path.into_inner(), &home.home_id) {
+    let id = path.into_inner();
+    if let Err(r) = check_devices(conn, &home, Some(&id), None) {
+        return r;
+    }
+    match delete_command(conn, &id, &home.home_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {
             publish_sync_available(mqtt.get_ref(), &home.home_id).await;

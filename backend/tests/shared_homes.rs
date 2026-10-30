@@ -414,6 +414,106 @@ async fn a_members_sync_catches_up_when_their_access_changes() {
 }
 
 #[actix_web::test]
+async fn members_only_change_their_own_phone() {
+    // Someone else's phone is what "when Olivia gets home" automations run on,
+    // with the home's rights.
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let (max, ada) = (ctx.user("max"), ctx.user("ada"));
+    join(&app, &owner, &max, "member", json!([])).await;
+    join(&app, &owner, &ada, "admin", json!([])).await;
+    let person = |name: &str, mac: &str, member: Option<&str>| json!({"name": name, "mac": mac, "member_user_id": member});
+    let (status, olivia) =
+        send(&app, "POST", "/presence/people", As::Bearer(&owner), Some(&person("Olivia", "aa:bb:cc:00:00:01", Some(&owner.id)))).await;
+    assert_eq!(status, 201, "{olivia}");
+    let olivia = olivia["id"].as_str().unwrap().to_string();
+
+    let hijack = person("Olivia", "aa:bb:cc:00:00:99", Some(&owner.id));
+    assert_eq!(send(&app, "PUT", &format!("/presence/people/{olivia}"), As::Bearer(&max), Some(&hijack)).await.0, 403);
+    assert_eq!(send(&app, "DELETE", &format!("/presence/people/{olivia}"), As::Bearer(&max), None).await.0, 403);
+    let ip = json!({"ip": "192.168.1.50"});
+    assert_eq!(send(&app, "POST", &format!("/presence/people/{olivia}/this-phone"), As::Bearer(&max), Some(&ip)).await.0, 403);
+    let as_olivia = person("Not me", "aa:bb:cc:00:00:02", Some(&owner.id));
+    assert_eq!(send(&app, "POST", "/presence/people", As::Bearer(&max), Some(&as_olivia)).await.0, 403);
+    let unlinked = person("Nobody", "aa:bb:cc:00:00:03", None);
+    assert_eq!(send(&app, "POST", "/presence/people", As::Bearer(&max), Some(&unlinked)).await.0, 403);
+
+    // Their own phone is theirs to manage.
+    let (status, mine) =
+        send(&app, "POST", "/presence/people", As::Bearer(&max), Some(&person("Max", "aa:bb:cc:00:00:04", Some(&max.id)))).await;
+    assert_eq!(status, 201, "{mine}");
+    let mine = mine["id"].as_str().unwrap().to_string();
+    let moved = person("Max", "aa:bb:cc:00:00:05", Some(&max.id));
+    assert_eq!(send(&app, "PUT", &format!("/presence/people/{mine}"), As::Bearer(&max), Some(&moved)).await.0, 204);
+    let given_away = person("Max", "aa:bb:cc:00:00:05", Some(&owner.id));
+    assert_eq!(send(&app, "PUT", &format!("/presence/people/{mine}"), As::Bearer(&max), Some(&given_away)).await.0, 403);
+    assert_eq!(send(&app, "DELETE", &format!("/presence/people/{mine}"), As::Bearer(&max), None).await.0, 204);
+    // Admins manage everyone's.
+    assert_eq!(send(&app, "PUT", &format!("/presence/people/{olivia}"), As::Bearer(&ada), Some(&hijack)).await.0, 204);
+}
+
+#[actix_web::test]
+async fn commands_cannot_reach_past_a_members_limits() {
+    // Anyone in the home can run a command, so a member mustn't aim one at a
+    // device they can only look at.
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let kid = ctx.user("kid");
+    let (living, garage) = (room(&app, &owner, "Living").await, room(&app, &owner, "Garage").await);
+    device(&app, &owner, &living, "Lamp ESP").await;
+    device(&app, &owner, &garage, "Heater ESP").await;
+    let (light, heat) = (component(&app, &owner, &living, "light").await, component(&app, &owner, &garage, "heat").await);
+    join(&app, &owner, &kid, "member", json!([{"kind": "room", "id": garage, "level": "view"}])).await;
+
+    let cmd = |actions: Value| json!({"name": "Night", "icon": "moon", "color": "#fff", "actions": actions});
+    assert_eq!(send(&app, "POST", "/commands", As::Bearer(&kid), Some(&cmd(json!({ light.clone(): "off" })))).await.0, 201);
+    assert_eq!(send(&app, "POST", "/commands", As::Bearer(&kid), Some(&cmd(json!({ heat.clone(): "on" })))).await.0, 403);
+
+    let (_, owners) = send(&app, "POST", "/commands", As::Bearer(&owner), Some(&cmd(json!({ heat.clone(): "off" })))).await;
+    let id = owners["id"].as_str().unwrap().to_string();
+    let retarget = cmd(json!({ light.clone(): "on" }));
+    assert_eq!(send(&app, "PUT", &format!("/commands/{id}"), As::Bearer(&kid), Some(&retarget)).await.0, 403, "it switches the heater");
+    assert_eq!(send(&app, "DELETE", &format!("/commands/{id}"), As::Bearer(&kid), None).await.0, 403);
+
+    // Same through sync.
+    let push = json!({"commands": [{"id": id, "name": "Night", "icon": "moon", "color": "#fff", "actions": format!("{{\"{heat}\":\"on\"}}"), "show_on_home": true}]});
+    assert_eq!(send(&app, "POST", "/sync/push", As::Bearer(&kid), Some(&push)).await.0, 403);
+    let push = json!({"deletes": [{"kind": "commands", "id": id}]});
+    assert_eq!(send(&app, "POST", "/sync/push", As::Bearer(&kid), Some(&push)).await.0, 403);
+    let (_, list) = send(&app, "GET", "/commands", As::Bearer(&owner), None).await;
+    assert!(list.as_array().unwrap().iter().any(|c| c["id"] == id && c["actions"][&heat] == "off"), "{list}");
+}
+
+#[actix_web::test]
+async fn a_device_moving_out_of_a_members_sight_leaves_their_app() {
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let kid = ctx.user("kid");
+    let (living, study) = (room(&app, &owner, "Living").await, room(&app, &owner, "Study").await);
+    let lamp = device(&app, &owner, &living, "Lamp ESP").await;
+    join(&app, &owner, &kid, "member", json!([{"kind": "room", "id": study, "level": "none"}])).await;
+    // Joined a while ago: only the move can explain a resend.
+    diesel::sql_query("UPDATE home_members SET updated_at = datetime(updated_at, '-1 hour')")
+        .execute(&mut ctx.conn())
+        .unwrap();
+    let (_, snap) = send(&app, "GET", "/sync/snapshot", As::Bearer(&kid), None).await;
+    assert_eq!(ids(&snap["devices"]), vec![lamp.clone()]);
+    let since = snap["server_time"].as_str().unwrap().replace('+', "%2B");
+
+    let moved = json!({"name": "Lamp ESP", "template_id": study});
+    assert_eq!(send(&app, "PUT", &format!("/devices/{lamp}"), As::Bearer(&owner), Some(&moved)).await.0, 204);
+    let (_, diff) = send(&app, "GET", &format!("/sync/changes?since={since}"), As::Bearer(&kid), None).await;
+    assert!(ids(&diff["devices"]).is_empty(), "{diff}");
+    assert!(
+        diff["tombstones"].as_array().unwrap().iter().any(|t| t["kind"] == "devices" && t["entity_id"] == lamp),
+        "{diff}"
+    );
+}
+
+#[actix_web::test]
 async fn components_follow_the_device_they_run_on() {
     // Email off: the link comes back to the inviter (tests/invites.rs
     // covers emailing it).
@@ -473,6 +573,14 @@ async fn the_broker_applies_the_same_limits() {
     for rest in ["led", "ota/cmd", "nvs_clear", "restart"] {
         assert!(!acl(&app, &kid, &t(&lamp, rest), 2).await, "{rest}");
     }
+    // Update manifests link to an image with the home's device login in it,
+    // and build output is the owner's: neither reaches members.
+    assert!(!acl(&app, &kid, &t(&lamp, "ota/cmd"), 1).await, "OTA manifest");
+    assert!(!acl(&app, &kid, &format!("home/{}/builds/b1", owner.id), 1).await, "build output");
+    assert!(acl(&app, &kid, &t(&lamp, "ota/state"), 1).await, "update progress is fine");
+    assert!(acl(&app, &admin, &t(&lamp, "ota/cmd"), 1).await);
+    assert_eq!(send(&app, "GET", &format!("/devices/{lamp}/ota"), As::Bearer(&kid), None).await.0, 403);
+    assert_eq!(send(&app, "GET", &format!("/devices/{lamp}/ota"), As::Bearer(&admin), None).await.0, 200);
     assert!(acl(&app, &kid, &format!("home/{}/app/probe", owner.id), 2).await);
     assert!(!acl(&app, &kid, &format!("home/{}/sync", owner.id), 2).await);
     // Admins: the whole home. Strangers: nothing.

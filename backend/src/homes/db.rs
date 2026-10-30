@@ -3,7 +3,7 @@ use diesel::prelude::*;
 
 use super::{AccessRule, Level, Role, Subject};
 use crate::schema::{
-    commands, home_invites, home_members, integration_devices, integrations, managed_devices,
+    commands, home_invites, invite_emails, home_members, integration_devices, integrations, managed_devices,
     member_access, presence_people, templates, users,
 };
 use crate::users::models::User;
@@ -121,6 +121,15 @@ pub fn remove_member(conn: &mut SqliteConnection, home_id: &str, user_id: &str) 
         .set(presence_people::member_user_id.eq(None::<String>))
         .execute(conn)?;
         diesel::delete(member_access::table.filter(member_access::user_id.eq(user_id))).execute(conn)?;
+        diesel::update(
+            home_invites::table
+                .filter(home_invites::home_id.eq(home_id))
+                .filter(home_invites::created_by.eq(user_id))
+                .filter(home_invites::accepted_at.is_null())
+                .filter(home_invites::revoked_at.is_null()),
+        )
+        .set(home_invites::revoked_at.eq(Some(Utc::now().naive_utc())))
+        .execute(conn)?;
         diesel::delete(
             home_members::table
                 .filter(home_members::user_id.eq(user_id))
@@ -226,12 +235,23 @@ pub fn revoke_pending_for_email(conn: &mut SqliteConnection, home_id: &str, emai
 
 /// Invite emails a home sent since `since` (new invites and resends; a
 /// resend moves `created_at`).
+/// Invite emails (new ones and resends) the home sent after `since`.
 pub fn invites_sent_since(conn: &mut SqliteConnection, home_id: &str, since: NaiveDateTime) -> QueryResult<i64> {
-    home_invites::table
-        .filter(home_invites::home_id.eq(home_id))
-        .filter(home_invites::created_at.gt(since))
+    invite_emails::table
+        .filter(invite_emails::home_id.eq(home_id))
+        .filter(invite_emails::sent_at.gt(since))
         .count()
         .get_result(conn)
+}
+
+/// Counts an invite email towards the home's cap; rows past a day go.
+pub fn record_invite_email(conn: &mut SqliteConnection, home_id: &str) -> QueryResult<()> {
+    let now = Utc::now().naive_utc();
+    diesel::delete(invite_emails::table.filter(invite_emails::sent_at.lt(now - chrono::Duration::days(1)))).execute(conn)?;
+    diesel::insert_into(invite_emails::table)
+        .values((invite_emails::home_id.eq(home_id), invite_emails::sent_at.eq(now)))
+        .execute(conn)?;
+    Ok(())
 }
 
 /// A pending invite of this home, by id.
@@ -277,6 +297,8 @@ pub enum AcceptOutcome {
     NotPending,
     /// The account already belongs to a home it doesn't own.
     AlreadyMember,
+    /// The account has rooms, devices or people of its own.
+    HasOwnHome,
 }
 
 /// Turns a pending invite into a membership, atomically: the invite can be
@@ -292,12 +314,29 @@ pub fn accept_invite(conn: &mut SqliteConnection, invite_id: &str, user_id: &str
         else {
             return Ok(AcceptOutcome::NotPending);
         };
-        if !inv.is_pending(now) {
+        // The inviting home's owner has since joined another home: theirs is
+        // no longer a home to join (it would hand out their rights there).
+        if !inv.is_pending(now) || membership(conn, &inv.home_id)?.is_some() {
             return Ok(AcceptOutcome::NotPending);
         }
         if membership(conn, user_id)?.is_some() {
             return Ok(AcceptOutcome::AlreadyMember);
         }
+        // Checked by the caller too, but again here so a parallel request
+        // (adding a room, accepting someone into this account's home) can't
+        // slip in between.
+        if has_members(conn, user_id)? || has_own_home_data(conn, user_id)? {
+            return Ok(AcceptOutcome::HasOwnHome);
+        }
+        // Joining another home ends this account's own: its invites go too.
+        diesel::update(
+            home_invites::table
+                .filter(home_invites::home_id.eq(user_id))
+                .filter(home_invites::accepted_at.is_null())
+                .filter(home_invites::revoked_at.is_null()),
+        )
+        .set(home_invites::revoked_at.eq(Some(now)))
+        .execute(conn)?;
         diesel::insert_into(home_members::table)
             .values((
                 home_members::user_id.eq(user_id),
