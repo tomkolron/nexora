@@ -78,16 +78,22 @@ fn hide_restricted(
     Ok(())
 }
 
-/// Whether a member's role or limits changed after `since`. Nothing in the home
-/// changed then, so a plain diff would miss rooms that just came into sight
-/// and keep the ones that just went out of it.
-fn access_changed_since(
+/// Whether to resend everything the member can see instead of a diff:
+/// - always for someone with limits: a device moving into a room they can't
+///   see, or out of one, changes what they see without touching what they
+///   had (a diff would leave it behind, or never bring its tiles);
+/// - for anyone else in the home, when their role or limits changed after
+///   `since`: nothing in the home changed then either.
+fn needs_full_resend(
     home: &crate::homes::HomeCtx,
     conn: &mut diesel::SqliteConnection,
     since: chrono::NaiveDateTime,
 ) -> diesel::QueryResult<bool> {
     if home.is_owner() {
         return Ok(false);
+    }
+    if !home.unrestricted() {
+        return Ok(true);
     }
     Ok(crate::homes::db::membership(conn, &home.user.id)?.is_some_and(|m| m.updated_at > since))
 }
@@ -154,7 +160,7 @@ pub async fn changes_api(
         }
     };
     let read_started = Utc::now().naive_utc();
-    let changes = match access_changed_since(&home, conn, since) {
+    let changes = match needs_full_resend(&home, conn, since) {
         Ok(true) => resend_visible(&home, conn, read_started),
         Ok(false) => db::changes_since(conn, &home.home_id, since),
         Err(e) => Err(e),
@@ -221,6 +227,21 @@ pub async fn push_api(
     if !body.commands.is_empty() || body.deletes.iter().any(|d| is_command(&d.kind)) {
         if let Err(r) = home.require_author() {
             return r;
+        }
+        // Same per-device limits as the commands endpoints.
+        let changes = body.commands.iter().map(|c| (c.id.as_str(), Some(c.actions.as_str())));
+        let deletes = body.deletes.iter().filter(|d| is_command(&d.kind)).map(|d| (d.id.as_str(), None));
+        for (id, actions) in changes.chain(deletes) {
+            match crate::commands::db::controls_all(conn, &home, Some(id), actions) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return crate::homes::forbidden("A command switches a device you can't control.");
+                }
+                Err(e) => {
+                    log::error!("sync push: {e}");
+                    return HttpResponse::InternalServerError().finish();
+                }
+            }
         }
     }
     let now = Utc::now().naive_utc();

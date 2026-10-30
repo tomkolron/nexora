@@ -72,3 +72,47 @@ pub fn delete_command(conn: &mut SqliteConnection, id: &str, user_id: &str) -> Q
         Ok(deleted)
     })
 }
+
+/// Whether `home`'s user controls every device a command switches: the one
+/// stored as `existing_id` (when changing or deleting it) and `new_actions`
+/// (when saving). Anyone in the home can run a command, so a member with a
+/// limit must not be able to aim one past it. Keys are component ids; ones
+/// that no longer exist switch nothing and are let through.
+pub fn controls_all(
+    conn: &mut SqliteConnection,
+    home: &crate::homes::HomeCtx,
+    existing_id: Option<&str>,
+    new_actions: Option<&str>,
+) -> QueryResult<bool> {
+    let Some(topo) = home.topology(conn)? else {
+        return Ok(true);
+    };
+    let mut keys: Vec<String> = Vec::new();
+    let mut add = |actions: &str| {
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(actions) {
+            keys.extend(map.keys().cloned());
+        }
+    };
+    if let Some(id) = existing_id {
+        let stored: Option<String> = commands::table
+            .find(id)
+            .filter(commands::user_id.eq(&home.home_id))
+            .select(commands::actions)
+            .first(conn)
+            .optional()?;
+        if let Some(a) = stored {
+            add(&a);
+        }
+    }
+    if let Some(a) = new_actions {
+        add(a);
+    }
+    for key in keys {
+        if let Some(c) = crate::templates::db::get_component_for_user(conn, &key, &home.home_id)? {
+            if home.component_level(&topo, &c.template_id, &c.config) != crate::homes::Level::Control {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}

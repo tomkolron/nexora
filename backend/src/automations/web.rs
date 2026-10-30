@@ -385,6 +385,36 @@ fn person_member(conn: &mut SqliteConnection, home: &HomeCtx, body: &PersonBody)
     Ok(Some(uid.to_string()))
 }
 
+/// Members manage only their own phone: someone else's phone is what the
+/// owner's "when Olivia gets home" automations run on, with the home's rights.
+/// `existing` is the person being changed (None when adding one), `member`
+/// who it will be linked to afterwards (None when deleting).
+fn may_edit_person(
+    conn: &mut SqliteConnection,
+    home: &HomeCtx,
+    existing: Option<&str>,
+    member: Option<Option<&str>>,
+) -> Result<(), HttpResponse> {
+    if home.role.can_manage() {
+        return Ok(());
+    }
+    let me = home.user.id.as_str();
+    let forbidden = || crate::homes::forbidden("You can only add or change your own phone. Ask the owner or an admin.");
+    if let Some(id) = existing {
+        let people = db::list_people(conn, &home.home_id).map_err(internal)?;
+        let Some(p) = people.iter().find(|p| p.id == id) else {
+            return Err(HttpResponse::NotFound().finish());
+        };
+        if p.member_user_id.as_deref() != Some(me) {
+            return Err(forbidden());
+        }
+    }
+    match member {
+        Some(m) if m != Some(me) => Err(forbidden()),
+        _ => Ok(()),
+    }
+}
+
 impl PersonBody {
     fn checked(&self) -> Result<(String, String), HttpResponse> {
         let name = self.name.trim();
@@ -424,6 +454,9 @@ pub async fn create_person_api(pool: web::Data<DbPool>, req: HttpRequest, body: 
         Ok(m) => m,
         Err(r) => return r,
     };
+    if let Err(r) = may_edit_person(conn, &home, None, Some(member.as_deref())) {
+        return r;
+    }
     match db::create_person(conn, &home.home_id, &name, &mac) {
         Ok(mut p) => {
             if member.is_some() {
@@ -457,6 +490,9 @@ pub async fn update_person_api(
         Err(r) => return r,
     };
     let id = path.into_inner();
+    if let Err(r) = may_edit_person(conn, &home, Some(&id), Some(member.as_deref())) {
+        return r;
+    }
     match db::update_person(conn, &id, &home.home_id, &name, &mac) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => match db::set_person_member(conn, &id, &home.home_id, member.as_deref()) {
@@ -472,7 +508,11 @@ pub async fn delete_person_api(pool: web::Data<DbPool>, req: HttpRequest, path: 
     let conn = &mut db_conn!(pool);
     let home = auth!(req, conn);
     check!(home.require_author());
-    match db::delete_person(conn, &path.into_inner(), &home.home_id) {
+    let id = path.into_inner();
+    if let Err(r) = may_edit_person(conn, &home, Some(&id), None) {
+        return r;
+    }
+    match db::delete_person(conn, &id, &home.home_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => HttpResponse::NoContent().finish(),
         Err(e) => internal(e),
@@ -601,6 +641,11 @@ pub async fn this_phone_api(
         let Some(me) = people.iter().find(|p| p.id == person_id) else {
             return HttpResponse::NotFound().finish();
         };
+        // It can move the person's phone: only for the owner and admins, or
+        // that person themselves.
+        if !home.role.can_manage() && me.member_user_id.as_deref() != Some(home.user.id.as_str()) {
+            return crate::homes::forbidden("You can only update your own phone.");
+        }
         let found = match db::neighbor_at_ip(conn, &home.home_id, &ip, (Utc::now() - ip_window()).naive_utc()) {
             Ok(n) => n,
             Err(e) => return internal(e),

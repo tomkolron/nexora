@@ -329,6 +329,14 @@ diesel::table! {
 }
 
 diesel::table! {
+    invite_emails (id) {
+        id -> Integer,
+        home_id -> Text,
+        sent_at -> Timestamp,
+    }
+}
+
+diesel::table! {
     home_invites (id) {
         id -> Text,
         home_id -> Text,
@@ -388,6 +396,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     home_members,
     integration_devices,
     integrations,
+    invite_emails,
     lan_neighbors,
     managed_devices,
     member_access,

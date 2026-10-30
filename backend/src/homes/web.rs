@@ -200,7 +200,13 @@ pub async fn update_member(
 }
 
 /// Removes someone from the home. Anyone can remove themselves ("leave").
-pub async fn remove_member(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+/// Invites they sent go with them.
+pub async fn remove_member(
+    pool: web::Data<DbPool>,
+    mqtt: web::Data<rumqttc::AsyncClient>,
+    req: HttpRequest,
+    path: web::Path<String>,
+) -> HttpResponse {
     let conn = &mut db_conn!(pool);
     let ctx = home!(req, conn);
     let target = path.into_inner();
@@ -222,6 +228,7 @@ pub async fn remove_member(pool: web::Data<DbPool>, req: HttpRequest, path: web:
     }
     try_db!(db::remove_member(conn, &ctx.home_id, &target), "remove member");
     info!("[homes] {} removed {} from {}", ctx.user.id, target, ctx.home_id);
+    crate::sync::notify::publish_sync_available(mqtt.get_ref(), &ctx.home_id).await;
     HttpResponse::Ok().json(json!({ "ok": true }))
 }
 
@@ -269,6 +276,7 @@ fn send_invite(conn: &mut diesel::SqliteConnection, mailer: &web::Data<Mailer>, 
     let owner = db::get_user(conn, &inv.home_id)?;
     let has_account = get_user_by_email_ci(conn, to)?.is_some();
     let role = Role::parse_member(&inv.role).map_or("member", Role::as_str);
+    db::record_invite_email(conn, &inv.home_id)?;
     mailer.dispatch(templates::home_invite(
         to,
         &ctx.user.name,
@@ -369,6 +377,9 @@ pub async fn resend_invite(
     let Some(inv) = try_db!(db::pending_invite(conn, &ctx.home_id, &path.into_inner()), "invite lookup") else {
         return HttpResponse::NotFound().json(json!({ "error": "not_found", "message": "That invite doesn't exist." }));
     };
+    if !may_assign(&ctx, Role::parse_member(&inv.role).unwrap_or(Role::Guest)) {
+        return forbidden("Only the owner can resend an invite to be an admin.");
+    }
     let now = Utc::now().naive_utc();
     if (now - inv.created_at).num_seconds() < INVITE_RESEND_AFTER_SECS {
         return HttpResponse::TooManyRequests().json(json!({
@@ -402,7 +413,13 @@ pub async fn revoke_invite(pool: web::Data<DbPool>, req: HttpRequest, path: web:
     if let Err(r) = ctx.require_manage() {
         return r;
     }
-    match try_db!(db::revoke_invite(conn, &ctx.home_id, &path.into_inner()), "revoke invite") {
+    let id = path.into_inner();
+    if let Some(inv) = try_db!(db::pending_invite(conn, &ctx.home_id, &id), "invite lookup") {
+        if !may_assign(&ctx, Role::parse_member(&inv.role).unwrap_or(Role::Guest)) {
+            return forbidden("Only the owner can cancel an invite to be an admin.");
+        }
+    }
+    match try_db!(db::revoke_invite(conn, &ctx.home_id, &id), "revoke invite") {
         0 => HttpResponse::NotFound().json(json!({ "error": "not_found", "message": "That invite doesn't exist." })),
         _ => HttpResponse::Ok().json(json!({ "ok": true })),
     }
@@ -417,7 +434,12 @@ fn invite_gone() -> HttpResponse {
 
 /// A pending invite by its link's token, or the response to send.
 fn pending_by_token(conn: &mut diesel::SqliteConnection, token: &str) -> Result<InviteRow, HttpResponse> {
-    match db::invite_by_token_hash(conn, &hash_token(token)) {
+    let found = db::invite_by_token_hash(conn, &hash_token(token)).and_then(|inv| match inv {
+        // Its home's owner has joined another home since: nothing to join.
+        Some(inv) if db::membership(conn, &inv.home_id)?.is_some() => Ok(None),
+        other => Ok(other),
+    });
+    match found {
         Ok(Some(inv)) if inv.is_pending(Utc::now().naive_utc()) => Ok(inv),
         Ok(_) => Err(invite_gone()),
         Err(e) => {
@@ -426,6 +448,9 @@ fn pending_by_token(conn: &mut diesel::SqliteConnection, token: &str) -> Result<
         }
     }
 }
+
+const HAS_OWN_HOME: &str = "Your account already has its own home with rooms or devices, and an account can be in one home. \
+     Ask for an invite to a different email, or remove your rooms and devices first.";
 
 /// Why `user` can't join with `inv`, as (error code, message); None if they can.
 fn join_problem(conn: &mut diesel::SqliteConnection, inv: &InviteRow, user: &User) -> diesel::QueryResult<Option<(&'static str, &'static str)>> {
@@ -439,11 +464,7 @@ fn join_problem(conn: &mut diesel::SqliteConnection, inv: &InviteRow, user: &Use
         return Ok(Some(("already_member", "Your account is already part of a home. Leave it first to join another.")));
     }
     if db::has_members(conn, &user.id)? || db::has_own_home_data(conn, &user.id)? {
-        return Ok(Some((
-            "has_own_home",
-            "Your account already has its own home with rooms or devices, and an account can be in one home. \
-             Ask for an invite to a different email, or remove your rooms and devices first.",
-        )));
+        return Ok(Some(("has_own_home", HAS_OWN_HOME)));
     }
     Ok(None)
 }
@@ -490,6 +511,7 @@ fn join(conn: &mut diesel::SqliteConnection, inv: &InviteRow, user: User) -> Htt
         AcceptOutcome::AlreadyMember => {
             return conflict("already_member", "Your account is already part of a home. Leave it first to join another.");
         }
+        AcceptOutcome::HasOwnHome => return conflict("has_own_home", HAS_OWN_HOME),
     }
     info!("[homes] {} joined {} as {}", user.id, inv.home_id, inv.role);
     let ctx = try_db!(home_for(conn, user), "home after join");
@@ -571,7 +593,7 @@ pub async fn signup_with_invite(
     match try_db!(db::accept_invite(conn, &inv.id, &user.id), "accept invite") {
         AcceptOutcome::Joined => {}
         // Used up in a race; the account exists, so they can sign in and ask again.
-        AcceptOutcome::NotPending | AcceptOutcome::AlreadyMember => return invite_gone(),
+        AcceptOutcome::NotPending | AcceptOutcome::AlreadyMember | AcceptOutcome::HasOwnHome => return invite_gone(),
     }
     info!("[homes] {} signed up from an invite and joined {} as {}", user.id, inv.home_id, inv.role);
     signed_in(HttpResponse::Created(), &user, user.session_version, Some(&email))

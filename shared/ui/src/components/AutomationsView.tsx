@@ -220,6 +220,7 @@ export default function AutomationsView() {
           canEdit={author}
           canConfigure={canManage(user)}
           members={homePeople?.members ?? []}
+          onlyMine={canManage(user) ? undefined : user?.id}
         />
       )}
       {tab === 'rules' && author && <AddFab label="New automation" onClick={() => openNew()} wide={pageWide} />}
