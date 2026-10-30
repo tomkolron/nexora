@@ -892,7 +892,8 @@ async fn deploy_build(
         .await
         .map_err(|e| e.to_string())?;
     db::set_target(conn, device_id, &build.version).ok();
-    db::insert_event(conn, device_id, user_id, &build.version, "triggered", Some(&url)).ok();
+    // Not the URL: its token downloads an image carrying the home's device login.
+    db::insert_event(conn, device_id, user_id, &build.version, "triggered", None).ok();
     state::publish(conn, mqtt, user_id, device_id).await;
     Ok(url)
 }
@@ -910,6 +911,10 @@ pub async fn ota_status_api(
         Ok(h) => h,
         Err(r) => return r,
     };
+    // Firmware is for the owner and admins, like the rest of a device's page.
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
     if get_managed_device(conn, &device_id, &home.home_id)
         .ok()
         .flatten()
@@ -918,7 +923,13 @@ pub async fn ota_status_api(
         return HttpResponse::NotFound().finish();
     }
     let fw = db::get_device_firmware(conn, &device_id).ok().flatten();
-    let events = db::recent_events(conn, &device_id, 20).unwrap_or_default();
+    let mut events = db::recent_events(conn, &device_id, 20).unwrap_or_default();
+    // Older "triggered" events stored the tokened download URL.
+    for e in &mut events {
+        if e.detail.as_deref().is_some_and(|d| d.contains("token=")) {
+            e.detail = None;
+        }
+    }
     HttpResponse::Ok().json(json!({ "firmware": fw, "events": events }))
 }
 

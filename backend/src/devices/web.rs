@@ -129,7 +129,14 @@ pub fn member_acl(
     };
     let write = acc == 2 || acc == 3;
     if !write {
+        // Update manifests carry a download link to an image with the home's
+        // device login in it, and build topics carry compile output: both are
+        // for the owner and admins only.
+        if rest.starts_with("builds/") {
+            return Ok(false);
+        }
         return match device {
+            Some((_, sub)) if sub == "ota/cmd" || sub.starts_with("ota/cmd/") => Ok(false),
             Some((id, _)) => Ok(level_of(id)?.visible()),
             None => Ok(true),
         };

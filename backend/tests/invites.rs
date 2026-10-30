@@ -212,3 +212,67 @@ async fn without_email_the_inviter_gets_the_link_to_share() {
     assert_eq!(inv["sent"], false);
     assert!(inv["url"].as_str().unwrap().contains("/invite?token="));
 }
+
+#[actix_web::test]
+async fn an_invite_dies_when_its_homes_owner_joins_another_home() {
+    // Otherwise Bob would become an admin of Alice's "home" while Alice is a
+    // member of Carol's, and act there with Alice's rights.
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let (alice, bob, carol) = (ctx.user("alice"), ctx.user("bob"), ctx.user("carol"));
+    invite(&app, &alice, "bob@example.com", "admin").await;
+    let stale = ctx.invite_token("bob@example.com").unwrap();
+    invite(&app, &carol, "alice@example.com", "member").await;
+    let to_carol = ctx.invite_token("alice@example.com").unwrap();
+    assert_eq!(post(&app, &format!("/invites/{to_carol}/accept"), As::Bearer(&alice), Value::Null).await.0, 200);
+
+    assert_eq!(send(&app, "GET", &format!("/invites/{stale}"), As::Anonymous, None).await.0, 410);
+    assert_eq!(post(&app, &format!("/invites/{stale}/accept"), As::Bearer(&bob), Value::Null).await.0, 410);
+    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&bob), None).await;
+    assert_eq!(me["home"]["id"], bob.id, "Bob is still in his own home");
+}
+
+#[actix_web::test]
+async fn resends_count_towards_the_hourly_email_cap() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let (_, inv) = invite(&app, &owner, "dana@example.com", "guest").await;
+    let resend = format!("/home/invites/{}/resend", inv["id"].as_str().unwrap());
+    for i in 1..20 {
+        diesel::sql_query("UPDATE home_invites SET created_at = datetime(created_at, '-61 seconds')")
+            .execute(&mut ctx.conn())
+            .unwrap();
+        assert_eq!(post(&app, &resend, As::Bearer(&owner), Value::Null).await.0, 200, "resend {i}");
+    }
+    diesel::sql_query("UPDATE home_invites SET created_at = datetime(created_at, '-61 seconds')")
+        .execute(&mut ctx.conn())
+        .unwrap();
+    let (status, body) = post(&app, &resend, As::Bearer(&owner), Value::Null).await;
+    assert_eq!((status, body["error"].as_str()), (429, Some("too_many_invites")), "20 emails in the hour");
+    assert_eq!(invite(&app, &owner, "eve@example.com", "guest").await.0, 429);
+}
+
+#[actix_web::test]
+async fn only_the_owner_resends_or_cancels_admin_invites_and_a_removed_admins_invites_go() {
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let ada = ctx.user("ada");
+    let (_, to_ada) = invite(&app, &owner, "ada@example.com", "admin").await;
+    post(&app, &format!("/invites/{}/accept", to_ada["token"].as_str().unwrap()), As::Bearer(&ada), Value::Null).await;
+
+    let (_, admin_inv) = invite(&app, &owner, "zed@example.com", "admin").await;
+    let id = admin_inv["id"].as_str().unwrap();
+    diesel::sql_query("UPDATE home_invites SET created_at = datetime(created_at, '-61 seconds')")
+        .execute(&mut ctx.conn())
+        .unwrap();
+    assert_eq!(post(&app, &format!("/home/invites/{id}/resend"), As::Bearer(&ada), Value::Null).await.0, 403);
+    assert_eq!(send(&app, "DELETE", &format!("/home/invites/{id}"), As::Bearer(&ada), None).await.0, 403);
+
+    let (status, by_ada) = invite(&app, &ada, "gus@example.com", "guest").await;
+    assert_eq!(status, 201);
+    let token = by_ada["token"].as_str().unwrap().to_string();
+    assert_eq!(send(&app, "DELETE", &format!("/home/members/{}", ada.id), As::Bearer(&owner), None).await.0, 200);
+    assert_eq!(send(&app, "GET", &format!("/invites/{token}"), As::Anonymous, None).await.0, 410, "went with Ada");
+}
