@@ -329,6 +329,51 @@ async fn hidden_rooms_and_devices_disappear_for_that_member() {
 }
 
 #[actix_web::test]
+async fn members_and_guests_cannot_change_rooms_through_sync_either() {
+    // The apps write locally and push through /sync/push, so that route has to
+    // hold the same line as POST /templates: a member's token replaying an
+    // admin's push gets nowhere.
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let (admin, member, guest) = (ctx.user("ada"), ctx.user("max"), ctx.user("gus"));
+    join(&app, &owner, &admin, "admin", json!([])).await;
+    join(&app, &owner, &member, "member", json!([])).await;
+    join(&app, &owner, &guest, "guest", json!([])).await;
+    let kitchen = room(&app, &owner, "Kitchen").await;
+    let lamp = device(&app, &owner, &kitchen, "Lamp ESP").await;
+    let switch = component(&app, &owner, &kitchen, "switch").await;
+
+    let new_room = || json!({"templates": [{"id": "00000000-0000-4000-8000-000000000001", "name": "Attic", "position": 9}]});
+    let pushes = [
+        new_room(),
+        json!({"templates": [{"id": kitchen, "name": "Galley", "position": 0}]}),
+        json!({"components": [{"id": switch, "template_id": kitchen, "component_type": "toggle", "label": "x", "topic_suffix": "x", "cmd_suffix": "x_cmd", "config": "{}", "grid_x": 0, "grid_y": 0, "grid_w": 1, "grid_h": 1}]}),
+        json!({"devices": [{"id": lamp, "name": "Mine now", "template_id": null}]}),
+        json!({"deletes": [{"kind": "templates", "id": kitchen}]}),
+        json!({"deletes": [{"kind": "devices", "id": lamp}]}),
+        json!({"deletes": [{"kind": "components", "id": switch}]}),
+    ];
+    for who in [&member, &guest] {
+        for body in &pushes {
+            let (status, resp) = send(&app, "POST", "/sync/push", As::Bearer(who), Some(body)).await;
+            assert_eq!(status, 403, "{body} -> {resp}");
+        }
+    }
+    let (_, rooms) = send(&app, "GET", "/templates", As::Bearer(&owner), None).await;
+    assert_eq!(ids(&rooms), vec![kitchen.clone()], "nothing was created or deleted");
+    assert_eq!(rooms[0]["name"], "Kitchen");
+    let (_, dev) = send(&app, "GET", &format!("/devices/{lamp}"), As::Bearer(&owner), None).await;
+    assert_eq!(dev["device"]["name"], "Lamp ESP");
+    assert_eq!(dev["components"][0]["label"], "switch");
+
+    // The same push from an admin goes through.
+    assert_eq!(send(&app, "POST", "/sync/push", As::Bearer(&admin), Some(&new_room())).await.0, 200);
+    let (_, rooms) = send(&app, "GET", "/templates", As::Bearer(&owner), None).await;
+    assert_eq!(rooms.as_array().unwrap().len(), 2);
+}
+
+#[actix_web::test]
 async fn a_members_sync_catches_up_when_their_access_changes() {
     // Nothing in the home changes when the owner opens or closes a room for
     // someone, so their app's "what changed since" pull has to resend it.
