@@ -311,7 +311,16 @@ async function pushDirty() {
 
   const payload = await buildPushPayload(dirty);
   const { api } = await import('@nexora/ui/lib/api');
-  await api.post('/sync/push', payload);
+  try {
+    await api.post('/sync/push', payload);
+  } catch (e) {
+    // Refused (a member editing rooms, say): the server will never take these,
+    // and while they're pending no pull is applied. Drop them and start over
+    // from a full snapshot, which puts back what the server has.
+    if ((e as { response?: { status?: number } }).response?.status !== 403) throw e;
+    console.warn(`[web-sync] push refused; discarding ${dirty.length} local changes`);
+    window.localStorage.removeItem(scopedLastSyncKey());
+  }
   await removeDirtyRecords(dirty);
 }
 

@@ -9,6 +9,7 @@ import { Eye, EyeOff, GripVertical, Pencil, Plus, Trash2 } from 'lucide-react';
 import DeviceWidget from '@/components/DeviceWidget';
 import { IntegrationDeviceTile, applyIntegrationCommand, parseLightState } from '@/components/IntegrationDeviceTile';
 import { TimerCorner } from './DeviceTimers';
+import { ViewOnlyPill, ViewOnlyTile } from './ViewOnly';
 import { DeviceDashboard, IntegrationDevice, ManagedDevice, Template, TemplateComponent, resolveComponentDevice, sendIntegrationDeviceCommand } from '@/lib/api';
 import { ActionState } from '@/lib/commands';
 import { readAcState } from '@/lib/ac';
@@ -64,6 +65,9 @@ type Props = {
   canControlIntegration?: (dev: IntegrationDevice) => boolean;
   /** Offer timers on tiles. They're server-side automations, so not for guests. Default: yes. */
   timers?: boolean;
+  /** The whole room is view-only for this account: one pill on the header
+   *  instead of an eye on every tile. */
+  viewOnly?: boolean;
 };
 
 /** A view-only tile: shows its state, takes no taps. */
@@ -89,7 +93,7 @@ export function tileGrid(wide: boolean): React.CSSProperties {
 const sortByGrid = (cs: TemplateComponent[]) =>
   [...cs].sort((a, b) => a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x);
 
-export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], roomDevices, deviceConnected, deviceUpdating, deviceConnecting, boardError = false, onRetry, layout, online, connected, getState, onCommand, onRoomAction, onEditRoom, hidden = false, onToggleHidden, onDeleteRoom, reorderable = true, canControlDevice, canControlIntegration, timers = true }: Props) {
+export default function DraggableRoom({ room, board, fallbackComponents, intDevices = [], roomDevices, deviceConnected, deviceUpdating, deviceConnecting, boardError = false, onRetry, layout, online, connected, getState, onCommand, onRoomAction, onEditRoom, hidden = false, onToggleHidden, onDeleteRoom, reorderable = true, canControlDevice, canControlIntegration, timers = true, viewOnly = false }: Props) {
   const controls = useDragControls();
   const [menuOpen, setMenuOpen] = usePopover(`room:${room.id}`);
   const [intOptimistic, setIntOptimistic] = useState<Record<string, string | null>>({});
@@ -180,6 +184,7 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
       {hidden && (
         <span style={{ fontSize: 12, fontWeight: 500, color: T.muted, background: T.surface2, borderRadius: 6, padding: '2px 8px' }}>Hidden</span>
       )}
+      {viewOnly && <ViewOnlyPill />}
       <span style={{ flex: 1 }} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
         {canSwitchAny && (
@@ -237,10 +242,12 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
             );
             if (!locked) return tile;
             return (
-              <div key={stateKey} title="View only" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...LOCKED_STYLE }}
-                ref={el => { el?.toggleAttribute('inert', true); }}>
-                {tile}
-              </div>
+              <ViewOnlyTile key={stateKey} badge={!viewOnly}>
+                <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...LOCKED_STYLE }}
+                  ref={el => { el?.toggleAttribute('inert', true); }}>
+                  {tile}
+                </div>
+              </ViewOnlyTile>
             );
           });
 
@@ -311,11 +318,10 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
               />
             );
             if (READ_ONLY.includes(c.component_type)) return tile;
-            return (
+            const wrapped = (
               <div
                 key={c.id}
                 className={waiting ? 'nx-pulse' : undefined}
-                title={locked ? 'View only' : undefined}
                 style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(waiting ? { pointerEvents: 'none' } : {}), ...(locked ? LOCKED_STYLE : {}) }}
                 aria-busy={waiting || undefined}
                 // inert (no taps, no keyboard) while waiting or view-only; React 18 has no prop for it.
@@ -324,6 +330,7 @@ export default function DraggableRoom({ room, board, fallbackComponents, intDevi
                 {tile}
               </div>
             );
+            return locked ? <ViewOnlyTile key={c.id} badge={!viewOnly}>{wrapped}</ViewOnlyTile> : wrapped;
           })}
           {intTiles}
         </div>
