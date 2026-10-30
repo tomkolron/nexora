@@ -517,6 +517,28 @@ async fn a_device_moving_out_of_a_members_sight_leaves_their_app() {
 }
 
 #[actix_web::test]
+async fn guests_see_first_names_only() {
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let (max, gus) = (ctx.user("max"), ctx.user("gus"));
+    send(&app, "PUT", "/users/me", As::Bearer(&owner), Some(&json!({"name": "Olivia Stone"}))).await;
+    join(&app, &owner, &max, "member", json!([])).await;
+    join(&app, &owner, &gus, "guest", json!([])).await;
+
+    let (_, people) = send(&app, "GET", "/home/members", As::Bearer(&gus), None).await;
+    let people = people["members"].as_array().unwrap().clone();
+    let of = |id: &str| people.iter().find(|p| p["user_id"] == id).unwrap().clone();
+    assert_eq!(of(&owner.id)["email"], "", "{people:?}");
+    assert_eq!(of(&max.id)["email"], "");
+    assert!(!of(&owner.id)["name"].as_str().unwrap().contains(' '), "first name only: {people:?}");
+    assert_eq!(of(&gus.id)["email"], "gus@example.com", "their own");
+    // Members still see everyone.
+    let (_, people) = send(&app, "GET", "/home/members", As::Bearer(&max), None).await;
+    assert!(people["members"].as_array().unwrap().iter().all(|p| p["email"] != ""), "{people}");
+}
+
+#[actix_web::test]
 async fn components_follow_the_device_they_run_on() {
     // Email off: the link comes back to the inviter (tests/invites.rs
     // covers emailing it).
