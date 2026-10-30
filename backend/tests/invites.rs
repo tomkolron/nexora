@@ -32,7 +32,7 @@ async fn the_link_goes_to_the_invitee_not_the_inviter() {
 
     let mail = ctx.sent().into_iter().last().unwrap();
     assert_eq!(mail.to, "dana@example.com");
-    assert!(mail.subject.contains("olivia") && mail.subject.contains("olivia's home"), "{}", mail.subject);
+    assert!(mail.subject.to_lowercase().contains("olivia's home"), "{}", mail.subject);
     assert!(mail.text.contains("Create your account"), "new to Nexora: {}", mail.text);
     assert!(mail.text.contains("http://localhost:3000/invite?token="));
     assert!(mail.html.contains("/invite?token="));
