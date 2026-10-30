@@ -35,12 +35,14 @@ const LOCATE_FOR_MS = 30_000;
 
 type Locate = { phase: 'idle' | 'looking' | 'found' | 'missing'; ip?: string };
 
-function PersonSheet({ open, editing, people, members, onClose, onSaved }: {
+function PersonSheet({ open, editing, people, members, onlyMine, onClose, onSaved }: {
   open: boolean;
   editing: Person | null;
   people: Person[];
   /** Everyone in a shared home, to say whose phone this is. Empty otherwise. */
   members: HomeMember[];
+  /** A member (not the owner or an admin) only adds their own phone: always linked to them. */
+  onlyMine?: string;
   onClose: () => void;
   onSaved: (p: { firstPerson: boolean }) => void;
 }) {
@@ -63,7 +65,7 @@ function PersonSheet({ open, editing, people, members, onClose, onSaved }: {
     if (!open) return;
     run.current++;
     setName(editing?.name ?? '');
-    setMember(editing?.member_user_id ?? '');
+    setMember(onlyMine ?? editing?.member_user_id ?? '');
     setMac(editing?.mac ?? '');
     setError(null);
     setSaving(false);
@@ -159,7 +161,7 @@ function PersonSheet({ open, editing, people, members, onClose, onSaved }: {
           <TextInput value={name} maxLength={40} placeholder="Tom" onChange={e => setName(e.target.value)} />
         </div>
 
-        {members.length > 1 && (
+        {members.length > 1 && !onlyMine && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <Label>Who is this in your home?</Label>
             <select
@@ -347,7 +349,7 @@ function UpdateWatchersSheet({ devices, onClose }: { devices: ManagedDevice[]; o
   );
 }
 
-export default function PresencePanel({ people, settings, devices, onChanged, fabWide = false, canEdit = true, canConfigure = true, members = [] }: {
+export default function PresencePanel({ people, settings, devices, onChanged, fabWide = false, canEdit = true, canConfigure = true, members = [], onlyMine }: {
   people: Person[];
   settings: AutomationSettings | null;
   /** ESP32 devices that can act as the LAN scanner. */
@@ -361,6 +363,9 @@ export default function PresencePanel({ people, settings, devices, onChanged, fa
   canConfigure?: boolean;
   /** Everyone in a shared home, to link phones to people. */
   members?: HomeMember[];
+  /** Set to a member's user id: they add, change and remove only their own
+   *  phone (others' phones drive the owner's arrival rules). */
+  onlyMine?: string;
 }) {
   const [sheet, setSheet] = useState<{ open: boolean; editing: Person | null }>({ open: false, editing: null });
   const [error, setError] = useState<string | null>(null);
@@ -460,8 +465,12 @@ export default function PresencePanel({ people, settings, devices, onChanged, fa
                     <span style={{ fontFamily: 'ui-monospace, monospace' }}>{p.mac}</span> · last seen {ago(p.last_seen_at, now)}
                   </div>
                 </div>
-                {canEdit && <IconButton icon={EditIcon} label={`Edit ${p.name}`} onClick={() => setSheet({ open: true, editing: p })} />}
-                {canEdit && <IconButton icon={TrashIcon} label={`Remove ${p.name}'s phone`} tone="danger" onClick={() => remove(p)} />}
+                {canEdit && (!onlyMine || p.member_user_id === onlyMine) && (
+                  <>
+                    <IconButton icon={EditIcon} label={`Edit ${p.name}`} onClick={() => setSheet({ open: true, editing: p })} />
+                    <IconButton icon={TrashIcon} label={`Remove ${p.name}'s phone`} tone="danger" onClick={() => remove(p)} />
+                  </>
+                )}
               </div>
             ))}
           </div>
@@ -547,6 +556,7 @@ export default function PresencePanel({ people, settings, devices, onChanged, fa
         editing={sheet.editing}
         people={people}
         members={members}
+        onlyMine={onlyMine}
         onClose={() => setSheet({ open: false, editing: null })}
         onSaved={({ firstPerson }) => {
           setSheet({ open: false, editing: null });
