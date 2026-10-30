@@ -120,10 +120,20 @@ pub async fn list_members(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
     let Some(owner) = try_db!(db::get_user(conn, &ctx.home_id), "owner lookup") else {
         return internal();
     };
+    // Guests see first names only: no one's email, no full names.
+    let guest = ctx.role == Role::Guest;
+    let shown = |id: &str, name: &str, email: &str| -> (String, String) {
+        if guest && id != ctx.user.id {
+            (name.split_whitespace().next().unwrap_or_default().to_string(), String::new())
+        } else {
+            (name.to_string(), email.to_string())
+        }
+    };
+    let (name, email) = shown(&owner.id, &owner.name, &owner.email);
     let mut people = vec![json!({
         "user_id": owner.id,
-        "name": owner.name,
-        "email": owner.email,
+        "name": name,
+        "email": email,
         "profile_picture": owner.profile_picture,
         "role": Role::Owner,
         "access": [],
@@ -132,10 +142,11 @@ pub async fn list_members(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
     for (m, u) in try_db!(db::list_members(conn, &ctx.home_id), "list members") {
         let show_access = ctx.role.can_manage() || m.user_id == ctx.user.id;
         let access = if show_access { try_db!(db::access_rules(conn, &m.user_id), "access") } else { vec![] };
+        let (name, email) = shown(&m.user_id, &u.name, &u.email);
         people.push(json!({
             "user_id": m.user_id,
-            "name": u.name,
-            "email": u.email,
+            "name": name,
+            "email": email,
             "profile_picture": u.profile_picture,
             "role": m.role,
             "access": access,
