@@ -14,6 +14,10 @@ async fn invite<S: Svc<B>, B: actix_web::body::MessageBody>(
     send(app, "POST", "/home/invites", As::Bearer(by), Some(&body)).await
 }
 
+async fn email_of<S: Svc<B>, B: actix_web::body::MessageBody>(app: &S, who: &TestUser) -> String {
+    send(app, "GET", "/users/me", As::Bearer(who), None).await.1["email"].as_str().unwrap().to_string()
+}
+
 /// Invites `who` into `owner`'s home with `role` (and limits) and accepts.
 async fn join<S: Svc<B>, B: actix_web::body::MessageBody>(
     app: &S,
@@ -22,7 +26,8 @@ async fn join<S: Svc<B>, B: actix_web::body::MessageBody>(
     role: &str,
     access: Value,
 ) {
-    let (status, inv) = invite(app, owner, json!({"role": role, "access": access})).await;
+    let email = email_of(app, who).await;
+    let (status, inv) = invite(app, owner, json!({"role": role, "access": access, "email": email})).await;
     assert_eq!(status, 201, "{inv}");
     let token = inv["token"].as_str().unwrap();
     let (status, body) = send(app, "POST", &format!("/invites/{token}/accept"), As::Bearer(who), None).await;
@@ -86,14 +91,17 @@ fn ids(v: &Value) -> Vec<String> {
 
 #[actix_web::test]
 async fn an_invited_account_uses_the_home_it_joined() {
-    let ctx = Ctx::new();
+    // Email off: the link comes back to the inviter (tests/invites.rs
+    // covers emailing it).
+    let ctx = Ctx::new().with_email_off();
     let app = app!(ctx);
     let owner = ctx.user("olivia");
     let dana = ctx.user("dana");
     let kitchen = room(&app, &owner, "Kitchen").await;
 
-    let (status, inv) = invite(&app, &owner, json!({"role": "member"})).await;
+    let (status, inv) = invite(&app, &owner, json!({"role": "member", "email": "dana@example.com"})).await;
     assert_eq!(status, 201);
+    assert_eq!(inv["sent"], false);
     assert!(inv["url"].as_str().unwrap().contains("/invite?token="));
     let token = inv["token"].as_str().unwrap();
 
@@ -126,13 +134,15 @@ async fn an_invited_account_uses_the_home_it_joined() {
 
 #[actix_web::test]
 async fn an_invite_for_an_email_only_works_for_that_account() {
-    let ctx = Ctx::new();
+    // Email off: the link comes back to the inviter (tests/invites.rs
+    // covers emailing it).
+    let ctx = Ctx::new().with_email_off();
     let app = app!(ctx);
     let owner = ctx.user("olivia");
     let (_, inv) = invite(&app, &owner, json!({"role": "guest", "email": "Dana@Example.com"})).await;
     let token = inv["token"].as_str().unwrap();
     let (_, preview) = send(&app, "GET", &format!("/invites/{token}"), As::Anonymous, None).await;
-    assert_eq!(preview["email_hint"], "d***@example.com");
+    assert_eq!(preview["email"], "dana@example.com");
 
     let eve = ctx.user("eve");
     assert_eq!(send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&eve), None).await.0, 403);
@@ -142,11 +152,13 @@ async fn an_invite_for_an_email_only_works_for_that_account() {
 
 #[actix_web::test]
 async fn revoked_and_expired_invites_stop_working() {
-    let ctx = Ctx::new();
+    // Email off: the link comes back to the inviter (tests/invites.rs
+    // covers emailing it).
+    let ctx = Ctx::new().with_email_off();
     let app = app!(ctx);
     let owner = ctx.user("olivia");
-    let (_, a) = invite(&app, &owner, json!({"role": "member"})).await;
-    let (_, b) = invite(&app, &owner, json!({"role": "member"})).await;
+    let (_, a) = invite(&app, &owner, json!({"role": "member", "email": "dana@example.com"})).await;
+    let (_, b) = invite(&app, &owner, json!({"role": "member", "email": "eve@example.com"})).await;
     let (_, pending) = send(&app, "GET", "/home/invites", As::Bearer(&owner), None).await;
     assert_eq!(pending.as_array().unwrap().len(), 2);
     assert!(pending[0].get("token").is_none(), "tokens are only shown once");
@@ -164,21 +176,26 @@ async fn revoked_and_expired_invites_stop_working() {
 
 #[actix_web::test]
 async fn an_account_with_its_own_home_or_a_home_cannot_join_another() {
-    let ctx = Ctx::new();
+    // Email off: the link comes back to the inviter (tests/invites.rs
+    // covers emailing it).
+    let ctx = Ctx::new().with_email_off();
     let app = app!(ctx);
     let owner = ctx.user("olivia");
     let other = ctx.user("oscar");
     room(&app, &other, "Oscar's room").await;
-    let (_, inv) = invite(&app, &owner, json!({"role": "member"})).await;
+    let (_, inv) = invite(&app, &owner, json!({"role": "member", "email": "oscar@example.com"})).await;
     let token = inv["token"].as_str().unwrap();
     let (status, body) = send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&other), None).await;
     assert_eq!((status, body["error"].as_str()), (409, Some("has_own_home")));
-    let (status, body) = send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&owner), None).await;
-    assert_eq!((status, body["error"].as_str()), (409, Some("own_home")));
+    // The owner can't be invited to their own home.
+    let (status, body) = invite(&app, &owner, json!({"role": "member", "email": "olivia@example.com"})).await;
+    assert_eq!((status, body["error"].as_str()), (409, Some("already_in_home")));
 
     // Already in a home: leave it first.
     let dana = ctx.user("dana");
     join(&app, &other, &dana, "guest", json!([])).await;
+    let (_, inv) = invite(&app, &owner, json!({"role": "member", "email": "dana@example.com"})).await;
+    let token = inv["token"].as_str().unwrap();
     let (status, body) = send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&dana), None).await;
     assert_eq!((status, body["error"].as_str()), (409, Some("already_member")));
 }
@@ -187,7 +204,9 @@ async fn an_account_with_its_own_home_or_a_home_cannot_join_another() {
 
 #[actix_web::test]
 async fn roles_decide_who_can_change_what() {
-    let ctx = Ctx::new();
+    // Email off: the link comes back to the inviter (tests/invites.rs
+    // covers emailing it).
+    let ctx = Ctx::new().with_email_off();
     let app = app!(ctx);
     let owner = ctx.user("olivia");
     let (admin, member, guest) = (ctx.user("ada"), ctx.user("max"), ctx.user("gus"));
@@ -214,9 +233,9 @@ async fn roles_decide_who_can_change_what() {
     assert_eq!(cmds.as_array().unwrap().len(), 1);
 
     // Only the owner hands out admin.
-    assert_eq!(invite(&app, &admin, json!({"role": "admin"})).await.0, 403);
-    assert_eq!(invite(&app, &admin, json!({"role": "member"})).await.0, 201);
-    assert_eq!(invite(&app, &member, json!({"role": "guest"})).await.0, 403);
+    assert_eq!(invite(&app, &admin, json!({"role": "admin", "email": "new1@example.com"})).await.0, 403);
+    assert_eq!(invite(&app, &admin, json!({"role": "member", "email": "new2@example.com"})).await.0, 201);
+    assert_eq!(invite(&app, &member, json!({"role": "guest", "email": "new3@example.com"})).await.0, 403);
     let promote = json!({"role": "admin"});
     assert_eq!(send(&app, "PUT", &format!("/home/members/{}", guest.id), As::Bearer(&admin), Some(&promote)).await.0, 403);
     assert_eq!(send(&app, "PUT", &format!("/home/members/{}", guest.id), As::Bearer(&owner), Some(&promote)).await.0, 200);
@@ -229,7 +248,9 @@ async fn roles_decide_who_can_change_what() {
 
 #[actix_web::test]
 async fn removing_or_leaving_takes_the_home_away() {
-    let ctx = Ctx::new();
+    // Email off: the link comes back to the inviter (tests/invites.rs
+    // covers emailing it).
+    let ctx = Ctx::new().with_email_off();
     let app = app!(ctx);
     let owner = ctx.user("olivia");
     let (dana, max) = (ctx.user("dana"), ctx.user("max"));
@@ -257,7 +278,9 @@ async fn removing_or_leaving_takes_the_home_away() {
 
 #[actix_web::test]
 async fn hidden_rooms_and_devices_disappear_for_that_member() {
-    let ctx = Ctx::new();
+    // Email off: the link comes back to the inviter (tests/invites.rs
+    // covers emailing it).
+    let ctx = Ctx::new().with_email_off();
     let app = app!(ctx);
     let owner = ctx.user("olivia");
     let kid = ctx.user("kid");
@@ -307,7 +330,9 @@ async fn hidden_rooms_and_devices_disappear_for_that_member() {
 
 #[actix_web::test]
 async fn components_follow_the_device_they_run_on() {
-    let ctx = Ctx::new();
+    // Email off: the link comes back to the inviter (tests/invites.rs
+    // covers emailing it).
+    let ctx = Ctx::new().with_email_off();
     let app = app!(ctx);
     let owner = ctx.user("olivia");
     let kid = ctx.user("kid");
@@ -322,7 +347,9 @@ async fn components_follow_the_device_they_run_on() {
 
 #[actix_web::test]
 async fn the_broker_applies_the_same_limits() {
-    let ctx = Ctx::new();
+    // Email off: the link comes back to the inviter (tests/invites.rs
+    // covers emailing it).
+    let ctx = Ctx::new().with_email_off();
     let app = app!(ctx);
     let owner = ctx.user("olivia");
     let (kid, admin, stranger) = (ctx.user("kid"), ctx.user("ada"), ctx.user("eve"));
@@ -371,7 +398,9 @@ async fn the_broker_applies_the_same_limits() {
 
 #[actix_web::test]
 async fn automations_cannot_reach_past_a_members_limits() {
-    let ctx = Ctx::new();
+    // Email off: the link comes back to the inviter (tests/invites.rs
+    // covers emailing it).
+    let ctx = Ctx::new().with_email_off();
     let app = app!(ctx);
     let owner = ctx.user("olivia");
     let max = ctx.user("max");
@@ -410,7 +439,9 @@ async fn automations_cannot_reach_past_a_members_limits() {
 
 #[actix_web::test]
 async fn firmware_always_carries_the_owners_login() {
-    let ctx = Ctx::new();
+    // Email off: the link comes back to the inviter (tests/invites.rs
+    // covers emailing it).
+    let ctx = Ctx::new().with_email_off();
     let app = app!(ctx);
     let owner = ctx.user("olivia");
     let admin = ctx.user("ada");
@@ -430,7 +461,9 @@ async fn firmware_always_carries_the_owners_login() {
 
 #[actix_web::test]
 async fn a_presence_person_can_be_a_member() {
-    let ctx = Ctx::new();
+    // Email off: the link comes back to the inviter (tests/invites.rs
+    // covers emailing it).
+    let ctx = Ctx::new().with_email_off();
     let app = app!(ctx);
     let owner = ctx.user("olivia");
     let dana = ctx.user("dana");

@@ -129,6 +129,37 @@ pub fn login_code(to: &str, code: &str, ttl_secs: i64) -> Email {
     }
 }
 
+/// A link to join someone's home. `has_account`: the address already has a
+/// Nexora account (sign in to join), otherwise the link creates one.
+pub fn home_invite(to: &str, inviter: &str, home: &str, role: &str, url: &str, has_account: bool, ttl_days: i64) -> Email {
+    let action = if has_account { "Sign in with this email to join" } else { "Create your account with this link to join" };
+    let button = if has_account { "Join the home" } else { "Accept the invite" };
+    Email {
+        to: to.to_string(),
+        subject: format!("{inviter} invited you to {home} on Nexora"),
+        text: format!(
+            "{inviter} invited you to {home} on Nexora as {article} {role}.\n\n\
+             {action}:\n{url}\n\n\
+             The link works once and expires in {ttl_days} days. If you weren't expecting this, you can ignore this email.",
+            article = if role.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" },
+        ),
+        html: layout(
+            &format!("Join {home}"),
+            &format!(
+                "<b>{}</b> invited you to <b>{}</b> on Nexora as {} {}. {action}.\
+                 <div style=\"margin:24px 0;\"><a href=\"{}\" style=\"display:inline-block;padding:12px 22px;border-radius:10px;\
+                 background:#7c5ce0;color:#ffffff;text-decoration:none;font-weight:600;\">{button}</a></div>\
+                 The link works once and expires in {ttl_days} days. If you weren't expecting this, you can ignore this email.",
+                esc(inviter),
+                esc(home),
+                if role.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" },
+                esc(role),
+                esc(url),
+            ),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

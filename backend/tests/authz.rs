@@ -208,12 +208,13 @@ async fn seed<S: Svc<B>, B: MessageBody>(ctx: &Ctx, app: &S) -> World {
         .to_string();
 
     let carol = ctx.user("carol");
-    let token = ok(app, "POST", "/home/invites", As::Bearer(&a), json!({"role": "member"})).await["token"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let sent = ok(app, "POST", "/home/invites", As::Bearer(&a), json!({"role": "member", "email": "carol@example.com"})).await;
+    let token = match sent["token"].as_str() {
+        Some(t) => t.to_string(),
+        None => ctx.invite_token("carol@example.com").expect("invite emailed"),
+    };
     ok(app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&carol), Value::Null).await;
-    let invite = ok(app, "POST", "/home/invites", As::Bearer(&a), json!({"role": "guest"})).await["id"]
+    let invite = ok(app, "POST", "/home/invites", As::Bearer(&a), json!({"role": "guest", "email": "pending@example.com"})).await["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -610,8 +611,14 @@ static ROUTES: &[Route] = &[
     ),
     r!("DELETE", "/home/members/{user_id}", "/home/members/{member}", Authed),
     r!("GET", "/home/invites", "/home/invites", Authed),
-    r!("POST", "/home/invites", "/home/invites", Authed, || json!({"role": "member"})),
+    r!("POST", "/home/invites", "/home/invites", Authed, || json!({"role": "member", "email": "new@example.com"})),
     r!("DELETE", "/home/invites/{id}", "/home/invites/{invite}", Authed),
+    r!(
+        "POST",
+        "/home/invites/{id}/resend",
+        "/home/invites/{invite}/resend",
+        AuthedOwnerSkipped("only after the invite is a minute old (tests/invites.rs)")
+    ),
     r!(
         "GET",
         "/invites/{token}",
@@ -623,6 +630,18 @@ static ROUTES: &[Route] = &[
         "/invites/{token}/accept",
         "/invites/x/accept",
         Unauthed("holding the link is the invitation (tests/shared_homes.rs)")
+    ),
+    r!(
+        "POST",
+        "/invites/{token}/signup",
+        "/invites/x/signup",
+        Unauthed("the emailed link proves the address (tests/invites.rs)")
+    ),
+    r!(
+        "POST",
+        "/invites/{token}/decline",
+        "/invites/x/decline",
+        Unauthed("holding the link is the invitation (tests/invites.rs)")
     ),
     r!("GET", "/presence/people", "/presence/people", Authed),
     r!(

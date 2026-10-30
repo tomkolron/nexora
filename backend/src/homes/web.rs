@@ -12,10 +12,18 @@ use sha2::{Digest, Sha256};
 use super::db::{self, AcceptOutcome, InviteRow, NewInvite, Topology};
 use super::{AccessRule, HomeCtx, Role, Subject, forbidden, home_for, require_home};
 use crate::db::{DbPool, db_conn};
-use crate::users::password::normalize_email;
+use crate::email::{Mailer, templates};
+use crate::users::account::{blocking, signed_in};
+use crate::users::db::{create_password_user, get_user_by_email_ci};
+use crate::users::models::{NewUser, User};
+use crate::users::password::{hash_password, normalize_email, normalize_name, validate_password};
 use crate::users::require_auth;
 
 pub const INVITE_TTL_DAYS: i64 = 7;
+/// Invite emails one home may send per hour (new invites and resends).
+pub const MAX_INVITE_EMAILS_PER_HOUR: i64 = 20;
+/// Between resends of one invite.
+pub const INVITE_RESEND_AFTER_SECS: i64 = 60;
 
 fn internal() -> HttpResponse {
     HttpResponse::InternalServerError().json(json!({ "error": "internal", "message": "Something went wrong. Try again." }))
@@ -62,18 +70,6 @@ fn hash_token(token: &str) -> String {
 fn invite_url(token: &str) -> String {
     let base = std::env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".into());
     format!("{}/invite?token={token}", base.trim_end_matches('/'))
-}
-
-/// `d***@example.com`: enough for the invitee to know which account to use,
-/// without handing the full address to whoever holds the link.
-fn mask_email(email: &str) -> String {
-    match email.split_once('@') {
-        Some((local, domain)) => {
-            let first: String = local.chars().take(1).collect();
-            format!("{first}***@{domain}")
-        }
-        None => "***".into(),
-    }
 }
 
 /// Keeps only limits on rooms and devices that belong to this home, one per
@@ -239,14 +235,58 @@ pub async fn list_invites(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
 
 #[derive(Deserialize)]
 pub struct CreateInviteBody {
-    pub email: Option<String>,
+    pub email: String,
     pub role: String,
     #[serde(default)]
     pub access: Vec<AccessRule>,
 }
 
-/// Creates a single-use invite link. The token is only ever returned here.
-pub async fn create_invite(pool: web::Data<DbPool>, req: HttpRequest, body: web::Json<CreateInviteBody>) -> HttpResponse {
+fn too_many_invites() -> HttpResponse {
+    HttpResponse::TooManyRequests().json(json!({
+        "error": "too_many_invites",
+        "message": "Too many invites sent in the last hour. Try again later.",
+    }))
+}
+
+fn new_token() -> String {
+    let mut raw = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut raw);
+    URL_SAFE_NO_PAD.encode(raw)
+}
+
+/// Emails the invite link to the invitee, worded for whether they already
+/// have an account. Returns false when the server has no email (the link is
+/// then handed to the inviter to share instead).
+fn send_invite(conn: &mut diesel::SqliteConnection, mailer: &web::Data<Mailer>, ctx: &HomeCtx, inv: &InviteRow, token: &str) -> diesel::QueryResult<bool> {
+    if !mailer.is_enabled() {
+        return Ok(false);
+    }
+    let Some(to) = inv.email.as_deref() else { return Ok(false) };
+    let owner = db::get_user(conn, &inv.home_id)?;
+    let has_account = get_user_by_email_ci(conn, to)?.is_some();
+    let role = Role::parse_member(&inv.role).map_or("member", Role::as_str);
+    mailer.dispatch(templates::home_invite(
+        to,
+        &ctx.user.name,
+        &home_name(owner.as_ref().map_or("", |u| u.name.as_str())),
+        role,
+        &invite_url(token),
+        has_account,
+        INVITE_TTL_DAYS,
+    ));
+    Ok(true)
+}
+
+/// Invites someone by email: the link goes to their inbox, not to the
+/// inviter, so only the invitee can use it (and the sign-up it offers can
+/// trust the address). A new invite to the same person replaces the old one.
+/// Without email on the server, the link is returned for the inviter to share.
+pub async fn create_invite(
+    pool: web::Data<DbPool>,
+    mailer: web::Data<Mailer>,
+    req: HttpRequest,
+    body: web::Json<CreateInviteBody>,
+) -> HttpResponse {
     let conn = &mut db_conn!(pool);
     let ctx = home!(req, conn);
     if let Err(r) = ctx.require_manage() {
@@ -259,26 +299,36 @@ pub async fn create_invite(pool: web::Data<DbPool>, req: HttpRequest, body: web:
     if !may_assign(&ctx, role) {
         return forbidden("Only the owner can invite an admin.");
     }
-    let email = match body.email.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
-        Some(e) => match normalize_email(e) {
-            Ok(e) => Some(e),
-            Err(msg) => return bad_request("invalid_input", msg),
-        },
-        None => None,
+    let email = match normalize_email(body.email.trim()) {
+        Ok(e) => e,
+        Err(msg) => return bad_request("invalid_input", msg),
     };
+    // Already here: the owner, or a member.
+    if let Some(existing) = try_db!(get_user_by_email_ci(conn, &email), "invitee lookup") {
+        let in_this_home = existing.id == ctx.home_id
+            || try_db!(db::membership(conn, &existing.id), "invitee membership").is_some_and(|m| m.home_id == ctx.home_id);
+        if in_this_home {
+            return conflict("already_in_home", "That person is already in this home.");
+        }
+    }
+    if mailer.is_enabled()
+        && try_db!(db::invites_sent_since(conn, &ctx.home_id, Utc::now().naive_utc() - Duration::hours(1)), "invite count")
+            >= MAX_INVITE_EMAILS_PER_HOUR
+    {
+        return too_many_invites();
+    }
     let topo = try_db!(Topology::load(conn, &ctx.home_id), "topology");
     let rooms = try_db!(home_rooms(conn, &ctx.home_id), "rooms");
     let access = if role.can_manage() { vec![] } else { validate_access(&topo, &rooms, body.access) };
 
-    let mut raw = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut raw);
-    let token = URL_SAFE_NO_PAD.encode(raw);
+    try_db!(db::revoke_pending_for_email(conn, &ctx.home_id, &email), "replace invite");
+    let token = new_token();
     let inv = try_db!(
         db::create_invite(
             conn,
             NewInvite {
                 home_id: &ctx.home_id,
-                email: email.as_deref(),
+                email: Some(&email),
                 role,
                 access: &access,
                 token_hash: &hash_token(&token),
@@ -288,11 +338,58 @@ pub async fn create_invite(pool: web::Data<DbPool>, req: HttpRequest, body: web:
         ),
         "create invite"
     );
-    info!("[homes] {} invited a {} to {}", ctx.user.id, role.as_str(), ctx.home_id);
+    let sent = try_db!(send_invite(conn, &mailer, &ctx, &inv, &token), "send invite");
+    info!("[homes] {} invited a {} to {} (emailed: {sent})", ctx.user.id, role.as_str(), ctx.home_id);
     let mut out = invite_json(&inv);
-    out["url"] = json!(invite_url(&token));
-    out["token"] = json!(token);
+    out["sent"] = json!(sent);
+    if !sent {
+        out["url"] = json!(invite_url(&token));
+        out["token"] = json!(token);
+    }
     HttpResponse::Created().json(out)
+}
+
+/// Emails a pending invite again, with a new link (the old one stops working)
+/// and a fresh week.
+pub async fn resend_invite(
+    pool: web::Data<DbPool>,
+    mailer: web::Data<Mailer>,
+    req: HttpRequest,
+    path: web::Path<String>,
+) -> HttpResponse {
+    let conn = &mut db_conn!(pool);
+    let ctx = home!(req, conn);
+    if let Err(r) = ctx.require_manage() {
+        return r;
+    }
+    let Some(inv) = try_db!(db::pending_invite(conn, &ctx.home_id, &path.into_inner()), "invite lookup") else {
+        return HttpResponse::NotFound().json(json!({ "error": "not_found", "message": "That invite doesn't exist." }));
+    };
+    let now = Utc::now().naive_utc();
+    if (now - inv.created_at).num_seconds() < INVITE_RESEND_AFTER_SECS {
+        return HttpResponse::TooManyRequests().json(json!({
+            "error": "too_soon",
+            "message": "That invite was just sent. Give it a minute before sending it again.",
+        }));
+    }
+    if mailer.is_enabled()
+        && try_db!(db::invites_sent_since(conn, &ctx.home_id, now - Duration::hours(1)), "invite count") >= MAX_INVITE_EMAILS_PER_HOUR
+    {
+        return too_many_invites();
+    }
+    let token = new_token();
+    try_db!(db::rotate_invite(conn, &inv.id, &hash_token(&token), now + Duration::days(INVITE_TTL_DAYS)), "rotate invite");
+    let Some(inv) = try_db!(db::pending_invite(conn, &ctx.home_id, &inv.id), "invite reload") else {
+        return internal();
+    };
+    let sent = try_db!(send_invite(conn, &mailer, &ctx, &inv, &token), "send invite");
+    let mut out = invite_json(&inv);
+    out["sent"] = json!(sent);
+    if !sent {
+        out["url"] = json!(invite_url(&token));
+        out["token"] = json!(token);
+    }
+    HttpResponse::Ok().json(out)
 }
 
 pub async fn revoke_invite(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
@@ -314,59 +411,80 @@ fn invite_gone() -> HttpResponse {
     }))
 }
 
-/// What an invite link is for, shown before signing in. Public: the token is
-/// the secret.
-pub async fn preview_invite(pool: web::Data<DbPool>, path: web::Path<String>) -> HttpResponse {
-    let conn = &mut db_conn!(pool);
-    let Some(inv) = try_db!(db::invite_by_token_hash(conn, &hash_token(&path.into_inner())), "invite lookup") else {
-        return invite_gone();
-    };
-    if !inv.is_pending(Utc::now().naive_utc()) {
-        return invite_gone();
+/// A pending invite by its link's token, or the response to send.
+fn pending_by_token(conn: &mut diesel::SqliteConnection, token: &str) -> Result<InviteRow, HttpResponse> {
+    match db::invite_by_token_hash(conn, &hash_token(token)) {
+        Ok(Some(inv)) if inv.is_pending(Utc::now().naive_utc()) => Ok(inv),
+        Ok(_) => Err(invite_gone()),
+        Err(e) => {
+            error!("[homes] invite lookup: {e}");
+            Err(internal())
+        }
     }
+}
+
+/// Why `user` can't join with `inv`, as (error code, message); None if they can.
+fn join_problem(conn: &mut diesel::SqliteConnection, inv: &InviteRow, user: &User) -> diesel::QueryResult<Option<(&'static str, &'static str)>> {
+    if inv.email.as_deref().is_some_and(|e| !e.eq_ignore_ascii_case(user.email.trim())) {
+        return Ok(Some(("wrong_account", "This invite is for a different email address. Sign in with that account instead.")));
+    }
+    if inv.home_id == user.id {
+        return Ok(Some(("own_home", "This is your own home.")));
+    }
+    if db::membership(conn, &user.id)?.is_some() {
+        return Ok(Some(("already_member", "Your account is already part of a home. Leave it first to join another.")));
+    }
+    if db::has_members(conn, &user.id)? || db::has_own_home_data(conn, &user.id)? {
+        return Ok(Some((
+            "has_own_home",
+            "Your account already has its own home with rooms or devices, and an account can be in one home. \
+             Ask for an invite to a different email, or remove your rooms and devices first.",
+        )));
+    }
+    Ok(None)
+}
+
+/// What an invite link is for. Public: the token is the secret, and only the
+/// invitee's inbox gets it. Says whether the invited address already has an
+/// account (sign in and join) or not (sign up right here); signed in, also
+/// whether this account can join.
+pub async fn preview_invite(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+    let conn = &mut db_conn!(pool);
+    let inv = match pending_by_token(conn, &path.into_inner()) {
+        Ok(i) => i,
+        Err(r) => return r,
+    };
     let owner = try_db!(db::get_user(conn, &inv.home_id), "owner lookup");
     let inviter = try_db!(db::get_user(conn, &inv.created_by), "inviter lookup");
-    HttpResponse::Ok().json(json!({
+    let has_account = match inv.email.as_deref() {
+        Some(e) => try_db!(get_user_by_email_ci(conn, e), "invitee lookup").is_some(),
+        None => false,
+    };
+    let mut out = json!({
         "home_name": home_name(owner.as_ref().map_or("", |u| u.name.as_str())),
         "invited_by": inviter.map(|u| u.name),
         "role": inv.role,
-        "email_hint": inv.email.as_deref().map(mask_email),
+        "email": inv.email,
+        "has_account": has_account,
         "expires_at": inv.expires_at.and_utc(),
-    }))
+    });
+    if let Ok(user) = require_auth(&req, conn) {
+        let problem = try_db!(join_problem(conn, &inv, &user), "join check");
+        out["signed_in_as"] = json!(user.email);
+        out["join_problem"] = match problem {
+            Some((error, message)) => json!({ "error": error, "message": message }),
+            None => Value::Null,
+        };
+    }
+    HttpResponse::Ok().json(out)
 }
 
-/// Joins the home the invite is for. The signed-in account must match the
-/// invite's email (when it has one), must not already be in a home, and must
-/// not have rooms or devices of its own (they'd disappear from view).
-pub async fn accept_invite(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
-    let conn = &mut db_conn!(pool);
-    let user = match require_auth(&req, conn) {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
-    let Some(inv) = try_db!(db::invite_by_token_hash(conn, &hash_token(&path.into_inner())), "invite lookup") else {
-        return invite_gone();
-    };
-    if !inv.is_pending(Utc::now().naive_utc()) {
-        return invite_gone();
-    }
-    if inv.email.as_deref().is_some_and(|e| !e.eq_ignore_ascii_case(user.email.trim())) {
-        return forbidden("This invite is for a different email address. Sign in with that account, or ask for a new invite.");
-    }
-    if inv.home_id == user.id {
-        return conflict("own_home", "This is your own home.");
-    }
-    if try_db!(db::has_members(conn, &user.id), "members check") || try_db!(db::has_own_home_data(conn, &user.id), "own data check") {
-        return conflict(
-            "has_own_home",
-            "This account already has its own home. Sign in with a different account to join, or ask for an invite to another email.",
-        );
-    }
+fn join(conn: &mut diesel::SqliteConnection, inv: &InviteRow, user: User) -> HttpResponse {
     match try_db!(db::accept_invite(conn, &inv.id, &user.id), "accept invite") {
         AcceptOutcome::Joined => {}
         AcceptOutcome::NotPending => return invite_gone(),
         AcceptOutcome::AlreadyMember => {
-            return conflict("already_member", "This account is already part of a home. Leave it first to join another.");
+            return conflict("already_member", "Your account is already part of a home. Leave it first to join another.");
         }
     }
     info!("[homes] {} joined {} as {}", user.id, inv.home_id, inv.role);
@@ -374,13 +492,96 @@ pub async fn accept_invite(pool: web::Data<DbPool>, req: HttpRequest, path: web:
     HttpResponse::Ok().json(json!({ "home_id": ctx.home_id, "role": ctx.role }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn masks_email() {
-        assert_eq!(mask_email("dana@example.com"), "d***@example.com");
-        assert_eq!(mask_email("nope"), "***");
+/// Joins the home the invite is for, as the signed-in account (it must be
+/// the invited address, not be in a home, and have no rooms or devices of
+/// its own, which would disappear from view).
+pub async fn accept_invite(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+    let conn = &mut db_conn!(pool);
+    let user = match require_auth(&req, conn) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let inv = match pending_by_token(conn, &path.into_inner()) {
+        Ok(i) => i,
+        Err(r) => return r,
+    };
+    if let Some((error, message)) = try_db!(join_problem(conn, &inv, &user), "join check") {
+        return match error {
+            "wrong_account" => forbidden(message),
+            _ => conflict(error, message),
+        };
     }
+    join(conn, &inv, user)
+}
+
+#[derive(Deserialize)]
+pub struct InviteSignupBody {
+    pub name: Option<String>,
+    pub password: String,
+}
+
+/// Creates the invitee's account and joins the home in one go. The link was
+/// emailed to the invited address, so holding it proves the address: no
+/// separate code. Only for an address without an account (else sign in).
+pub async fn signup_with_invite(
+    pool: web::Data<DbPool>,
+    path: web::Path<String>,
+    body: web::Json<InviteSignupBody>,
+) -> HttpResponse {
+    let body = body.into_inner();
+    let token = path.into_inner();
+    let (inv, email) = {
+        let conn = &mut db_conn!(pool);
+        let inv = match pending_by_token(conn, &token) {
+            Ok(i) => i,
+            Err(r) => return r,
+        };
+        // Only invites that went to an inbox prove an address.
+        let Some(email) = inv.email.clone() else {
+            return bad_request("no_email", "This invite isn't tied to an email. Create an account, then open the link again.");
+        };
+        if try_db!(get_user_by_email_ci(conn, &email), "invitee lookup").is_some() {
+            return conflict("account_exists", "This email already has a Nexora account. Sign in to join.");
+        }
+        (inv, email)
+    };
+    let name = match body.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) => match normalize_name(n) {
+            Ok(n) => n,
+            Err(msg) => return bad_request("invalid_input", msg),
+        },
+        None => email.split('@').next().unwrap_or_default().to_string(),
+    };
+    if let Err(msg) = validate_password(&body.password, &email) {
+        return bad_request("invalid_input", msg);
+    }
+    let password = body.password;
+    let Some(Ok(hash)) = blocking(move || hash_password(&password)).await else {
+        return internal();
+    };
+    let conn = &mut db_conn!(pool);
+    let user = match try_db!(create_password_user(conn, NewUser::with_password(name, email.clone(), hash)), "invite signup") {
+        Some(u) => u,
+        None => return conflict("account_exists", "This email already has a Nexora account. Sign in to join."),
+    };
+    match try_db!(db::accept_invite(conn, &inv.id, &user.id), "accept invite") {
+        AcceptOutcome::Joined => {}
+        // Used up in a race; the account exists, so they can sign in and ask again.
+        AcceptOutcome::NotPending | AcceptOutcome::AlreadyMember => return invite_gone(),
+    }
+    info!("[homes] {} signed up from an invite and joined {} as {}", user.id, inv.home_id, inv.role);
+    signed_in(HttpResponse::Created(), &user, user.session_version, Some(&email))
+}
+
+/// "No thanks": the invite stops working. Holding the link is enough, like
+/// accepting it.
+pub async fn decline_invite(pool: web::Data<DbPool>, path: web::Path<String>) -> HttpResponse {
+    let conn = &mut db_conn!(pool);
+    let inv = match pending_by_token(conn, &path.into_inner()) {
+        Ok(i) => i,
+        Err(r) => return r,
+    };
+    try_db!(db::decline_invite(conn, &inv.id), "decline invite");
+    info!("[homes] invite {} to {} declined", inv.id, inv.home_id);
+    HttpResponse::Ok().json(json!({ "ok": true }))
 }

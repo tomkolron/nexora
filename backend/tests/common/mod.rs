@@ -112,6 +112,14 @@ impl Ctx {
             .map(str::to_string)
     }
 
+    /// The invite token in the newest email to `to` (its link's `token=`).
+    pub fn invite_token(&self, to: &str) -> Option<String> {
+        let sent = self.sent();
+        let email = sent.iter().rev().find(|e| e.to == to)?;
+        let at = email.text.find("token=")? + "token=".len();
+        Some(email.text[at..].split(|c: char| c.is_whitespace()).next()?.to_string())
+    }
+
     /// Moves every emailed code `secs` into the past (rate limits, expiry).
     pub fn age_email_codes(&self, secs: i64) {
         diesel::sql_query(format!(
