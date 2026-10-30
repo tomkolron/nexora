@@ -46,10 +46,34 @@ pub fn claimed_device(conn: &mut SqliteConnection, unit: &Unit) -> QueryResult<O
         .optional()
 }
 
+pub enum Registered {
+    Created,
+    Renewed,
+    /// In a customer's home, and `force` wasn't passed: left alone.
+    Claimed,
+}
+
 /// Registers a unit at the factory, or gives an existing one a new code (a
-/// re-flash or a new label). Clears any claim: the caller has checked it's
-/// free or been told to take it back.
-pub fn register_unit(conn: &mut SqliteConnection, serial: &str, model: &str, code_hash: &str) -> QueryResult<bool> {
+/// re-flash or a new label), which clears any claim. A unit in a home is only
+/// taken back with `force`; the check and the write are one transaction, so a
+/// claim landing in between can't be wiped.
+pub fn register_unit(
+    conn: &mut SqliteConnection,
+    serial: &str,
+    model: &str,
+    code_hash: &str,
+    force: bool,
+) -> QueryResult<Registered> {
+    conn.immediate_transaction(|conn| {
+        let claimed = unit_by_serial(conn, serial)?.is_some_and(|u| u.home_id.is_some());
+        if claimed && !force {
+            return Ok(Registered::Claimed);
+        }
+        write_unit(conn, serial, model, code_hash)
+    })
+}
+
+fn write_unit(conn: &mut SqliteConnection, serial: &str, model: &str, code_hash: &str) -> QueryResult<Registered> {
     let now = Utc::now().naive_utc();
     let none: Option<String> = None;
     let none_at: Option<NaiveDateTime> = None;
@@ -64,7 +88,7 @@ pub fn register_unit(conn: &mut SqliteConnection, serial: &str, model: &str, cod
         ))
         .execute(conn)?;
     if updated > 0 {
-        return Ok(false);
+        return Ok(Registered::Renewed);
     }
     diesel::insert_into(device_units::table)
         .values((
@@ -75,7 +99,7 @@ pub fn register_unit(conn: &mut SqliteConnection, serial: &str, model: &str, cod
             device_units::updated_at.eq(now),
         ))
         .execute(conn)?;
-    Ok(true)
+    Ok(Registered::Created)
 }
 
 /// Where a claimed unit goes.

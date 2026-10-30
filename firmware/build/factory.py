@@ -79,6 +79,11 @@ def esptool_cmd() -> list[str]:
 
 
 def build(pio: str, env: str) -> Path:
+    # Units we sell only accept firmware we signed (product.cpp won't compile
+    # without the key either); say so before a long build, not after.
+    if not (FW_DIR / "keys" / "ota_public_key.h").exists():
+        die("firmware/keys/ota_public_key.h is missing: product firmware must verify OTA signatures "
+            "(copy the production key, or run scripts/gen_ota_keys.sh for a test batch)")
     print(f"[factory] building {env}…")
     subprocess.run([pio, "run", "-e", env, "--project-dir", str(FW_DIR)], check=True)
     out = Path(os.environ.get("PLATFORMIO_BUILD_DIR", FW_DIR / ".pio" / "build")) / env

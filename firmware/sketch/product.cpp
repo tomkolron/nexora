@@ -12,12 +12,14 @@
 #ifdef NEXORA_PRODUCT
 
 #include <NexoraDevice.h>
-#if __has_include("ota_public_key.h")
+// Units we sell must only ever run firmware we signed: without the key the
+// library skips the OTA signature check, so a product build refuses to compile
+// rather than ship that. Generate it with scripts/gen_ota_keys.sh.
+#if !__has_include("ota_public_key.h")
+#error "firmware/keys/ota_public_key.h is missing: product firmware must verify OTA signatures (scripts/gen_ota_keys.sh)"
+#endif
 #include "ota_public_key.h"
 #define NEXORA_PRODUCT_OTA_KEY NEXORA_OTA_PUBLIC_KEY
-#else
-#define NEXORA_PRODUCT_OTA_KEY nullptr  // local build without keys: OTA signature checks skipped
-#endif
 
 using namespace nexora;
 

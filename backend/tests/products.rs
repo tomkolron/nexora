@@ -277,6 +277,45 @@ async fn wrong_codes_are_throttled() {
 }
 
 #[actix_web::test]
+async fn a_right_code_does_not_reset_the_wrong_ones() {
+    // Otherwise anyone holding one label could guess forever: 9 wrong, their
+    // own code, 9 more wrong, and so on.
+    factory_env();
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let code = make_unit(&app, "smart_socket", "AABBCCDDEE01").await;
+    for _ in 0..9 {
+        assert_eq!(lookup(&app, "ZZZZ-ZZZZ-ZZZZ").await.0, 404);
+    }
+    assert_eq!(lookup(&app, &code).await.0, 200);
+    assert_eq!(lookup(&app, "ZZZZ-ZZZZ-ZZZY").await.0, 404, "the tenth wrong code");
+    assert_eq!(lookup(&app, "ZZZZ-ZZZZ-ZZZX").await.0, 429);
+}
+
+#[actix_web::test]
+async fn someone_whose_home_owns_a_unit_cannot_join_another_home() {
+    // Their unit stays bound to their own home until decommissioned; in
+    // someone else's home they could neither add it back nor release it.
+    factory_env();
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let (ann, bob) = (ctx.user("ann"), ctx.user("bob"));
+    let code = make_unit(&app, "smart_socket", "AABBCCDDEE01").await;
+    let (status, body) = claim(&app, &ann, json!({"code": code, "room_name": "Hall"})).await;
+    assert_eq!(status, 201, "{body}");
+    let device = body["device"]["id"].as_str().unwrap().to_string();
+    let room = body["device"]["template_id"].as_str().unwrap().to_string();
+    send(&app, "DELETE", &format!("/devices/{device}"), As::Bearer(&ann), None).await;
+    send(&app, "DELETE", &format!("/templates/{room}"), As::Bearer(&ann), None).await;
+
+    let (status, inv) = send(&app, "POST", "/home/invites", As::Bearer(&bob), Some(&json!({"role": "admin", "email": "ann@example.com"}))).await;
+    assert_eq!(status, 201, "{inv}");
+    let token = ctx.invite_token("ann@example.com").unwrap();
+    let (status, body) = send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&ann), None).await;
+    assert_eq!((status, body["error"].as_str()), (409, Some("has_own_home")), "{body}");
+}
+
+#[actix_web::test]
 async fn re_registering_issues_a_new_code() {
     factory_env();
     let ctx = Ctx::new();

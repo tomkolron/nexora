@@ -74,7 +74,9 @@ fn unit_for_code(
     };
     match found {
         Some(unit) => {
-            attempt.succeed();
+            // A right code doesn't clear the wrong ones: otherwise anyone with
+            // one label could reset the count between guesses. They age out.
+            drop(attempt);
             Ok(unit)
         }
         None => {
@@ -237,17 +239,18 @@ pub async fn register_unit(pool: web::Data<DbPool>, req: HttpRequest, body: web:
         return bad_request("mac must be the chip's 6-byte MAC, e.g. AA:BB:CC:DD:EE:FF.");
     };
     let conn = &mut db_conn!(pool);
-    let existing = try_db!(db::unit_by_serial(conn, &serial), "unit lookup");
-    let in_a_home = existing.is_some_and(|u| u.home_id.is_some());
-    if in_a_home && !body.force {
-        return error(
-            actix_web::http::StatusCode::CONFLICT,
-            "claimed",
-            "This unit is in a customer's home. Pass force to take it back.",
-        );
-    }
     let code = new_code();
-    let created = try_db!(db::register_unit(conn, &serial, &m.id, &hash_code(&code)), "register");
+    let created = match try_db!(db::register_unit(conn, &serial, &m.id, &hash_code(&code), body.force), "register") {
+        db::Registered::Created => true,
+        db::Registered::Renewed => false,
+        db::Registered::Claimed => {
+            return error(
+                actix_web::http::StatusCode::CONFLICT,
+                "claimed",
+                "This unit is in a customer's home. Pass force to take it back.",
+            );
+        }
+    };
     info!("[products] {} {} {}", if created { "registered" } else { "re-registered" }, m.id, serial);
     let status = if created { actix_web::http::StatusCode::CREATED } else { actix_web::http::StatusCode::OK };
     HttpResponse::build(status).json(json!({
