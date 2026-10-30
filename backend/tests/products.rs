@@ -46,11 +46,14 @@ async fn components<S: Svc<B>, B: actix_web::body::MessageBody>(app: &S, who: &T
     body["components"].as_array().cloned().unwrap_or_default()
 }
 
-/// Invites `who` into `owner`'s home with `role` and accepts.
-async fn join<S: Svc<B>, B: actix_web::body::MessageBody>(app: &S, owner: &TestUser, who: &TestUser, role: &str) {
-    let (status, inv) = send(app, "POST", "/home/invites", As::Bearer(owner), Some(&json!({"role": role}))).await;
+/// Invites `who` into `owner`'s home with `role` and accepts with the
+/// emailed link.
+async fn join<S: Svc<B>, B: actix_web::body::MessageBody>(ctx: &Ctx, app: &S, owner: &TestUser, who: &TestUser, role: &str) {
+    let email = send(app, "GET", "/users/me", As::Bearer(who), None).await.1["email"].as_str().unwrap().to_string();
+    let (status, inv) =
+        send(app, "POST", "/home/invites", As::Bearer(owner), Some(&json!({"role": role, "email": email}))).await;
     assert_eq!(status, 201, "{inv}");
-    let token = inv["token"].as_str().unwrap();
+    let token = ctx.invite_token(&email).expect("invite emailed");
     let (status, body) = send(app, "POST", &format!("/invites/{token}/accept"), As::Bearer(who), None).await;
     assert_eq!(status, 200, "{body}");
 }
@@ -241,8 +244,8 @@ async fn admins_add_units_to_the_shared_home_and_others_cant() {
     let owner = ctx.user("olivia");
     let admin = ctx.user("adam");
     let member = ctx.user("max");
-    join(&app, &owner, &admin, "admin").await;
-    join(&app, &owner, &member, "member").await;
+    join(&ctx, &app, &owner, &admin, "admin").await;
+    join(&ctx, &app, &owner, &member, "member").await;
     let code = make_unit(&app, "smart_socket", "AABBCCDDEE01").await;
 
     let (status, body) = claim(&app, &member, json!({"code": code, "room_name": "Den"})).await;
