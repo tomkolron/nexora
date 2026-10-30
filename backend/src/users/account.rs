@@ -104,7 +104,7 @@ pub(super) fn locked_out(retry_after: std::time::Duration) -> HttpResponse {
 /// A signed-in response: the session cookie for the web app and the token in
 /// the body for native clients. Password sign-ins (`device_email`) also get
 /// a device token, as a cookie and in the body.
-pub(super) fn signed_in(
+pub(crate) fn signed_in(
     resp: actix_web::HttpResponseBuilder,
     user: &User,
     session_version: i32,
@@ -159,7 +159,7 @@ fn signed_in_on(
 }
 
 /// Argon2 is deliberately slow; keep it off the async workers.
-pub(super) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     match web::block(f).await {
         Ok(v) => Some(v),
         Err(e) => {
