@@ -75,6 +75,9 @@ services:
       SESSION_SECRET_KEY: ${SESSION_SECRET_KEY}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
+      # Email (verification + password reset codes) through Resend; both or neither.
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
       REDIRECT_URI: ${REDIRECT_URI}
       NEXORA_FIRMWARE_SRC_DIR: /firmware
       NEXORA_BUILD_ENV: c3_supermini

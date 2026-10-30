@@ -1,7 +1,9 @@
-/** Pages a signed-out visitor may stay on: the landing page, sign-in/up and app downloads. */
+/** Pages a signed-out visitor may stay on: the landing page, sign-in/up, password reset and app downloads. */
+const PUBLIC_PAGES = new Set(['/', '/login', '/signup', '/reset-password', '/download']);
+
 export function isPublicPath(pathname: string): boolean {
   // trailingSlash: true (Next static export) means the URL can be '/login/'
   // as well as '/login' — compare without it.
   const path = pathname.replace(/\/+$/, '') || '/';
-  return path === '/' || path === '/login' || path === '/signup' || path === '/download' || path.startsWith('/releases/');
+  return PUBLIC_PAGES.has(path) || path.startsWith('/releases/');
 }

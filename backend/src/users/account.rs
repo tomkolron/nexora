@@ -12,8 +12,10 @@
 //! - A Google user can add a password from the profile page within a few
 //!   minutes of signing in, so a stolen old session can't plant one.
 //!
-//! There is no email-sending infrastructure, so addresses are not verified and
-//! there is no password reset by email yet.
+//! When email is on (see crate::email), sign-up first proves the address with
+//! an emailed code (`signup_start`, then `signup` with the code), and
+//! forgotten passwords are reset the same way (password_reset.rs). With email
+//! off, sign-up takes no code, as before.
 
 use actix_web::{HttpRequest, HttpResponse, web};
 use log::{error, info};
@@ -21,6 +23,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::db::link_google;
+use super::email_codes::{self, CODE_TTL_SECS, Issued, Purpose};
 use super::db::{
     bump_session_version, create_password_user, get_user_by_email_ci, set_password, update_name,
 };
@@ -32,13 +35,21 @@ use super::password::{
 };
 use super::web::{authenticate, clear_session_cookie, require_auth, session_cookie};
 use crate::db::{DbPool, db_conn};
+use crate::email::{Mailer, templates};
 use crate::login_throttle::{FREE_GLOBAL_FAILURES, Limit, LoginThrottle, MAX_FAILURES, network_of};
 use crate::rate_limit::request_client_ip;
-use crate::tokens::{create_device_token, create_session_token, verify_device_token};
+use crate::tokens::{
+    TRUSTED_DEVICE_DAYS, create_device_token, create_login_challenge, create_session_token, create_trusted_token,
+    verify_device_token, verify_login_challenge, verify_trusted_token,
+};
 
 /// Cookie carrying the web app's device token (see tokens::create_device_token).
 const DEVICE_COOKIE: &str = "nexora_device";
 const DEVICE_COOKIE_DAYS: i64 = 90;
+
+/// Cookie carrying the web app's "remember this device" token (see
+/// tokens::create_trusted_token).
+const TRUSTED_COOKIE: &str = "nexora_trusted";
 
 /// How recently a passwordless (Google) user must have signed in to add a
 /// password. Longer than a sign-in round trip, shorter than a stolen session.
@@ -46,22 +57,45 @@ const FRESH_SIGN_IN_SECS: i64 = 15 * 60;
 
 const INVALID_CREDENTIALS: &str = "Incorrect email or password.";
 const LOCKED_OUT: &str = "Too many failed attempts. Try again in a few minutes.";
-/// Signing up with an email that has an account. Without email verification
-/// sign-up can't hide that an address is registered; the per-IP rate limit on
-/// /auth bounds how fast anyone can probe.
+/// Signing up with an email that has an account. With email on, only someone
+/// holding a code for the address gets this far. With email off, sign-up
+/// can't hide that an address is registered; the per-IP rate limit on /auth
+/// bounds how fast anyone can probe.
 const SIGNUP_EMAIL_TAKEN: &str =
     "Couldn't create an account with that email. If you already have one, sign in instead.";
 
-fn bad_request(message: &str) -> HttpResponse {
+/// Wrong, expired, used-up or never-sent code: one message for all of them.
+pub(super) const INVALID_CODE: &str = "That code is wrong or has expired. Check the latest email, or send a new code.";
+
+pub(super) fn invalid_code() -> HttpResponse {
+    HttpResponse::BadRequest().json(json!({ "error": "invalid_code", "message": INVALID_CODE }))
+}
+
+pub(super) fn too_many_codes(retry_after: std::time::Duration) -> HttpResponse {
+    let secs = retry_after.as_secs().max(1);
+    HttpResponse::TooManyRequests()
+        .insert_header(("Retry-After", secs.to_string()))
+        .json(json!({
+            "error": "too_many_codes",
+            "message": if secs <= 60 {
+                format!("Wait {secs} seconds before asking for another code.")
+            } else {
+                format!("Too many codes asked for. Try again in {} minutes.", secs.div_ceil(60))
+            },
+            "retry_after": secs,
+        }))
+}
+
+pub(super) fn bad_request(message: &str) -> HttpResponse {
     HttpResponse::BadRequest().json(json!({ "error": "invalid_input", "message": message }))
 }
 
-fn internal_error() -> HttpResponse {
+pub(super) fn internal_error() -> HttpResponse {
     HttpResponse::InternalServerError()
         .json(json!({ "error": "internal", "message": "Something went wrong. Try again." }))
 }
 
-fn locked_out(retry_after: std::time::Duration) -> HttpResponse {
+pub(super) fn locked_out(retry_after: std::time::Duration) -> HttpResponse {
     HttpResponse::TooManyRequests()
         .insert_header(("Retry-After", retry_after.as_secs().max(1).to_string()))
         .json(json!({ "error": "locked_out", "message": LOCKED_OUT }))
@@ -70,11 +104,24 @@ fn locked_out(retry_after: std::time::Duration) -> HttpResponse {
 /// A signed-in response: the session cookie for the web app and the token in
 /// the body for native clients. Password sign-ins (`device_email`) also get
 /// a device token, as a cookie and in the body.
-fn signed_in(
+pub(super) fn signed_in(
+    resp: actix_web::HttpResponseBuilder,
+    user: &User,
+    session_version: i32,
+    device_email: Option<&str>,
+) -> HttpResponse {
+    signed_in_on(resp, user, session_version, device_email, false)
+}
+
+/// `signed_in`, and with `trust` also remembers this device for
+/// `TRUSTED_DEVICE_DAYS` (see `login`): a cookie for the web app and
+/// `trusted_token` in the body for native clients.
+fn signed_in_on(
     mut resp: actix_web::HttpResponseBuilder,
     user: &User,
     session_version: i32,
     device_email: Option<&str>,
+    trust: bool,
 ) -> HttpResponse {
     let token = create_session_token(&user.id, session_version);
     resp.cookie(session_cookie(token.clone()));
@@ -94,12 +141,25 @@ fn signed_in(
                 .finish(),
         );
         body["device_token"] = json!(device);
+        if trust {
+            let trusted = create_trusted_token(email, session_version);
+            resp.cookie(
+                actix_web::cookie::Cookie::build(TRUSTED_COOKIE, trusted.clone())
+                    .http_only(true)
+                    .same_site(actix_web::cookie::SameSite::None)
+                    .secure(true)
+                    .max_age(actix_web::cookie::time::Duration::days(TRUSTED_DEVICE_DAYS))
+                    .path("/")
+                    .finish(),
+            );
+            body["trusted_token"] = json!(trusted);
+        }
     }
     resp.json(body)
 }
 
 /// Argon2 is deliberately slow; keep it off the async workers.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(super) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     match web::block(f).await {
         Ok(v) => Some(v),
         Err(e) => {
@@ -126,6 +186,18 @@ fn trusted_device(
         .filter_map(|t| verify_device_token(&t).ok())
         .find(|d| d.email == email && d.session_version == user.session_version)
         .map(|d| d.jti)
+}
+
+/// Whether the request carries a live "remember this device" token for this
+/// account (body for native apps, cookie for the web).
+fn remembered_device(req: &HttpRequest, body_token: Option<&str>, user: &User) -> bool {
+    let email = user.email.to_lowercase();
+    let cookie = req.cookie(TRUSTED_COOKIE).map(|c| c.value().to_string());
+    [body_token.map(str::to_string), cookie]
+        .into_iter()
+        .flatten()
+        .filter_map(|t| verify_trusted_token(&t).ok())
+        .any(|t| t.email == email && t.session_version == user.session_version)
 }
 
 /// The limits a sign-in attempt counts against (see login_throttle). A
@@ -156,13 +228,66 @@ fn user_limits(user_id: &str) -> Vec<Limit> {
 // ── Sign up ──────────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
+pub struct EmailBody {
+    pub email: String,
+}
+
+/// Step one of sign-up: emails a code to the address. Answers the same
+/// whether or not the address has an account (which gets a "you already have
+/// an account" email instead), so this can't be used to find accounts.
+/// `verification: "none"` tells the client email is off and `signup` needs
+/// no code.
+pub async fn signup_start(
+    pool: web::Data<DbPool>,
+    mailer: web::Data<Mailer>,
+    body: web::Json<EmailBody>,
+) -> HttpResponse {
+    let email = match normalize_email(&body.email) {
+        Ok(e) => e,
+        Err(msg) => return bad_request(msg),
+    };
+    if !mailer.is_enabled() {
+        return HttpResponse::Ok().json(json!({ "verification": "none" }));
+    }
+    let conn = &mut db_conn!(pool);
+    let exists = match get_user_by_email_ci(conn, &email) {
+        Ok(u) => u.is_some(),
+        Err(e) => {
+            error!("[auth] signup start lookup failed: {e}");
+            return internal_error();
+        }
+    };
+    match email_codes::issue(conn, &email, Purpose::Signup) {
+        Ok(Issued::Code(code)) => {
+            mailer.dispatch(if exists {
+                templates::signup_existing_account(&email)
+            } else {
+                templates::signup_code(&email, &code, CODE_TTL_SECS)
+            });
+            HttpResponse::Accepted().json(json!({ "verification": "email" }))
+        }
+        Ok(Issued::RetryAfter(wait)) => too_many_codes(wait),
+        Err(e) => {
+            error!("[auth] issuing signup code failed: {e}");
+            internal_error()
+        }
+    }
+}
+
+#[derive(Deserialize)]
 pub struct SignupBody {
     pub email: String,
     pub password: String,
     pub name: Option<String>,
+    /// The emailed code from `signup_start`; required while email is on.
+    pub code: Option<String>,
 }
 
-pub async fn signup(pool: web::Data<DbPool>, body: web::Json<SignupBody>) -> HttpResponse {
+pub async fn signup(
+    pool: web::Data<DbPool>,
+    mailer: web::Data<Mailer>,
+    body: web::Json<SignupBody>,
+) -> HttpResponse {
     let body = body.into_inner();
     let email = match normalize_email(&body.email) {
         Ok(e) => e,
@@ -185,10 +310,24 @@ pub async fn signup(pool: web::Data<DbPool>, body: web::Json<SignupBody>) -> Htt
         return bad_request(msg);
     }
 
-    // Cheap pre-check so a taken address doesn't cost an Argon2 hash. The
-    // insert re-checks inside a transaction.
     {
         let conn = &mut db_conn!(pool);
+        // Checked after the fields above, so a typo in the password doesn't
+        // use up the code. Before the "taken" check: only someone who can
+        // read the inbox learns whether the address has an account.
+        if mailer.is_enabled() {
+            let code = body.code.as_deref().unwrap_or_default();
+            match email_codes::redeem(conn, &email, Purpose::Signup, code) {
+                Ok(true) => {}
+                Ok(false) => return invalid_code(),
+                Err(e) => {
+                    error!("[auth] signup code check failed: {e}");
+                    return internal_error();
+                }
+            }
+        }
+        // Cheap pre-check so a taken address doesn't cost an Argon2 hash. The
+        // insert re-checks inside a transaction.
         match get_user_by_email_ci(conn, &email) {
             Ok(Some(_)) => return bad_request(SIGNUP_EMAIL_TAKEN),
             Ok(None) => {}
@@ -232,11 +371,31 @@ pub struct LoginBody {
     /// The device token from an earlier sign-in (native apps; the web app
     /// sends it as a cookie).
     pub device_token: Option<String>,
+    /// "Remember this device for 2 weeks" (native apps send the token they
+    /// got; the web app sends it as a cookie).
+    pub trusted_token: Option<String>,
+    /// Ticked "Remember this device for 2 weeks".
+    #[serde(default)]
+    pub remember: bool,
 }
 
+/// What the client needs for the second step of a sign-in: the emailed code.
+fn code_required(email: &str, session_version: i32, remember: bool) -> HttpResponse {
+    HttpResponse::Accepted().json(json!({
+        "verification": "email_code",
+        "challenge": create_login_challenge(email, session_version),
+        "remember": remember,
+    }))
+}
+
+/// Signs in with a password. A device that isn't remembered (new, its two
+/// weeks are up, or "Remember" wasn't ticked) must also enter a code emailed
+/// to the account: the answer is then 202 with a `challenge` for
+/// `/auth/login/verify`. Without email on the server, the password is enough.
 pub async fn login(
     pool: web::Data<DbPool>,
     throttle: web::Data<LoginThrottle>,
+    mailer: web::Data<Mailer>,
     req: HttpRequest,
     body: web::Json<LoginBody>,
 ) -> HttpResponse {
@@ -280,18 +439,111 @@ pub async fn login(
     match user {
         Some(user) if ok => {
             attempt.succeed();
-            info!("Email user logged in: {}", user.email);
-            signed_in(
-                HttpResponse::Ok(),
-                &user,
-                user.session_version,
-                Some(&email),
-            )
+            if !mailer.is_enabled() || remembered_device(&req, body.trusted_token.as_deref(), &user) {
+                info!("Email user logged in: {}", user.email);
+                return signed_in(HttpResponse::Ok(), &user, user.session_version, Some(&email));
+            }
+            let conn = &mut db_conn!(pool);
+            match email_codes::issue(conn, &email, Purpose::Login) {
+                Ok(Issued::Code(code)) => {
+                    mailer.dispatch(templates::login_code(&email, &code, CODE_TTL_SECS));
+                }
+                // A code went out moments ago (say, a double-click) and still works.
+                Ok(Issued::RetryAfter(wait)) => match email_codes::has_live_code(conn, &email, Purpose::Login) {
+                    Ok(true) => {}
+                    Ok(false) => return too_many_codes(wait),
+                    Err(e) => {
+                        error!("[auth] sign-in code lookup failed: {e}");
+                        return internal_error();
+                    }
+                },
+                Err(e) => {
+                    error!("[auth] issuing sign-in code failed: {e}");
+                    return internal_error();
+                }
+            }
+            info!("Sign-in code sent to {}", user.email);
+            code_required(&email, user.session_version, body.remember)
         }
         _ => {
             attempt.fail();
             HttpResponse::Unauthorized()
                 .json(json!({ "error": "invalid_credentials", "message": INVALID_CREDENTIALS }))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct LoginVerifyBody {
+    /// From the first step's 202.
+    pub challenge: String,
+    pub code: String,
+    #[serde(default)]
+    pub remember: bool,
+}
+
+fn challenge_expired() -> HttpResponse {
+    HttpResponse::Unauthorized().json(json!({
+        "error": "challenge_expired",
+        "message": "This sign-in has expired. Enter your password again.",
+    }))
+}
+
+/// The second step of a sign-in: the code emailed by `login`. With
+/// `remember`, this device skips the code for the next two weeks.
+pub async fn login_verify(pool: web::Data<DbPool>, body: web::Json<LoginVerifyBody>) -> HttpResponse {
+    let Ok(challenge) = verify_login_challenge(&body.challenge) else {
+        return challenge_expired();
+    };
+    let conn = &mut db_conn!(pool);
+    let user = match get_user_by_email_ci(conn, &challenge.email) {
+        // A password change since the first step voids it.
+        Ok(Some(u)) if u.session_version == challenge.session_version => u,
+        Ok(_) => return challenge_expired(),
+        Err(e) => {
+            error!("[auth] sign-in verify lookup failed: {e}");
+            return internal_error();
+        }
+    };
+    match email_codes::redeem(conn, &challenge.email, Purpose::Login, &body.code) {
+        Ok(true) => {}
+        Ok(false) => return invalid_code(),
+        Err(e) => {
+            error!("[auth] sign-in code check failed: {e}");
+            return internal_error();
+        }
+    }
+    info!("Email user logged in with a code: {}{}", user.email, if body.remember { " (remembered)" } else { "" });
+    signed_in_on(HttpResponse::Ok(), &user, user.session_version, Some(&challenge.email), body.remember)
+}
+
+#[derive(Deserialize)]
+pub struct ChallengeBody {
+    pub challenge: String,
+}
+
+/// "Send a new code" during the second step of a sign-in.
+pub async fn login_resend(
+    pool: web::Data<DbPool>,
+    mailer: web::Data<Mailer>,
+    body: web::Json<ChallengeBody>,
+) -> HttpResponse {
+    let Ok(challenge) = verify_login_challenge(&body.challenge) else {
+        return challenge_expired();
+    };
+    if !mailer.is_enabled() {
+        return challenge_expired();
+    }
+    let conn = &mut db_conn!(pool);
+    match email_codes::issue(conn, &challenge.email, Purpose::Login) {
+        Ok(Issued::Code(code)) => {
+            mailer.dispatch(templates::login_code(&challenge.email, &code, CODE_TTL_SECS));
+            HttpResponse::Accepted().json(json!({ "ok": true }))
+        }
+        Ok(Issued::RetryAfter(wait)) => too_many_codes(wait),
+        Err(e) => {
+            error!("[auth] resending sign-in code failed: {e}");
+            internal_error()
         }
     }
 }

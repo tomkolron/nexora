@@ -180,6 +180,7 @@ module/
 | `tokens` | HMAC-SHA256 session, firmware-download and device tokens (sessions: 7-day TTL, revocable via `users.session_version`) |
 | `login_throttle` | In-memory lockout / backoff after failed password checks (per email+network, per email, per device, per user) |
 | `crypto` | AES-256-GCM encrypt/decrypt for integration credentials |
+| `email` | Outgoing email through Resend (`RESEND_API_KEY` + `EMAIL_FROM`); `EMAIL_DELIVERY=log` logs instead (dev). Codes live in `email_codes` (keyed hash, 10 min, 5 attempts, 1 per minute and 5 per hour per address) — `users/email_codes.rs` |
 | `auth_codes` | In-memory one-time code store for mobile OAuth (60-second TTL) |
 
 ### Entry Point (`web.rs`)
@@ -353,8 +354,13 @@ users
 |---|---|---|
 | `GET` | `/auth/google` | Initiate Google OAuth (state=web, tauri, mobile or desktop:<port>; `?link=` connects Google to the signed-in account) |
 | `GET` | `/auth/google/callback` | OAuth callback (set cookie or mobile redirect) |
-| `POST` | `/auth/signup` | Email + password sign-up `{email, password, name?}` → `{token, user}` + session cookie |
-| `POST` | `/auth/login` | Email + password sign-in `{email, password}` → `{token, user}` + session cookie |
+| `POST` | `/auth/signup/start` | Emails a 6-digit code to `{email}` → `202 {verification: "email"}` (an address with an account gets a "you already have an account" email instead, same answer); `200 {verification: "none"}` when email is off |
+| `POST` | `/auth/signup` | Email + password sign-up `{email, password, name?, code}` → `{token, user}` + session cookie (`code` required while email is on) |
+| `POST` | `/auth/password/forgot` | Emails a reset code to `{email}` if it has an account (`202` either way; `503 email_unavailable` when email is off) |
+| `POST` | `/auth/password/reset` | `{email, code, new_password}` → sets the password, signs out every other session, `{token, user}` + session cookie |
+| `POST` | `/auth/login` | Email + password sign-in `{email, password, remember?, trusted_token?}` → `{token, user}` + session cookie. A device that isn't remembered gets `202 {verification: "email_code", challenge}` and a 6-digit code by email instead (not when email is off) |
+| `POST` | `/auth/login/verify` | `{challenge, code, remember}` → signed in; with `remember`, also a 14-day "remember this device" token (`nexora_trusted` cookie / `trusted_token`) that skips the code. Not extended by use; a password change or "sign out everywhere" ends it |
+| `POST` | `/auth/login/resend` | `{challenge}` → a new code (once a minute, 5 an hour) |
 | `GET` | `/auth/signout` | Clear session, redirect to /login |
 | `GET` | `/exchange` | Exchange one-time code for session token (mobile) |
 
@@ -619,7 +625,10 @@ Every 30 seconds (background Tokio task):
 - Google identities with an unverified email never create or enter an account.
 - A Google user can add a password from the profile only within 15 minutes of signing in
   (`iat`), so a stolen older session can't plant a permanent credential.
-- No email sending exists yet, so there is no email verification or password reset by email.
+- With email on (Resend), sign-up needs a 6-digit code emailed to the address, and a forgotten
+  password is reset with an emailed code (which signs out every other session). Neither step
+  reveals whether an address has an account. With email off, sign-up skips the code and reset
+  by email is unavailable; the backend logs a warning at startup.
 
 ### Authorization
 

@@ -36,6 +36,11 @@ services:
       SESSION_SECRET_KEY: ${SESSION_SECRET_KEY}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
+      # Email: set RESEND_API_KEY + EMAIL_FROM to send for real; otherwise codes
+      # are written to the backend log (docker compose logs backend).
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      EMAIL_DELIVERY: ${EMAIL_DELIVERY:-log}
       REDIRECT_URI: ${REDIRECT_URI:-http://localhost:8080/auth/google/callback}
       # OTA: where firmware is stored + the URL the device downloads from.
       # Must be the Mac's LAN IP (the device reaches the backend there), not localhost.

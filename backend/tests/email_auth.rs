@@ -22,32 +22,65 @@ fn bearer(token: &str) -> TestUser {
     }
 }
 
+/// Signs up the way the app does: ask for a code, then sign up with the code
+/// from the email (a dud when the email has none, e.g. "you already have an
+/// account"). Returns the first failing response.
 async fn signup<S: Svc<B>, B: actix_web::body::MessageBody>(
+    ctx: &Ctx,
     app: &S,
     email: &str,
     password: &str,
 ) -> (u16, Value) {
+    let (status, body) = start_signup(app, email).await;
+    if status >= 300 {
+        return (status, body);
+    }
+    let code = ctx.last_code(&email.trim().to_lowercase()).unwrap_or_else(|| "000000".into());
     send(
         app,
         "POST",
         "/auth/signup",
         As::Anonymous,
-        Some(&json!({"email": email, "password": password, "name": "Alice"})),
+        Some(&json!({"email": email, "password": password, "name": "Alice", "code": code})),
     )
     .await
 }
 
+async fn start_signup<S: Svc<B>, B: actix_web::body::MessageBody>(
+    app: &S,
+    email: &str,
+) -> (u16, Value) {
+    send(app, "POST", "/auth/signup/start", As::Anonymous, Some(&json!({"email": email}))).await
+}
+
+/// Signs in the way the app does: the password, then (from a device that
+/// isn't remembered) the code from the email. Returns the first failing
+/// response, or the signed-in one. The code step itself is covered in
+/// tests/login_codes.rs.
 async fn login<S: Svc<B>, B: actix_web::body::MessageBody>(
+    ctx: &Ctx,
     app: &S,
     email: &str,
     password: &str,
 ) -> (u16, Value) {
-    send(
+    let (status, body) = send(
         app,
         "POST",
         "/auth/login",
         As::Anonymous,
         Some(&json!({"email": email, "password": password})),
+    )
+    .await;
+    if status != 202 {
+        return (status, body);
+    }
+    let code = ctx.last_code(&email.trim().to_lowercase()).expect("a sign-in code was emailed");
+    send(
+        app,
+        "POST",
+        "/auth/login/verify",
+        As::Anonymous,
+        Some(&json!({"challenge": body["challenge"], "code": code})),
     )
     .await
 }
@@ -69,7 +102,7 @@ fn sign(payload: &Value) -> String {
 
 #[actix_web::test]
 async fn sign_up_signs_in_and_sets_the_session_cookie() {
-    let ctx = Ctx::new();
+    let ctx = Ctx::new().with_email_off(); // one-step sign-up
     let app = app!(ctx);
 
     let req = request(
@@ -109,7 +142,7 @@ async fn sign_up_signs_in_and_sets_the_session_cookie() {
 
 #[actix_web::test]
 async fn sign_up_name_defaults_to_the_email_local_part() {
-    let ctx = Ctx::new();
+    let ctx = Ctx::new().with_email_off(); // one-step sign-up
     let app = app!(ctx);
     let (status, body) = send(
         &app,
@@ -133,7 +166,15 @@ async fn sign_up_rejects_invalid_input() {
         ("alice@example.com", "password123"),
         ("alice@example.com", "alice@example.com"),
     ] {
-        let (status, body) = signup(&app, email, password).await;
+        // Fields are checked before the code, so no code is needed to see this.
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/auth/signup",
+            As::Anonymous,
+            Some(&json!({"email": email, "password": password})),
+        )
+        .await;
         assert_eq!(status, 400, "{email} / {password}");
         assert_eq!(body["error"], "invalid_input");
         assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
@@ -153,38 +194,51 @@ async fn sign_up_rejects_invalid_input() {
 async fn sign_up_never_attaches_to_an_existing_account() {
     let ctx = Ctx::new();
     let app = app!(ctx);
-    assert_eq!(signup(&app, "alice@example.com", PW).await.0, 201);
-    let (status, body) = signup(&app, "ALICE@example.com", "another good passphrase").await;
-    assert_eq!(status, 400, "same email, different case");
-    assert!(
-        body["message"]
-            .as_str()
-            .unwrap()
-            .contains("sign in instead")
-    );
+    assert_eq!(signup(&ctx, &app, "alice@example.com", PW).await.0, 201);
+
+    // Same email, different case: the owner is told by email, and the form
+    // can't create a second account (no code was sent).
+    ctx.age_email_codes(120);
+    let (status, body) = signup(&ctx, &app, "ALICE@example.com", "another good passphrase").await;
+    assert_eq!(status, 400);
+    assert_eq!(body["error"], "invalid_code");
+    assert_eq!(ctx.sent().last().unwrap().subject, "You already have a Nexora account");
 
     // A Google account (ctx.user creates one) can't be claimed by sign-up.
     ctx.user("gina");
-    assert_eq!(signup(&app, "gina@example.com", PW).await.0, 400);
+    assert_eq!(signup(&ctx, &app, "gina@example.com", PW).await.0, 400);
     // ...and its owner still signs in as before: no password was attached.
-    assert_eq!(login(&app, "gina@example.com", PW).await.0, 401);
+    assert_eq!(login(&ctx, &app, "gina@example.com", PW).await.0, 401);
+}
+
+#[actix_web::test]
+async fn sign_up_with_email_off_still_never_attaches_to_an_existing_account() {
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let (status, body) = start_signup(&app, "alice@example.com").await;
+    assert_eq!((status, body["verification"].as_str()), (200, Some("none")));
+    assert_eq!(signup(&ctx, &app, "alice@example.com", PW).await.0, 201);
+    let (status, body) = signup(&ctx, &app, "ALICE@example.com", "another good passphrase").await;
+    assert_eq!(status, 400, "same email, different case");
+    assert!(body["message"].as_str().unwrap().contains("sign in instead"));
+    assert!(ctx.sent().is_empty());
 }
 
 #[actix_web::test]
 async fn login_failures_are_indistinguishable() {
     let ctx = Ctx::new();
     let app = app!(ctx);
-    assert_eq!(signup(&app, "alice@example.com", PW).await.0, 201);
+    assert_eq!(signup(&ctx, &app, "alice@example.com", PW).await.0, 201);
     ctx.user("gina"); // Google-only, no password
 
-    let (status, body) = login(&app, "Alice@Example.com", PW).await;
+    let (status, body) = login(&ctx, &app, "Alice@Example.com", PW).await;
     assert_eq!(status, 200, "email is case-insensitive");
     assert_eq!(me(&app, body["token"].as_str().unwrap()).await.0, 200);
 
-    let wrong = login(&app, "alice@example.com", "wrong password!!").await;
-    let unknown = login(&app, "nobody@example.com", PW).await;
-    let google_only = login(&app, "gina@example.com", PW).await;
-    let malformed = login(&app, "nobody", PW).await;
+    let wrong = login(&ctx, &app, "alice@example.com", "wrong password!!").await;
+    let unknown = login(&ctx, &app, "nobody@example.com", PW).await;
+    let google_only = login(&ctx, &app, "gina@example.com", PW).await;
+    let malformed = login(&ctx, &app, "nobody", PW).await;
     for r in [&unknown, &google_only, &malformed] {
         assert_eq!(r, &wrong);
     }
@@ -196,35 +250,35 @@ async fn login_failures_are_indistinguishable() {
 async fn repeated_failures_lock_the_account_temporarily() {
     let ctx = Ctx::new();
     let app = app!(ctx);
-    assert_eq!(signup(&app, "alice@example.com", PW).await.0, 201);
+    assert_eq!(signup(&ctx, &app, "alice@example.com", PW).await.0, 201);
     for _ in 0..MAX_FAILURES {
         assert_eq!(
-            login(&app, "alice@example.com", "wrong password!!").await.0,
+            login(&ctx, &app, "alice@example.com", "wrong password!!").await.0,
             401
         );
     }
-    let (status, body) = login(&app, "alice@example.com", PW).await;
+    let (status, body) = login(&ctx, &app, "alice@example.com", PW).await;
     assert_eq!(status, 429, "locked even with the right password");
     assert_eq!(body["error"], "locked_out");
 
     // Unknown emails lock the same way, so a lockout reveals nothing.
     for _ in 0..MAX_FAILURES {
-        login(&app, "nobody@example.com", PW).await;
+        login(&ctx, &app, "nobody@example.com", PW).await;
     }
-    assert_eq!(login(&app, "nobody@example.com", PW).await, (status, body));
+    assert_eq!(login(&ctx, &app, "nobody@example.com", PW).await, (status, body));
 
     // Other accounts are unaffected.
-    assert_eq!(signup(&app, "bob@example.com", PW).await.0, 201);
-    assert_eq!(login(&app, "bob@example.com", PW).await.0, 200);
+    assert_eq!(signup(&ctx, &app, "bob@example.com", PW).await.0, 201);
+    assert_eq!(login(&ctx, &app, "bob@example.com", PW).await.0, 200);
 }
 
 #[actix_web::test]
 async fn changing_the_password_needs_the_current_one_and_revokes_other_sessions() {
     let ctx = Ctx::new();
     let app = app!(ctx);
-    let (_, body) = signup(&app, "alice@example.com", PW).await;
+    let (_, body) = signup(&ctx, &app, "alice@example.com", PW).await;
     let first = body["token"].as_str().unwrap().to_string();
-    let (_, body) = login(&app, "alice@example.com", PW).await;
+    let (_, body) = login(&ctx, &app, "alice@example.com", PW).await;
     let second = body["token"].as_str().unwrap().to_string();
     let new_pw = "a brand new passphrase";
 
@@ -264,15 +318,15 @@ async fn changing_the_password_needs_the_current_one_and_revokes_other_sessions(
     assert_eq!(me(&app, &first).await.0, 401, "old sessions revoked");
     assert_eq!(me(&app, &second).await.0, 401, "other devices revoked");
 
-    assert_eq!(login(&app, "alice@example.com", PW).await.0, 401);
-    assert_eq!(login(&app, "alice@example.com", new_pw).await.0, 200);
+    assert_eq!(login(&ctx, &app, "alice@example.com", PW).await.0, 401);
+    assert_eq!(login(&ctx, &app, "alice@example.com", new_pw).await.0, 200);
 }
 
 #[actix_web::test]
 async fn wrong_current_passwords_are_throttled() {
     let ctx = Ctx::new();
     let app = app!(ctx);
-    let (_, body) = signup(&app, "alice@example.com", PW).await;
+    let (_, body) = signup(&ctx, &app, "alice@example.com", PW).await;
     let token = body["token"].as_str().unwrap().to_string();
     let attempt = |current: &'static str| {
         let token = token.clone();
@@ -336,7 +390,7 @@ async fn google_users_can_add_a_password_only_right_after_signing_in() {
         user["auth_methods"],
         json!({"google": true, "password": true})
     );
-    assert_eq!(login(&app, "gina@example.com", PW).await.0, 200);
+    assert_eq!(login(&ctx, &app, "gina@example.com", PW).await.0, 200);
 }
 
 #[actix_web::test]
@@ -419,7 +473,7 @@ async fn google_link_intents_are_single_use_and_carried_in_the_oauth_state() {
     let (status, _) = send(&app, "POST", "/users/me/google/link", As::Bearer(&g), None).await;
     assert_eq!(status, 409, "already has Google");
 
-    let (_, body) = signup(&app, "alice@example.com", PW).await;
+    let (_, body) = signup(&ctx, &app, "alice@example.com", PW).await;
     let alice = bearer(body["token"].as_str().unwrap());
     let alice_id = body["user"]["id"].as_str().unwrap().to_string();
     let (status, body) = send(
@@ -473,7 +527,7 @@ async fn native_link_completion_needs_the_intended_session() {
     use nexora::users::google_link::Completion;
     let ctx = Ctx::new();
     let app = app!(ctx);
-    let (_, body) = signup(&app, "victim@example.com", PW).await;
+    let (_, body) = signup(&ctx, &app, "victim@example.com", PW).await;
     let mallory = bearer(body["token"].as_str().unwrap());
     let mallory_id = body["user"]["id"].as_str().unwrap().to_string();
     let victim = ctx.user("someone-else");
@@ -579,10 +633,12 @@ async fn login_with<S: Svc<B>, B: actix_web::body::MessageBody>(
             c.to_string(),
         ));
     }
-    atest::call_service(app, req.to_request())
-        .await
-        .status()
-        .as_u16()
+    // 202 means the password was accepted and a code was emailed: as far as
+    // throttling goes, the same as signing in.
+    match atest::call_service(app, req.to_request()).await.status().as_u16() {
+        202 => 200,
+        s => s,
+    }
 }
 
 #[actix_web::test]
@@ -590,7 +646,7 @@ async fn a_lockout_from_one_address_does_not_lock_out_the_owner() {
     // Anyone who knows the email can trip the lockout; it must only stop them.
     let ctx = Ctx::new();
     let app = app!(ctx);
-    assert_eq!(signup(&app, "alice@example.com", PW).await.0, 201);
+    assert_eq!(signup(&ctx, &app, "alice@example.com", PW).await.0, 201);
     let attacker = "203.0.113.7";
     for _ in 0..MAX_FAILURES {
         assert_eq!(
@@ -657,7 +713,7 @@ async fn one_ipv6_48_is_one_bucket() {
     // yield more guesses.
     let ctx = Ctx::new();
     let app = app!(ctx);
-    assert_eq!(signup(&app, "alice@example.com", PW).await.0, 201);
+    assert_eq!(signup(&ctx, &app, "alice@example.com", PW).await.0, 201);
     for i in 0..MAX_FAILURES {
         let ip = format!("2001:db8:1:{:x}::1", i * 0x100);
         assert_eq!(
@@ -680,7 +736,7 @@ async fn a_distributed_attack_slows_attackers_but_never_the_owner() {
     use nexora::login_throttle::FREE_GLOBAL_FAILURES;
     let ctx = Ctx::new();
     let app = app!(ctx);
-    let (_, body) = signup(&app, "alice@example.com", PW).await;
+    let (_, body) = signup(&ctx, &app, "alice@example.com", PW).await;
     let session = bearer(body["token"].as_str().unwrap());
     let device = body["device_token"]
         .as_str()
@@ -758,7 +814,7 @@ async fn rotating_fresh_networks_does_not_buy_unbounded_guesses() {
     use nexora::login_throttle::{BYPASS_BUDGET, FREE_GLOBAL_FAILURES};
     let ctx = Ctx::new();
     let app = app!(ctx);
-    let (_, body) = signup(&app, "alice@example.com", PW).await;
+    let (_, body) = signup(&ctx, &app, "alice@example.com", PW).await;
     let device = body["device_token"].as_str().unwrap().to_string();
 
     // Push the email past its free budget from a few networks.
