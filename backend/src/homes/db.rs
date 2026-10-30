@@ -70,8 +70,12 @@ pub fn access_rules(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<V
 }
 
 /// Replaces a member's limits. Rules for subjects outside the home are
-/// dropped by the caller (see `web::validate_access`).
+/// dropped by the caller (see `web::validate_access`). Bumps the membership's
+/// `updated_at`, which tells the member's next sync to resend what they can see.
 pub fn set_access(conn: &mut SqliteConnection, user_id: &str, rules: &[AccessRule]) -> QueryResult<()> {
+    diesel::update(home_members::table.find(user_id))
+        .set(home_members::updated_at.eq(Utc::now().naive_utc()))
+        .execute(conn)?;
     diesel::delete(member_access::table.filter(member_access::user_id.eq(user_id))).execute(conn)?;
     for r in rules.iter().filter(|r| r.matters()) {
         diesel::insert_into(member_access::table)

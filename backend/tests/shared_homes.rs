@@ -332,6 +332,46 @@ async fn hidden_rooms_and_devices_disappear_for_that_member() {
 }
 
 #[actix_web::test]
+async fn a_members_sync_catches_up_when_their_access_changes() {
+    // Nothing in the home changes when the owner opens or closes a room for
+    // someone, so their app's "what changed since" pull has to resend it.
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let kid = ctx.user("kid");
+    let (living, study) = (room(&app, &owner, "Living").await, room(&app, &owner, "Study").await);
+    let lamp = device(&app, &owner, &living, "Lamp ESP").await;
+    let pc = device(&app, &owner, &study, "Study ESP").await;
+    join(&app, &owner, &kid, "member", json!([{"kind": "room", "id": study, "level": "none"}])).await;
+
+    let (_, snap) = send(&app, "GET", "/sync/snapshot", As::Bearer(&kid), None).await;
+    assert_eq!(ids(&snap["templates"]), vec![living.clone()]);
+    let since = snap["server_time"].as_str().unwrap().to_string();
+    let changes = |since: &str| format!("/sync/changes?since={}", since.replace('+', "%2B"));
+
+    // Swap them: the study opens up, the living room closes.
+    let body = json!({"access": [{"kind": "room", "id": living, "level": "none"}]});
+    assert_eq!(send(&app, "PUT", &format!("/home/members/{}", kid.id), As::Bearer(&owner), Some(&body)).await.0, 200);
+    let (status, diff) = send(&app, "GET", &changes(&since), As::Bearer(&kid), None).await;
+    assert_eq!(status, 200, "{diff}");
+    assert_eq!(ids(&diff["templates"]), vec![study.clone()], "the room that came into sight");
+    assert_eq!(ids(&diff["devices"]), vec![pc.clone()]);
+    let gone: Vec<(String, String)> = diff["tombstones"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["kind"].as_str().unwrap().to_string(), t["entity_id"].as_str().unwrap().to_string()))
+        .collect();
+    assert!(gone.contains(&("templates".into(), living.clone())), "{gone:?}");
+    assert!(gone.contains(&("devices".into(), lamp.clone())), "{gone:?}");
+    assert!(!gone.iter().any(|(_, id)| id == &study || id == &pc), "{gone:?}");
+
+    // The owner's own pulls are untouched.
+    let (_, own) = send(&app, "GET", &changes(&since), As::Bearer(&owner), None).await;
+    assert!(own["tombstones"].as_array().unwrap().is_empty(), "{own}");
+}
+
+#[actix_web::test]
 async fn components_follow_the_device_they_run_on() {
     // Email off: the link comes back to the inviter (tests/invites.rs
     // covers emailing it).
