@@ -197,6 +197,9 @@ pub async fn update_member(
             return forbidden("Only the owner can make someone an admin.");
         }
         try_db!(db::set_role(conn, &target, role), "set role");
+        if current.can_manage() && !role.can_manage() {
+            rotate_device_logins(conn, mqtt.get_ref(), &ctx.home_id);
+        }
     }
     if let Some(rules) = body.access {
         let topo = try_db!(Topology::load(conn, &ctx.home_id), "topology");
@@ -239,8 +242,20 @@ pub async fn remove_member(
     }
     try_db!(db::remove_member(conn, &ctx.home_id, &target), "remove member");
     info!("[homes] {} removed {} from {}", ctx.user.id, target, ctx.home_id);
+    if Role::parse_member(&m.role).is_some_and(|r| r.can_manage()) {
+        rotate_device_logins(conn, mqtt.get_ref(), &ctx.home_id);
+    }
     crate::sync::notify::publish_sync_available(mqtt.get_ref(), &ctx.home_id).await;
     HttpResponse::Ok().json(json!({ "ok": true }))
+}
+
+/// An admin lost that role: they may have been given any device's login (to
+/// set it up), so every device in the home gets a new one. Members and guests
+/// are never given one.
+fn rotate_device_logins(conn: &mut diesel::SqliteConnection, mqtt: &rumqttc::AsyncClient, home_id: &str) {
+    if let Err(e) = crate::devices::login::rotate_home(conn, mqtt, home_id) {
+        log::error!("[homes] rotating device logins of {home_id}: {e}");
+    }
 }
 
 // ── Invites ──────────────────────────────────────────────────────────────────

@@ -29,13 +29,18 @@ diesel::table! {
         home_id -> Text,
         secret -> Text,
         created_at -> Timestamp,
+        lan_key -> Text,
+        prev_secrets -> Nullable<Text>,
+        device_key -> Nullable<Text>,
     }
 }
 
 diesel::table! {
-    home_lan_keys (home_id) {
+    device_migrations (device_id) {
+        device_id -> Text,
         home_id -> Text,
-        lan_key -> Text,
+        attempts -> Integer,
+        last_attempt_at -> Nullable<Timestamp>,
     }
 }
 
@@ -404,6 +409,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     device_events,
     device_firmware,
     device_logins,
+    device_migrations,
     device_health,
     device_sketch,
     device_states,
@@ -412,7 +418,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     firmware_builds,
     health_issues,
     home_invites,
-    home_lan_keys,
     home_members,
     integration_devices,
     integrations,

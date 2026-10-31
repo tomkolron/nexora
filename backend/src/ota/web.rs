@@ -61,7 +61,7 @@ fn device_mqtt_tls() -> bool {
 
 // ── Build: generate config from components + compile ───────────────────────────
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct BuildBody {
     pub wifi_ssid: Option<String>,
     pub wifi_pass: Option<String>,
@@ -310,20 +310,35 @@ pub async fn build_firmware_api(
     path: web::Path<String>,
     req: HttpRequest,
 ) -> HttpResponse {
-    let device_id = path.into_inner();
+    let home_id = {
+        let conn = &mut db_conn!(pool);
+        let home = match require_home(&req, conn) {
+            Ok(h) => h,
+            Err(r) => return r,
+        };
+        if let Err(r) = home.require_manage() {
+            return r;
+        }
+        home.home_id
+    };
+    start_build(pool, mqtt, home_id, path.into_inner(), body.into_inner()).await
+}
 
+/// Builds `device_id`'s firmware (and with `deploy`, updates the device once
+/// it compiles): for the app, and for moving older devices to their own login
+/// (devices::migrate). The caller checks the right to.
+pub async fn start_build(
+    pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
+    home_id: String,
+    device_id: String,
+    body: BuildBody,
+) -> HttpResponse {
     // Gather everything from DB, then release the connection before spawning.
     let (source, benv, build_id, user_id, version) = {
         let conn = &mut db_conn!(pool);
-        let home = match require_home(&req, conn) {
-        Ok(h) => h,
-        Err(r) => return r,
-    };
-    if let Err(r) = home.require_manage() {
-        return r;
-    }
 
-        let device = match get_managed_device(conn, &device_id, &home.home_id) {
+        let device = match get_managed_device(conn, &device_id, &home_id) {
             Ok(Some(d)) => d,
             Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
             Err(e) => {
@@ -331,7 +346,7 @@ pub async fn build_firmware_api(
                 return HttpResponse::InternalServerError().finish();
             }
         };
-        let components = device_components(conn, &device, &device_id, &home.home_id);
+        let components = device_components(conn, &device, &device_id, &home_id);
 
         let version = body
             .version
@@ -345,7 +360,14 @@ pub async fn build_firmware_api(
             );
         }
 
-        let owner = owner_of!(home, conn);
+        let owner = match crate::homes::db::get_user(conn, &home_id) {
+            Ok(Some(o)) => o,
+            Ok(None) => return HttpResponse::NotFound().json(json!({"error": "home not found"})),
+            Err(e) => {
+                log::error!("[ota] home owner lookup failed: {e}");
+                return HttpResponse::InternalServerError().finish();
+            }
+        };
 
         let login = login_or_blank(conn, &owner.id, &device_id);
         let unit = unit_or_none(conn, &device_id);
@@ -430,7 +452,7 @@ pub async fn build_firmware_api(
             if !busy.is_idle() {
                 return Ok(Err(busy.phase));
             }
-            db::create_build(conn, &home.home_id, &device_id, &version, Some(&board_id)).map(Ok)
+            db::create_build(conn, &home_id, &device_id, &version, Some(&board_id)).map(Ok)
         });
         let build = match claimed {
             Ok(Ok(b)) => b,
@@ -447,9 +469,9 @@ pub async fn build_firmware_api(
                 return HttpResponse::InternalServerError().finish();
             }
         };
-        state::publish(conn, mqtt.get_ref(), &home.home_id, &device_id).await;
+        state::publish(conn, mqtt.get_ref(), &home_id, &device_id).await;
 
-        (source, benv, build.id, home.home_id, version)
+        (source, benv, build.id, home_id.clone(), version)
     };
 
     // Spawn compile in the background; publish outcome via MQTT.

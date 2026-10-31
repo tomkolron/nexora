@@ -620,13 +620,13 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
             } else {
                 crate::homes::db::access_rules(conn, &home.user.id).unwrap_or_default()
             };
-            // The key that signs direct LAN control (devices/login.rs): the
-            // owner's apps only, like LAN control itself.
-            let lan_key = if home.is_owner() {
-                match crate::devices::login::lan_key(conn, &home.home_id) {
+            // The keys that sign direct LAN control, one per device
+            // (devices/login.rs): the owner's apps only, like LAN control itself.
+            let lan_keys = if home.is_owner() {
+                match crate::devices::login::lan_keys(conn, &home.home_id) {
                     Ok(k) => Some(k),
                     Err(e) => {
-                        log::error!("[users] lan key: {e}");
+                        log::error!("[users] lan keys: {e}");
                         None
                     }
                 }
@@ -678,7 +678,7 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
                     "shared": shared,
                     "restricted": !home.unrestricted(),
                     "access": access,
-                    "lan_key": lan_key,
+                    "lan_keys": lan_keys,
                 },
             }))
         }

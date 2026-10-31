@@ -1,17 +1,40 @@
 //! Device logins. Every device logs in to MQTT as itself,
-//! `<home id>.<device id>` with its own secret, and may only use its own
-//! topics (`home/<home id>/devices/<device id>/…`). A secret pulled out of
-//! one device's flash, or read by an admin in its sketch, reaches that one
-//! device, not the home. LAN control is signed with a per-home key, also not
-//! the owner's password.
+//! `<home id>.<device id>` with its own secret and its device id as client id,
+//! and may only use its own topics (`home/<home id>/devices/<device id>/…`).
+//! A secret pulled out of one device's flash, or handed to an admin to set it
+//! up, reaches that one device, not the home. LAN control is signed with the
+//! device's own LAN key, also not the owner's password.
 //!
-//! Older devices that log in with the owner's account still work (that's the
-//! owner's own login); they move over when rebuilt or set up again.
+//! Rotation: the owner and admins are the only people ever given a device's
+//! login (setup, the QR claim). When an admin loses that role, `rotate_home`
+//! gives every device in the home a new secret and LAN key, sealed with the
+//! device's own key (`keys`, which only the device may publish and only the
+//! server may read) and kept for it on `keys/new`. A device that was offline
+//! still holds an older secret: with it, it may log in as
+//! `<home id>.<device id>~rekey` (client id `<device id>~rekey`), which can
+//! only read `keys/new`. So can an ex-admin, who can't unseal it. Its first
+//! login with the new secret ends the old ones.
+//!
+//! Older devices that log in with the owner's account are moved over by an
+//! automatic update (`devices::migrate`).
 
+use std::collections::BTreeMap;
+
+use aes_gcm::{
+    Aes256Gcm, Key, Nonce,
+    aead::{Aead, AeadCore, KeyInit, OsRng, Payload},
+};
 use diesel::prelude::*;
 use rand::RngCore;
+use rumqttc::{AsyncClient, QoS};
+use serde_json::json;
 
-use crate::schema::{device_logins, home_lan_keys, managed_devices};
+use crate::schema::{device_logins, device_migrations, managed_devices};
+
+pub const REKEY: &str = "~rekey";
+/// Older secrets kept for a device that hasn't picked up its new ones (it can
+/// miss a rotation or two while offline).
+const MAX_PREV: usize = 4;
 
 pub struct DeviceLogin {
     pub user: String,
@@ -19,10 +42,25 @@ pub struct DeviceLogin {
     pub lan_key: String,
 }
 
-fn random_secret() -> String {
-    let mut bytes = [0u8; 24];
+fn random_hex(len: usize) -> String {
+    let mut bytes = vec![0u8; len];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
+    hex(&bytes)
+}
+
+fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+fn random_secret() -> String {
+    random_hex(24)
 }
 
 pub fn username(home_id: &str, device_id: &str) -> String {
@@ -31,22 +69,23 @@ pub fn username(home_id: &str, device_id: &str) -> String {
 
 /// `<home id>.<device id>` back into its parts.
 pub fn parse_username(username: &str) -> Option<(&str, &str)> {
-    username.split_once('.').filter(|(h, d)| !h.is_empty() && !d.is_empty())
+    username
+        .split_once('.')
+        .filter(|(h, d)| !h.is_empty() && !d.is_empty() && !d.contains('~'))
 }
 
-/// The home's LAN key, made the first time it's needed.
-pub fn lan_key(conn: &mut SqliteConnection, home_id: &str) -> QueryResult<String> {
-    let existing: Option<String> =
-        home_lan_keys::table.find(home_id).select(home_lan_keys::lan_key).first(conn).optional()?;
-    if let Some(k) = existing {
-        return Ok(k);
-    }
-    let key = random_secret();
-    diesel::insert_into(home_lan_keys::table)
-        .values((home_lan_keys::home_id.eq(home_id), home_lan_keys::lan_key.eq(&key)))
-        .on_conflict_do_nothing()
-        .execute(conn)?;
-    home_lan_keys::table.find(home_id).select(home_lan_keys::lan_key).first(conn)
+/// `<home id>.<device id>~rekey` back into its parts.
+pub fn parse_rekey(username: &str) -> Option<(&str, &str)> {
+    parse_username(username.strip_suffix(REKEY)?)
+}
+
+/// A device login or a rekey login (anything but a person's account).
+pub fn is_device(username: &str) -> bool {
+    parse_username(username).is_some() || parse_rekey(username).is_some()
+}
+
+fn keys_topic(home_id: &str, device_id: &str) -> String {
+    format!("home/{home_id}/devices/{device_id}/keys/new")
 }
 
 /// The device's login, made the first time it's needed. None when `device_id`
@@ -59,32 +98,54 @@ pub fn for_device(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -
     if !in_home {
         return Ok(None);
     }
-    let existing: Option<String> = device_logins::table
+    let existing: Option<(String, String)> = device_logins::table
         .find(device_id)
         .filter(device_logins::home_id.eq(home_id))
-        .select(device_logins::secret)
+        .select((device_logins::secret, device_logins::lan_key))
         .first(conn)
         .optional()?;
-    let secret = match existing {
-        Some(s) => s,
+    let (secret, lan_key) = match existing {
+        Some((s, k)) if !k.is_empty() => (s, k),
+        Some((s, _)) => {
+            let k = random_secret();
+            diesel::update(device_logins::table.find(device_id)).set(device_logins::lan_key.eq(&k)).execute(conn)?;
+            (s, k)
+        }
         None => {
-            let s = random_secret();
+            let (s, k) = (random_secret(), random_secret());
             diesel::replace_into(device_logins::table)
                 .values((
                     device_logins::device_id.eq(device_id),
                     device_logins::home_id.eq(home_id),
                     device_logins::secret.eq(&s),
+                    device_logins::lan_key.eq(&k),
                 ))
                 .execute(conn)?;
-            s
+            (s, k)
         }
     };
-    Ok(Some(DeviceLogin { user: username(home_id, device_id), secret, lan_key: lan_key(conn, home_id)? }))
+    Ok(Some(DeviceLogin { user: username(home_id, device_id), secret, lan_key }))
 }
 
-/// Whether `username`/`password` is a device's current login.
-pub fn check(conn: &mut SqliteConnection, username: &str, password: &str) -> QueryResult<bool> {
+/// Every LAN key in the home, by device: for the owner's apps.
+pub fn lan_keys(conn: &mut SqliteConnection, home_id: &str) -> QueryResult<BTreeMap<String, String>> {
+    let rows: Vec<(String, String)> = device_logins::table
+        .filter(device_logins::home_id.eq(home_id))
+        .filter(device_logins::lan_key.ne(""))
+        .select((device_logins::device_id, device_logins::lan_key))
+        .load(conn)?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Whether `username`/`password` from `clientid` is a device's current login.
+/// The client id must be the device's: a second session with the same login
+/// then replaces the first at the broker, so a login that leaked can't sit
+/// beside the device unnoticed, and is cut off by the device's next login.
+pub fn check(conn: &mut SqliteConnection, username: &str, password: &str, clientid: Option<&str>) -> QueryResult<bool> {
     let Some((home_id, device_id)) = parse_username(username) else { return Ok(false) };
+    if clientid != Some(device_id) {
+        return Ok(false);
+    }
     let stored: Option<String> = device_logins::table
         .find(device_id)
         .filter(device_logins::home_id.eq(home_id))
@@ -94,17 +155,196 @@ pub fn check(conn: &mut SqliteConnection, username: &str, password: &str) -> Que
     Ok(stored.is_some_and(|s| constant_time_eq(s.as_bytes(), password.as_bytes())))
 }
 
+/// Whether `username`/`password` may fetch the device's new secrets: any of
+/// its older secrets, or the current one.
+pub fn check_rekey(conn: &mut SqliteConnection, username: &str, password: &str, clientid: Option<&str>) -> QueryResult<bool> {
+    let Some((home_id, device_id)) = parse_rekey(username) else { return Ok(false) };
+    if clientid != Some(format!("{device_id}{REKEY}").as_str()) {
+        return Ok(false);
+    }
+    let stored: Option<(String, Option<String>)> = device_logins::table
+        .find(device_id)
+        .filter(device_logins::home_id.eq(home_id))
+        .select((device_logins::secret, device_logins::prev_secrets))
+        .first(conn)
+        .optional()?;
+    let Some((secret, prev)) = stored else { return Ok(false) };
+    Ok(std::iter::once(secret.as_str())
+        .chain(prev.as_deref().unwrap_or("").lines())
+        .any(|s| !s.is_empty() && constant_time_eq(s.as_bytes(), password.as_bytes())))
+}
+
+/// The device just logged in with its current secret: its older ones end, the
+/// sealed copy it no longer needs is cleared, and it no longer needs moving
+/// off the owner's login.
+pub fn confirm(conn: &mut SqliteConnection, mqtt: &AsyncClient, username: &str) -> QueryResult<()> {
+    let Some((home_id, device_id)) = parse_username(username) else { return Ok(()) };
+    let ended = diesel::update(
+        device_logins::table.find(device_id).filter(device_logins::prev_secrets.is_not_null()),
+    )
+    .set(device_logins::prev_secrets.eq(None::<String>))
+    .execute(conn)?;
+    if ended > 0 {
+        mqtt.try_publish(keys_topic(home_id, device_id), QoS::AtLeastOnce, true, Vec::new()).ok();
+        log::info!("[login] device={device_id} picked up its new login");
+    }
+    diesel::delete(device_migrations::table.find(device_id)).execute(conn)?;
+    Ok(())
+}
+
 /// Ends a device's login (decommissioned: it's being wiped, and may go to
 /// someone else). Setting it up again makes a new one.
 pub fn revoke(conn: &mut SqliteConnection, device_id: &str) -> QueryResult<usize> {
     diesel::delete(device_logins::table.find(device_id)).execute(conn)
 }
 
-/// What a device's login may touch: its own topics only.
-pub fn acl(username: &str, topic: &str) -> bool {
-    parse_username(username).is_some_and(|(home, device)| topic.starts_with(&format!("home/{home}/devices/{device}/")))
+/// What a device's login may touch: its own topics only, from its own client
+/// id. It may send its key on `keys` but never read it back, and only read
+/// `keys/new`. A rekey login may only read `keys/new`.
+pub fn acl(username: &str, clientid: Option<&str>, topic: &str, acc: i32) -> bool {
+    let read = acc == 1 || acc == 4;
+    if let Some((home, device)) = parse_rekey(username) {
+        return read && clientid == Some(format!("{device}{REKEY}").as_str()) && topic == keys_topic(home, device);
+    }
+    let Some((home, device)) = parse_username(username) else { return false };
+    if clientid != Some(device) {
+        return false;
+    }
+    let Some(sub) = topic.strip_prefix(&format!("home/{home}/devices/{device}/")) else { return false };
+    match sub {
+        "keys" => acc == 2,
+        "keys/new" => read,
+        _ => !sub.starts_with("keys/"),
+    }
+}
+
+/// Whether `topic` is a device's key exchange, which no person's login may
+/// touch, the owner's included.
+pub fn is_key_topic(topic: &str) -> bool {
+    let mut parts = topic.splitn(5, '/');
+    matches!((parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some("home"), Some(_), Some("devices"), Some(_), Some(sub)) if sub == "keys" || sub.starts_with("keys/"))
+}
+
+/// A device sent its key (it does on every connect). The first one counts:
+/// a different one later is logged, not taken, so a leaked login can't swap
+/// in a key of its own once the device has sent the real one.
+pub fn set_device_key(conn: &mut SqliteConnection, home_id: &str, device_id: &str, key_hex: &str) -> QueryResult<()> {
+    let key_hex = key_hex.trim().to_ascii_lowercase();
+    if unhex(&key_hex).is_none_or(|k| k.len() != 32) {
+        log::warn!("[login] device={device_id} sent a malformed key");
+        return Ok(());
+    }
+    let stored: Option<Option<String>> = device_logins::table
+        .find(device_id)
+        .filter(device_logins::home_id.eq(home_id))
+        .select(device_logins::device_key)
+        .first(conn)
+        .optional()?;
+    match stored {
+        None => {}
+        Some(None) => {
+            diesel::update(device_logins::table.find(device_id)).set(device_logins::device_key.eq(&key_hex)).execute(conn)?;
+        }
+        Some(Some(k)) if k == key_hex => {}
+        Some(Some(_)) => log::warn!("[login] device={device_id} sent a key other than the one on record; kept the first"),
+    }
+    Ok(())
+}
+
+/// `plain` sealed with the device's key (AES-256-GCM, bound to its id):
+/// `{"n": nonce, "c": ciphertext and tag}`, both hex.
+pub fn seal(key_hex: &str, device_id: &str, plain: &str) -> Option<String> {
+    let key = unhex(key_hex).filter(|k| k.len() == 32)?;
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
+    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+    let sealed = cipher.encrypt(&nonce, Payload { msg: plain.as_bytes(), aad: device_id.as_bytes() }).ok()?;
+    Some(json!({ "n": hex(&nonce), "c": hex(&sealed) }).to_string())
+}
+
+/// Inverse of `seal`, for tests (the device does this in firmware).
+pub fn unseal(key_hex: &str, device_id: &str, sealed: &str) -> Option<String> {
+    let key = unhex(key_hex).filter(|k| k.len() == 32)?;
+    let v: serde_json::Value = serde_json::from_str(sealed).ok()?;
+    let nonce = unhex(v["n"].as_str()?).filter(|n| n.len() == 12)?;
+    let data = unhex(v["c"].as_str()?)?;
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
+    let plain = cipher.decrypt(Nonce::from_slice(&nonce), Payload { msg: &data, aad: device_id.as_bytes() }).ok()?;
+    String::from_utf8(plain).ok()
+}
+
+/// Gives every device in the home a new secret and LAN key, after someone who
+/// may have been given them lost access. Each is sealed to the device and kept
+/// for it on `keys/new`; its older secrets can fetch it until it logs in with
+/// the new one. A device that never sent its key can't be sent new ones and
+/// keeps its login (logged). Returns how many were rotated.
+pub fn rotate_home(conn: &mut SqliteConnection, mqtt: &AsyncClient, home_id: &str) -> QueryResult<usize> {
+    let rows: Vec<(String, String, Option<String>, Option<String>)> = device_logins::table
+        .filter(device_logins::home_id.eq(home_id))
+        .select((device_logins::device_id, device_logins::secret, device_logins::prev_secrets, device_logins::device_key))
+        .load(conn)?;
+    let mut rotated = 0;
+    for (device_id, secret, prev, device_key) in rows {
+        let Some(device_key) = device_key else {
+            log::warn!("[login] device={device_id} never sent its key: its login can't be rotated");
+            continue;
+        };
+        let (new_secret, new_lan_key) = (random_secret(), random_secret());
+        let plain = json!({ "user": username(home_id, &device_id), "secret": new_secret, "lan_key": new_lan_key }).to_string();
+        let Some(sealed) = seal(&device_key, &device_id, &plain) else {
+            log::error!("[login] device={device_id}: its key on record is unusable");
+            continue;
+        };
+        let mut older: Vec<&str> = std::iter::once(secret.as_str()).chain(prev.as_deref().unwrap_or("").lines()).collect();
+        older.truncate(MAX_PREV);
+        diesel::update(device_logins::table.find(&device_id))
+            .set((
+                device_logins::secret.eq(&new_secret),
+                device_logins::lan_key.eq(&new_lan_key),
+                device_logins::prev_secrets.eq(older.join("\n")),
+            ))
+            .execute(conn)?;
+        if let Err(e) = mqtt.try_publish(keys_topic(home_id, &device_id), QoS::AtLeastOnce, true, sealed) {
+            log::error!("[login] device={device_id}: sending its new login failed: {e}");
+        }
+        rotated += 1;
+    }
+    log::info!("[login] rotated {rotated} device login(s) in home {home_id}");
+    Ok(rotated)
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sealed_logins_open_only_with_the_devices_key_and_id() {
+        let key = random_hex(32);
+        let sealed = seal(&key, "lamp", "{\"secret\":\"s\"}").unwrap();
+        assert_eq!(unseal(&key, "lamp", &sealed).as_deref(), Some("{\"secret\":\"s\"}"));
+        assert!(unseal(&key, "fan", &sealed).is_none(), "bound to the device");
+        assert!(unseal(&random_hex(32), "lamp", &sealed).is_none());
+        assert!(seal("abcd", "lamp", "x").is_none());
+    }
+
+    #[test]
+    fn device_logins_reach_only_their_own_topics_and_key_exchange_one_way() {
+        let (u, r) = ("h.lamp", "h.lamp~rekey");
+        let t = |s: &str| format!("home/h/devices/lamp/{s}");
+        assert!(acl(u, Some("lamp"), &t("relay"), 2));
+        assert!(!acl(u, Some("other"), &t("relay"), 2), "only from its own client id");
+        assert!(acl(u, Some("lamp"), &t("keys"), 2));
+        assert!(!acl(u, Some("lamp"), &t("keys"), 1), "can't read its key back");
+        assert!(acl(u, Some("lamp"), &t("keys/new"), 4));
+        assert!(!acl(u, Some("lamp"), &t("keys/new"), 2));
+        assert!(acl(r, Some("lamp~rekey"), &t("keys/new"), 1));
+        assert!(!acl(r, Some("lamp~rekey"), &t("relay"), 1), "rekey: keys/new only");
+        assert!(!acl(r, Some("lamp~rekey"), &t("keys/new"), 2));
+        assert!(!acl(r, Some("lamp"), &t("keys/new"), 1));
+        assert!(is_key_topic(&t("keys")) && is_key_topic(&t("keys/new")) && !is_key_topic(&t("keyset")));
+    }
 }

@@ -102,9 +102,15 @@ async fn pin_changes_reach_the_device_unless_edited_by_hand() {
     let compiled = build(&app, &ctx, &root, &u, &device).await;
     assert!(compiled.contains("dev.addToggle(\"relay\", 7, true);"), "{compiled}");
     assert!(!compiled.contains("dev.addToggle(\"relay\", 4"));
-    // And the editor shows what was built.
+    // The compiled copy, and only that, gets the device's real secrets.
+    let (_, login) = send(&app, "POST", &format!("/devices/{device}/login"), As::Bearer(&u), None).await;
+    let (secret, lan_key) = (login["secret"].as_str().unwrap(), login["lan_key"].as_str().unwrap());
+    assert!(compiled.contains(&format!(".mqttSecret = \"{secret}\"")), "{compiled}");
+    assert!(compiled.contains(&format!(".lanKey     = \"{lan_key}\"")), "{compiled}");
+    // And the editor shows what was built, secrets masked.
     let (_, sketch) = send(&app, "GET", &format!("/devices/{device}/sketch"), As::Bearer(&u), None).await;
     assert!(sketch["source"].as_str().unwrap().contains("dev.addToggle(\"relay\", 7, true);"));
+    assert!(!sketch.to_string().contains(secret) && !sketch.to_string().contains(lan_key));
 
     // Hand-edited in the sketch editor: that line is the user's from now on.
     let source = sketch["source"].as_str().unwrap().replace(

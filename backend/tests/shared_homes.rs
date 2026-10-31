@@ -304,7 +304,7 @@ async fn hidden_rooms_and_devices_disappear_for_that_member() {
     let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&kid), None).await;
     assert_eq!(me["home"]["restricted"], true);
     assert_eq!(me["home"]["access"].as_array().unwrap().len(), 3, "their own limits");
-    assert_eq!(me["home"]["lan_key"], Value::Null, "guests get no LAN key");
+    assert_eq!(me["home"]["lan_keys"], Value::Null, "guests get no LAN keys");
     assert!(!me.to_string().contains(&owner.mqtt_secret));
     let (_, rooms) = send(&app, "GET", "/templates", As::Bearer(&kid), None).await;
     assert_eq!(ids(&rooms), vec![living.clone()]);
@@ -729,11 +729,11 @@ async fn firmware_carries_the_devices_own_login_never_its_secrets() {
     }
     // The LAN key is the owner's apps' only.
     let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&admin), None).await;
-    assert_eq!(me["home"]["lan_key"], Value::Null);
+    assert_eq!(me["home"]["lan_keys"], Value::Null);
     assert!(me["home"].get("device_login").is_none());
     assert!(!me.to_string().contains(&owner.mqtt_secret), "an admin's app never gets the owner's login");
     let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&owner), None).await;
-    assert_eq!(me["home"]["lan_key"], login["lan_key"]);
+    assert_eq!(me["home"]["lan_keys"][&esp], login["lan_key"]);
 
     // Secrets pasted into the editor are masked before they're stored.
     let pasted = source
@@ -779,3 +779,73 @@ async fn a_presence_person_can_be_a_member() {
 }
 
 use diesel::RunQueryDsl;
+
+#[actix_web::test]
+async fn an_admin_leaving_rotates_every_device_login() {
+    use nexora::devices::login;
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let (owner, admin, member) = (ctx.user("olivia"), ctx.user("adam"), ctx.user("max"));
+    join(&app, &owner, &admin, "admin", json!([])).await;
+    join(&app, &owner, &member, "member", json!([])).await;
+    let living = room(&app, &owner, "Living").await;
+    let esp = device(&app, &admin, &living, "ESP").await;
+    let (status, old) = send(&app, "POST", &format!("/devices/{esp}/login"), As::Bearer(&admin), None).await;
+    assert_eq!(status, 200, "{old}");
+    let user = old["user"].as_str().unwrap().to_string();
+    let old_secret = old["secret"].as_str().unwrap().to_string();
+    let rekey = format!("{user}{}", login::REKEY);
+    let auth = |u: &str, p: &str, c: &str| json!({"username": u, "password": p, "clientid": c});
+    let mqtt_auth = |body: Value| {
+        let app = &app;
+        async move { send(app, "POST", "/mqtt/auth", As::Anonymous, Some(&body)).await.0 }
+    };
+    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&owner), None).await;
+    assert_eq!(me["home"]["lan_keys"][&esp], old["lan_key"], "the owner's app has each device's LAN key");
+
+    // The device sent its key when it connected (ingest).
+    let key = "ab".repeat(32);
+    login::set_device_key(&mut ctx.conn(), &owner.id, &esp, &key).unwrap();
+    login::set_device_key(&mut ctx.conn(), &owner.id, &esp, &"cd".repeat(32)).unwrap();
+
+    // A member leaving changes nothing: they were never given a login.
+    assert_eq!(send(&app, "DELETE", "/home/members/me", As::Bearer(&member), None).await.0, 200);
+    assert_eq!(mqtt_auth(auth(&user, &old_secret, &esp)).await, 200);
+
+    // The admin is demoted: every device gets a new login and LAN key.
+    let body = json!({"role": "member"});
+    assert_eq!(send(&app, "PUT", &format!("/home/members/{}", admin.id), As::Bearer(&owner), Some(&body)).await.0, 200);
+    assert_eq!(mqtt_auth(auth(&user, &old_secret, &esp)).await, 401, "the old secret no longer logs in");
+    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&owner), None).await;
+    assert_ne!(me["home"]["lan_keys"][&esp], old["lan_key"]);
+    // ...but a device that missed it may still fetch its new one, sealed with
+    // the key it sent first (an ex-admin can fetch it too, and can't open it).
+    assert_eq!(mqtt_auth(auth(&rekey, &old_secret, &format!("{esp}~rekey"))).await, 200);
+    assert_eq!(mqtt_auth(auth(&rekey, &old_secret, &esp)).await, 401, "from its rekey client id");
+    assert_eq!(mqtt_auth(auth(&rekey, "guess", &format!("{esp}~rekey"))).await, 401);
+    let new = login::for_device(&mut ctx.conn(), &owner.id, &esp).unwrap().unwrap();
+    assert_ne!(new.secret, old_secret);
+
+    // Its first login with the new secret ends the old ones.
+    assert_eq!(mqtt_auth(auth(&user, &new.secret, &esp)).await, 200);
+    assert_eq!(mqtt_auth(auth(&rekey, &old_secret, &format!("{esp}~rekey"))).await, 401);
+    assert_eq!(mqtt_auth(auth(&rekey, &new.secret, &format!("{esp}~rekey"))).await, 200);
+}
+
+#[actix_web::test]
+async fn devices_still_on_the_owners_login_are_moved_once() {
+    use nexora::devices::migrate;
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let living = room(&app, &owner, "Living").await;
+    let esp = device(&app, &owner, &living, "ESP").await;
+    let conn = &mut ctx.conn();
+    assert!(!migrate::due(conn, &owner.id, &esp).unwrap(), "no firmware of ours on it: left alone");
+    assert!(!migrate::due(conn, &owner.id, "the-app").unwrap(), "the owner's app isn't a device");
+    assert_eq!(send(&app, "GET", &format!("/devices/{esp}/sketch"), As::Bearer(&owner), None).await.0, 200);
+    assert!(migrate::due(conn, &owner.id, &esp).unwrap());
+    assert!(!migrate::due(conn, &owner.id, &esp).unwrap(), "one try per few hours, not per reconnect");
+    let other = ctx.user("eve");
+    assert!(!migrate::due(conn, &other.id, &esp).unwrap(), "someone else's device");
+}

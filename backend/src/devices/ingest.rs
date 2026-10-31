@@ -224,6 +224,14 @@ fn write_one(
     if crate::health::db::observe(conn, m, now)? {
         return Ok(());
     }
+    // A device's key for sealing its new logins (devices/login.rs); keys/new
+    // is the server's own sealed copy for it.
+    if m.suffix == "keys" {
+        return crate::devices::login::set_device_key(conn, &m.user_id, &m.device_id, &m.payload);
+    }
+    if m.suffix.starts_with("keys/") {
+        return Ok(());
+    }
     if m.suffix == "log" {
         log::debug!("[device] {}: {}", m.device_id, m.payload);
         return Ok(());
