@@ -612,8 +612,6 @@ pub(crate) fn identity_block(cfg: &Value) -> String {
         .unwrap_or(crate::defaults::DEVICE_BROKER);
     let mqtt_port = cfg.get("mqttPort").and_then(|v| v.as_i64()).unwrap_or(8883);
     let user_id = cfg.get("userId").and_then(|v| v.as_str()).unwrap_or("");
-    let mqtt_secret = cfg.get("mqttSecret").and_then(|v| v.as_str()).unwrap_or("");
-    let lan_key = cfg.get("lanKey").and_then(|v| v.as_str()).unwrap_or("");
     // Units we sold trust only our pinned roots (firmware/sketch/nexora_roots.h).
     let ca_cert = if cfg.get("pinnedRoots").and_then(|v| v.as_bool()).unwrap_or(false) {
         "\n  .caCert     = NEXORA_ROOT_CAS,"
@@ -649,9 +647,9 @@ pub(crate) fn identity_block(cfg: &Value) -> String {
   .broker     = \"{broker}\",
   .mqttPort   = {mqtt_port},
   .userId     = \"{user_id}\",
-  .mqttSecret = \"{mqtt_secret}\",
+  .mqttSecret = \"{SECRET_MASK}\",
   .deviceId   = \"{device_id}\",
-  .lanKey     = \"{lan_key}\",
+  .lanKey     = \"{SECRET_MASK}\",
   .fwVersion  = \"{fw_version}\",
   .mqttTls    = {mqtt_tls},{ca_cert}
   .otaPubKey  = NEXORA_OTA_PUBLIC_KEY,
@@ -684,6 +682,47 @@ pub fn stamp_version(source: &str, version: &str) -> Option<String> {
             .join("\n")
     })?;
     found.then_some(stamped)
+}
+
+/// What a sketch shows instead of the device's secrets (its MQTT secret and
+/// LAN key). They are never stored in a sketch or sent to a client:
+/// `with_secrets` puts the real ones in only for the copy that is compiled.
+pub const SECRET_MASK: &str = "***";
+
+/// The `identity` lines that hold a secret.
+const SECRET_FIELDS: [&str; 2] = [".mqttSecret", ".lanKey"];
+
+/// Sets the secret lines of the `identity` region (`.mqttSecret`, then
+/// `.lanKey`) to `values`: the real ones for a build, `SECRET_MASK` for
+/// anything stored or shown. None if the sketch has no identity region with a
+/// `.mqttSecret` line; a missing `.lanKey` (older sketches) is left out.
+pub fn with_secrets(source: &str, values: [&str; 2]) -> Option<String> {
+    let mut found = false;
+    let set = super::regions::map_body(source, "identity", |body| {
+        body.split('\n')
+            .map(|line| {
+                let trimmed = line.trim_start();
+                let field = SECRET_FIELDS.iter().position(|f| {
+                    trimmed.strip_prefix(f).is_some_and(|rest| rest.trim_start().starts_with('='))
+                });
+                match field {
+                    Some(i) => {
+                        found |= i == 0;
+                        let indent = &line[..line.len() - trimmed.len()];
+                        format!("{indent}{:<11} = \"{}\",", SECRET_FIELDS[i], c_str_lit(values[i]))
+                    }
+                    None => line.to_string(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    found.then_some(set)
+}
+
+/// `source` with its secrets masked, for storing and showing.
+pub fn masked(source: &str) -> String {
+    with_secrets(source, [SECRET_MASK; 2]).unwrap_or_else(|| source.to_string())
 }
 
 /// Render a fresh sketch that seeds a device's editable source. The generated
@@ -775,9 +814,22 @@ mod tests {
     fn cfg(components: Value) -> Value {
         json!({
             "wifiSsid": "net", "wifiPass": "pw", "deviceId": "dev1",
-            "userId": "u1", "mqttSecret": "sec", "fwVersion": "1.0.0",
+            "userId": "u1", "fwVersion": "1.0.0",
             "components": components,
         })
+    }
+
+    #[test]
+    fn the_secret_goes_in_only_for_the_build() {
+        let src = render(&cfg(json!([])));
+        assert!(src.contains(".mqttSecret = \"***\","), "rendered masked");
+        assert!(src.contains(".lanKey     = \"***\","), "rendered masked");
+        let user_edit = src.replace("void loop() {", "// mine\nvoid loop() {");
+        let built = with_secrets(&user_edit, ["s3cr\"t", "lk"]).unwrap();
+        assert!(built.contains(".mqttSecret = \"s3cr\\\"t\","), "{built}");
+        assert!(built.contains(".lanKey     = \"lk\","), "{built}");
+        assert_eq!(masked(&built), user_edit, "masking undoes it, and nothing else changes");
+        assert!(with_secrets("void setup() {}\nvoid loop() {}", ["x", "y"]).is_none());
     }
 
     #[test]

@@ -17,7 +17,6 @@ export type HomeInfo = {
   /** This account has per-room / per-device limits. */
   restricted: boolean;
   access: AccessRule[];
-  /** The MQTT login devices use (the owner's); only for owners and admins. */
   /** Signs direct LAN control with the home's devices; the owner's only. */
   lan_key?: string | null;
 };

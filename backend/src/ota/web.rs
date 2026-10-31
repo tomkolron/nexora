@@ -209,10 +209,10 @@ fn build_config_json(
         "wifiPass": wifi_pass,
         "broker": device_broker(),
         "mqttPort": device_mqtt_port(),
-        // The device's own login, not the owner's (devices/login.rs).
+        // The device's own login, without its secrets: sketches carry
+        // `sketch::SECRET_MASK`, and the build puts the real ones in just
+        // before compiling.
         "userId": login.user,
-        "mqttSecret": login.secret,
-        "lanKey": login.lan_key,
         "deviceId": device.id,
         "fwVersion": version,
         "mqttTls": device_mqtt_tls(),
@@ -387,7 +387,7 @@ pub async fn build_firmware_api(
                     log::info!("[ota] build device={device_id}: kept hand-edited regions {:?}", synced.kept);
                 }
                 if synced.source != s.source || base.as_ref() != Some(&synced.base) {
-                    db::save_sketch(conn, &device_id, &board_id, &synced.source, &mode, &synced.base).ok();
+                    db::save_sketch(conn, &device_id, &board_id, &sketch::masked(&synced.source), &mode, &synced.base).ok();
                 }
                 synced.source
             }
@@ -413,6 +413,10 @@ pub async fn build_firmware_api(
                 source
             }
         };
+        // The only place the real secrets go in: the copy handed to the
+        // compiler, never stored or sent back. The identity region was just
+        // regenerated, so both lines are there.
+        let source = sketch::with_secrets(&source, [&login.secret, &login.lan_key]).unwrap_or(source);
         let benv = boards::resolve(Some(&board_id)).pio_env.clone();
         log::info!(
             "[ota] build queued device={device_id} version={version} board={board_id} env={benv} mode={mode} components={comp_count}"
@@ -937,7 +941,8 @@ pub async fn trigger_ota_api(
     }
 
     match deploy_build(conn, mqtt.get_ref(), &home.home_id, &device_id, &build).await {
-        Ok(url) => HttpResponse::Ok().json(json!({"ok": true, "version": build.version, "url": url})),
+        // Not the download link: it fetches an image carrying the home's device login.
+        Ok(()) => HttpResponse::Ok().json(json!({"ok": true, "version": build.version})),
         Err(e) => {
             log::error!("MQTT publish failed: {e}");
             HttpResponse::InternalServerError().json(json!({"error": "publish failed"}))
@@ -946,14 +951,15 @@ pub async fn trigger_ota_api(
 }
 
 /// Sends `build` (a successful build with its artifact on disk) to the device
-/// over the air and records it as the device's target. Returns the download URL.
+/// over the air and records it as the device's target. Only the device gets
+/// the download link.
 async fn deploy_build(
     conn: &mut diesel::SqliteConnection,
     mqtt: &AsyncClient,
     user_id: &str,
     device_id: &str,
     build: &super::models::FirmwareBuild,
-) -> Result<String, String> {
+) -> Result<(), String> {
     let (Some(sha), Some(size)) = (build.sha256.clone(), build.size) else {
         return Err("build has no artifact".into());
     };
@@ -976,7 +982,7 @@ async fn deploy_build(
     // Not the URL: its token downloads an image carrying the home's device login.
     db::insert_event(conn, device_id, user_id, &build.version, "triggered", None).ok();
     state::publish(conn, mqtt, user_id, device_id).await;
-    Ok(url)
+    Ok(())
 }
 
 // ── Status ─────────────────────────────────────────────────────────────────────
@@ -1112,7 +1118,7 @@ pub async fn get_sketch_api(
     };
 
     HttpResponse::Ok().json(json!({
-        "source": sketch.source,
+        "source": sketch::masked(&sketch.source),
         "board": sketch.board,
         "mode": sketch.mode,
         "managed_regions": regions::managed_ids(&sketch.source),
@@ -1156,13 +1162,15 @@ pub async fn save_sketch_api(
     // with their components keep following them (see the build).
     let owner = owner_of!(home, conn);
     let generated = sketch::generate_regions(&current_cfg(conn, &owner, &device, &device_id));
+    // Whatever the editor sent (a pasted secret, say), the stored copy is masked.
+    let source = sketch::masked(&body.source);
     let base = regions::baseline_after_save(
         stored.as_ref().map_or("", |s| s.source.as_str()),
-        &body.source,
+        &source,
         &generated,
         stored.as_ref().and_then(db::sketch_base).as_ref(),
     );
-    match db::save_sketch(conn, &device_id, &board, &body.source, &mode, &base) {
+    match db::save_sketch(conn, &device_id, &board, &source, &mode, &base) {
         Ok(_) => HttpResponse::Ok().json(json!({"ok": true})),
         Err(e) => {
             log::error!("[ota] save sketch: {e}");
@@ -1198,7 +1206,7 @@ pub async fn merge_preview_api(
     let owner = owner_of!(home, conn);
     let cfg = current_cfg(conn, &owner, &device, &device_id);
     let stored = db::get_sketch(conn, &device_id).ok().flatten();
-    let current = stored.as_ref().map_or_else(|| sketch::render(&cfg), |s| s.source.clone());
+    let current = stored.as_ref().map_or_else(|| sketch::render(&cfg), |s| sketch::masked(&s.source));
     let synced = regions::sync_tracked(
         &current,
         &sketch::generate_regions(&cfg),

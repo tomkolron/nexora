@@ -710,14 +710,19 @@ Every 30 seconds (background Tokio task):
   (lists, room components, sync snapshots, health, readings).
 - Automations run with the home's rights, so a member can only create, change,
   run, pause or delete one whose every target they control.
-- Firmware always carries the **owner's** MQTT login, whoever builds it.
-- MQTT ACL: a user may use `home/{their_user_id}/#` (devices log in as the
-  owner). A member of another home may subscribe within it; the broker
+- Firmware carries the **device's own** MQTT login (Device logins below),
+  whoever builds it. Its secrets are never shown: sketches carry
+  `.mqttSecret = "***"` and `.lanKey = "***"` (stored and returned masked) and
+  the build fills in the real ones only for the copy it compiles. Update manifests (with the image's download link) go to the
+  device alone, never back to the client that triggered the update.
+- MQTT ACL: a user may use `home/{their_user_id}/#` (devices set up before
+  device logins still log in as the owner). A member of another home may subscribe within it; the broker
   re-checks read access per delivered message, so hidden devices' topics never
-  reach them. Members and guests may publish only `…_cmd` to devices they
-  control, `ping` to devices they can see, and `app/probe`. Admins get the
-  whole home. LAN (direct-to-device) control stays owner-only: it is signed
-  with the owner's device secret.
+  reach them. Everyone in another home, admins included, may publish only
+  `…_cmd` to devices they control, `ping` to devices they can see, and
+  `app/probe`, and never reads `ota/cmd`; admins are never limited and also
+  read `builds/`. LAN (direct-to-device) control stays owner-only: it is
+  signed with the owner's device secret.
 
 ### MQTT Auth
 

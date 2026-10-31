@@ -99,11 +99,13 @@ fn needs_full_resend(
 }
 
 /// Everything the member can see, as changes, plus a tombstone for each room,
-/// device and component they can't: both clients keep what they have and apply
-/// tombstones, so this needs no fresh snapshot.
+/// device and component they can't and for everything deleted since `since`:
+/// both clients keep what they have and apply tombstones, so this needs no
+/// fresh snapshot.
 fn resend_visible(
     home: &crate::homes::HomeCtx,
     conn: &mut diesel::SqliteConnection,
+    since: chrono::NaiveDateTime,
     now: chrono::NaiveDateTime,
 ) -> diesel::QueryResult<db::Changes> {
     let mut snap = db::snapshot(conn, &home.home_id)?;
@@ -122,11 +124,12 @@ fn resend_visible(
         .chain(snap.components.iter().map(|c| c.id.as_str()))
         .chain(snap.devices.iter().map(|d| d.id.as_str()))
         .collect();
-    let tombstones = everything
+    let mut tombstones: Vec<db::Tombstone> = everything
         .into_iter()
         .filter(|(_, id)| !visible.contains(id.as_str()))
         .map(|(kind, entity_id)| db::Tombstone { kind: kind.to_string(), entity_id, deleted_at: now })
         .collect();
+    tombstones.extend(db::tombstones_since(conn, &home.home_id, since)?);
     Ok(db::Changes {
         templates: snap.templates,
         components: snap.components,
@@ -161,7 +164,7 @@ pub async fn changes_api(
     };
     let read_started = Utc::now().naive_utc();
     let changes = match needs_full_resend(&home, conn, since) {
-        Ok(true) => resend_visible(&home, conn, read_started),
+        Ok(true) => resend_visible(&home, conn, since, read_started),
         Ok(false) => db::changes_since(conn, &home.home_id, since),
         Err(e) => Err(e),
     };
