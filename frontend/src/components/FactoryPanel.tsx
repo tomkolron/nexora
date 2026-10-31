@@ -158,7 +158,17 @@ export default function FactoryPanel() {
       const qr = await QRCode.toString(unit.setup_url, { type: 'svg', margin: 0, errorCorrectionLevel: 'M' });
       setPhase({ step: 'done', unit, qr });
     } catch (e) {
-      setPhase({ step: 'failed', message: apiErrorMessage(e, e instanceof Error ? e.message : 'Something went wrong.') });
+      // Server errors read as such; anything else came from the USB side.
+      const fromServer = (e as { isAxiosError?: boolean }).isAxiosError;
+      const raw = e instanceof Error ? e.message : String(e);
+      const message = fromServer
+        ? apiErrorMessage(e, 'The server didn’t answer. Try again.')
+        : /open serial port/i.test(raw)
+          ? 'Couldn’t open the USB port. Close anything else using it (a serial monitor, another tab). '
+            + 'On Linux, your account needs access to it: add a udev rule for Espressif boards (vendor 303a) '
+            + 'with TAG+="uaccess", or join the uucp/dialout group.'
+          : `USB: ${raw}`;
+      setPhase({ step: 'failed', message });
     }
   };
 
