@@ -1,0 +1,13 @@
+# Who can decrypt which secrets file (see docs/secrets.md). Each entry is an
+# age public key; the matching private key never goes in the repo.
+#
+# After adding or removing a key here, re-encrypt the files it covers:
+#   sops updatekeys secrets/production.env
+creation_rules:
+  - path_regex: secrets/production\.env$
+    age: >-
+      AGE_PUBLIC_KEY_TOM,
+      AGE_PUBLIC_KEY_VPS
+  - path_regex: secrets/development\.env$
+    age: >-
+      AGE_PUBLIC_KEY_TOM

@@ -16,7 +16,8 @@ Required env vars when bridge is in use:
   MQTT_HOST        — broker hostname (e.g. iot.yourapp.com)
   MQTT_PORT        — default 8883
   MQTT_USER        — MQTT username
-  MQTT_PASSWORD    — MQTT password
+  MQTT_PASSWORD    — MQTT password (or MQTT_PASSWORD_FILE: a file holding it,
+                     e.g. a Docker Compose secret at /run/secrets/mqtt_password)
   NEXORA_USER_ID   — the user's Nexora account ID (used to build the MQTT topic)
   MQTT_TLS         — 1 (default) or 0 for plain-text broker
   MQTT_CA_CERT     — (optional) path to CA cert file; omit to use system CAs
@@ -33,10 +34,25 @@ from uuid import uuid4
 
 import httpx
 
+
+def _env_or_file(name: str) -> str:
+    """$name, else the contents of the file $name_FILE points at (Compose
+    mounts no file for an empty secret, so a missing file reads as empty)."""
+    value = os.environ.get(name)
+    path = os.environ.get(f"{name}_FILE")
+    if value is None and path:
+        try:
+            with open(path) as f:
+                value = f.read().rstrip("\r\n")
+        except FileNotFoundError:
+            pass
+    return value or ""
+
+
 MQTT_BROKER    = os.environ.get("MQTT_HOST", "")
 MQTT_PORT      = int(os.environ.get("MQTT_PORT", "8883"))
 MQTT_USER      = os.environ.get("MQTT_USER", "")
-MQTT_PASS      = os.environ.get("MQTT_PASSWORD", "")
+MQTT_PASS      = _env_or_file("MQTT_PASSWORD")
 MQTT_TLS       = os.environ.get("MQTT_TLS", "1") == "1"
 MQTT_CA_CERT   = os.environ.get("MQTT_CA_CERT", "")
 NEXORA_USER_ID = os.environ.get("NEXORA_USER_ID", "")

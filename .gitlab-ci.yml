@@ -424,15 +424,18 @@ deploy:production:
       git reset --hard origin/main
       export BACKEND_IMAGE FRONTEND_IMAGE INTEGRATION_RUNNER_IMAGE
       printf '%s' "$CI_REGISTRY_PASSWORD_B64" | base64 -d | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
-      docker compose --env-file .env.production pull backend frontend integration_runner
-      docker compose --env-file .env.production up -d --wait --remove-orphans
+      # Decrypts secrets/production.env with the server's age key (falls back
+      # to a plaintext .env.production until that file exists; docs/secrets.md).
+      dc() { scripts/secrets compose production "$@"; }
+      dc pull backend frontend integration_runner
+      dc up -d --wait --remove-orphans
       # Config files are bind-mounted, so `up` doesn't notice when they change.
       # Reload nginx gracefully every deploy (after validating), and restart the
       # broker only when its config changed (a restart drops every connection).
-      docker compose --env-file .env.production exec -T nginx nginx -t
-      docker compose --env-file .env.production exec -T nginx nginx -s reload
+      dc exec -T nginx nginx -t
+      dc exec -T nginx nginx -s reload
       if ! git diff --quiet "$PREVIOUS_REV" HEAD -- mosquitto/config; then
-        docker compose --env-file .env.production restart mosquitto
+        dc restart mosquitto
       fi
       # Free disk without touching anything running, now and nightly at 04:23
       # (installed idempotently into the deploy user's crontab; the log keeps

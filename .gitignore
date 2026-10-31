@@ -2,6 +2,10 @@
 .env
 .env.development
 .env.production
+.env.*.tmp
+# secrets/*.env are SOPS-encrypted and meant to be committed (docs/secrets.md);
+# a half-written one isn't.
+secrets/*.tmp
 # Signing keys & CI secret bundles (Tauri updater key, Android keystore, R2 creds)
 ci-vars*
 *.jks
