@@ -39,9 +39,15 @@ type State =
   | { phase: 'connect'; claimed: ClaimedUnit }
   | { phase: 'waiting'; claimed: ClaimedUnit; ssid: string }
   | { phase: 'online'; claimed: ClaimedUnit }
+  /** Scanned again, and it's in this home already: online, or needing Wi-Fi. */
+  | { phase: 'here'; claimed: ClaimedUnit; online: boolean }
   | { phase: 'offline'; claimed: ClaimedUnit; ssid: string };
 
 type Session = Awaited<ReturnType<typeof bleConnect>>;
+
+/** Home, showing the unit's room. */
+const homeFocused = (claimed: ClaimedUnit) =>
+  claimed.room ? `/dashboard?room=${encodeURIComponent(claimed.room.id)}` : '/dashboard';
 
 export default function SetupScreen() {
   const router = useRouter();
@@ -67,6 +73,15 @@ export default function SetupScreen() {
         // Not useGetUser: signed out is a normal state here.
         api.get<User>('/users/me').then(r => r.data).catch(() => null),
       ]);
+      // Already in this home: say whether it's online. Only an offline one
+      // needs its Wi-Fi again (a connected unit doesn't offer Bluetooth).
+      if (unit.claimed && unit.in_your_home && me && canManage(me)) {
+        const claimed = await claimUnit(c, {}, '');
+        const health = await getHealthOverview().catch(() => null);
+        const online = Boolean(health?.devices.some(d => d.id === claimed.device.id && d.status === 'online'));
+        setState({ phase: 'here', claimed, online });
+        return;
+      }
       const rooms = me && canManage(me)
         ? await api.get<Room[]>('/templates').then(r => r.data).catch(() => [])
         : [];
@@ -182,6 +197,29 @@ export default function SetupScreen() {
         </>,
       );
 
+    case 'here': {
+      const { claimed, online } = state;
+      const name = claimed.device.name;
+      return card(
+        online ? (
+          <>
+            {heading(`${name} is connected`, claimed.room ? `It’s in ${claimed.room.name} and online. Nothing to set up.` : 'It’s in your home and online. Nothing to set up.')}
+            <button type="button" className={styles.primary} onClick={() => router.push(homeFocused(claimed))}>
+              {claimed.room ? `Open ${claimed.room.name}` : 'Open your home'}
+            </button>
+          </>
+        ) : (
+          <>
+            {heading(`${name} is offline`, 'It’s in your home but not connected. Set up its Wi-Fi again, for example after changing your network.')}
+            <button type="button" className={styles.primary} onClick={() => setState({ phase: 'connect', claimed })}>
+              Set up Wi-Fi again
+            </button>
+            <p className={styles.switch}><NextLink href={homeFocused(claimed)}>Not now</NextLink></p>
+          </>
+        ),
+      );
+    }
+
     case 'online': {
       const { claimed } = state;
       return card(
@@ -190,7 +228,7 @@ export default function SetupScreen() {
           <button
             type="button"
             className={styles.primary}
-            onClick={() => router.push(claimed.room ? `/rooms/view?id=${encodeURIComponent(claimed.room.id)}` : '/dashboard')}
+            onClick={() => router.push(homeFocused(claimed))}
           >
             {claimed.room ? `Open ${claimed.room.name}` : 'Open your home'}
           </button>
@@ -257,8 +295,9 @@ function Found({
   onAdd: (room: { room_id: string } | { room_name: string } | Record<string, never>, name: string) => void;
 }) {
   const [roomId, setRoomId] = useState(rooms[0]?.id ?? NEW_ROOM);
-  const [roomName, setRoomName] = useState('');
-  const [name, setName] = useState('');
+  // Suggested, so a first unit is two taps: "Smart Socket" in "Living room".
+  const [roomName, setRoomName] = useState(rooms.length === 0 ? 'Living room' : '');
+  const [name, setName] = useState(unit.name);
   const article = /^[aeiou]/i.test(unit.name) ? 'an' : 'a';
 
   if (!me) {
