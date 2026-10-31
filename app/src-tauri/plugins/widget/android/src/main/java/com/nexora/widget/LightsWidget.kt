@@ -119,9 +119,13 @@ class LightsWidget : AppWidgetProvider() {
         }
 
         private fun sendOverLan(ctx: Context, state: WidgetState, light: Light, on: Boolean): Boolean {
-            val ep = light.deviceId?.let { state.endpoints[it] } ?: return false
-            if (!state.canReachLan || light.cmdKey == null || !LanClient.onWifi(ctx)) return false
-            return LanClient.send(state.homeId!!, state.lanSecret!!, light.deviceId, ep, light.cmdKey, light.payload(on))
+            val deviceId = light.deviceId ?: return false
+            val key = light.cmdKey ?: return false
+            val ep = state.endpoints[deviceId] ?: return false
+            val homeId = state.homeId ?: return false
+            val secret = state.lanSecret ?: return false
+            if (!LanClient.onWifi(ctx)) return false
+            return LanClient.send(homeId, secret, deviceId, ep, key, light.payload(on))
         }
 
         private fun sendOverCloud(ctx: Context, state: WidgetState, light: Light, on: Boolean): Boolean {

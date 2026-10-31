@@ -66,13 +66,13 @@ object LanClient {
             val buf = ByteArray(2048)
             while (true) {
                 val left = deadline - System.currentTimeMillis()
-                if (left <= 0) return false
+                if (left <= 0) break
                 socket.soTimeout = left.toInt()
                 val reply = DatagramPacket(buf, buf.size)
                 try {
                     socket.receive(reply)
                 } catch (e: SocketTimeoutException) {
-                    return false
+                    break
                 }
                 val obj = try {
                     JSONObject(String(reply.data, 0, reply.length, Charsets.UTF_8))
@@ -84,6 +84,7 @@ object LanClient {
                 }
             }
         }
+        return false
     }
 }
 
