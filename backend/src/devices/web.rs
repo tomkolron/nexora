@@ -92,11 +92,13 @@ pub async fn mqtt_acl_api(pool: web::Data<DbPool>, body: web::Json<MqttAclReques
 /// What a member of someone else's home may do on `topic` (`acc`: 1 read,
 /// 2 write, 3 read+write, 4 subscribe).
 ///
-/// Admins get the whole home. Members and guests may subscribe anywhere in
-/// it: the broker checks read access again for every message it delivers, so
-/// a hidden device's topics never reach them. They may only publish commands
+/// Anyone in the home may subscribe anywhere in it: the broker checks read
+/// access again for every message it delivers, so a hidden device's topics
+/// never reach them. Everyone, admins included, may only publish commands
 /// (`…_cmd`) to devices they control, liveness pings to devices they can
-/// see, and the app's own connection probe.
+/// see, and the app's own connection probe; the rest (updates, restarts,
+/// wipes, device states) only the server and the devices publish. Admins are
+/// never limited and also follow builds.
 pub fn member_acl(
     conn: &mut diesel::SqliteConnection,
     username: &str,
@@ -110,14 +112,15 @@ pub fn member_acl(
     let Some(rest) = topic.strip_prefix(&format!("home/{}/", m.home_id)) else {
         return Ok(false);
     };
-    let role = Role::parse_member(&m.role).unwrap_or(Role::Guest);
-    if role.can_manage() {
-        return Ok(true);
-    }
     if acc == 4 {
         return Ok(true);
     }
-    let access = Access::from_rules(crate::homes::db::access_rules(conn, username)?);
+    let role = Role::parse_member(&m.role).unwrap_or(Role::Guest);
+    let access = if role.can_manage() {
+        Access::default()
+    } else {
+        Access::from_rules(crate::homes::db::access_rules(conn, username)?)
+    };
     let device = rest.strip_prefix("devices/").and_then(|r| r.split_once('/'));
     let mut level_of = |device_id: &str| -> diesel::QueryResult<Level> {
         if access.is_empty() {
@@ -130,10 +133,10 @@ pub fn member_acl(
     let write = acc == 2 || acc == 3;
     if !write {
         // Update manifests carry a download link to an image with the home's
-        // device login in it, and build topics carry compile output: both are
-        // for the owner and admins only.
+        // device login in it: the owner's only. Build topics carry compile
+        // output: the owner's and admins'.
         if rest.starts_with("builds/") {
-            return Ok(false);
+            return Ok(role.can_manage());
         }
         return match device {
             Some((_, sub)) if sub == "ota/cmd" || sub.starts_with("ota/cmd/") => Ok(false),
