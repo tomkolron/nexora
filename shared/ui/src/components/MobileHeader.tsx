@@ -15,7 +15,7 @@ export default function MobileHeader() {
     }}>
       <div style={{ flex: 1, minWidth: 0 }}><NexoraLogo /></div>
       <NextLink href="/profile" aria-label="Profile" style={{ borderRadius: '50%', textDecoration: 'none' }}>
-        <Avatar name={user?.name} size={32} />
+        <Avatar name={user?.name} picture={user?.profile_picture} size={32} />
       </NextLink>
     </div>
   );
