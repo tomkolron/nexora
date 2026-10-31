@@ -198,10 +198,28 @@ pub fn revoke(conn: &mut SqliteConnection, device_id: &str) -> QueryResult<usize
     diesel::delete(device_logins::table.find(device_id)).execute(conn)
 }
 
+/// Whether the device has a new login it hasn't logged in with yet.
+pub fn pending(conn: &mut SqliteConnection, username: &str) -> QueryResult<bool> {
+    let Some((home_id, device_id)) = parse_username(username) else { return Ok(false) };
+    let prev: Option<Option<String>> = device_logins::table
+        .find(device_id)
+        .filter(device_logins::home_id.eq(home_id))
+        .select(device_logins::prev_secrets)
+        .first(conn)
+        .optional()?;
+    Ok(matches!(prev, Some(Some(_))))
+}
+
 /// What a device's login may touch: its own topics only, from its own client
 /// id. It may send its key on `keys` but never read it back, and only read
 /// `keys/new`. A rekey login may only read `keys/new`.
-pub fn acl(username: &str, clientid: Option<&str>, topic: &str, acc: i32) -> bool {
+///
+/// While a new login is `pending`, the device's login may only do its key
+/// exchange. The broker checks passwords only when a client connects, so a
+/// session opened with the old secret (by an ex-admin, say) would otherwise
+/// keep its access; this way it can do nothing but fetch what it can't open,
+/// and the device's own next login, from the same client id, replaces it.
+pub fn acl(username: &str, clientid: Option<&str>, topic: &str, acc: i32, pending: bool) -> bool {
     let read = acc == 1 || acc == 4;
     if let Some((home, device)) = parse_rekey(username) {
         return read && clientid == Some(format!("{device}{REKEY}").as_str()) && topic == keys_topic(home, device);
@@ -214,7 +232,7 @@ pub fn acl(username: &str, clientid: Option<&str>, topic: &str, acc: i32) -> boo
     match sub {
         "keys" => acc == 2,
         "keys/new" => read,
-        _ => !sub.starts_with("keys/"),
+        _ => !pending && !sub.starts_with("keys/"),
     }
 }
 
@@ -273,17 +291,23 @@ pub fn unseal(key_hex: &str, device_id: &str, sealed: &str) -> Option<String> {
     String::from_utf8(plain).ok()
 }
 
+/// A new login sealed for one device, to be kept for it on `topic`.
+pub struct Sealed {
+    pub topic: String,
+    pub payload: String,
+}
+
 /// Gives every device in the home a new secret and LAN key, after someone who
-/// may have been given them lost access. Each is sealed to the device and kept
-/// for it on `keys/new`; its older secrets can fetch it until it logs in with
-/// the new one. A device that never sent its key can't be sent new ones and
-/// keeps its login (logged). Returns how many were rotated.
-pub fn rotate_home(conn: &mut SqliteConnection, mqtt: &AsyncClient, home_id: &str) -> QueryResult<usize> {
+/// may have been given them lost access. Each is sealed to the device, for
+/// `deliver` to keep on its `keys/new`; its older secrets can fetch it until
+/// it logs in with the new one. A device that never sent its key can't be
+/// sent new ones and keeps its login (logged).
+pub fn rotate_home(conn: &mut SqliteConnection, home_id: &str) -> QueryResult<Vec<Sealed>> {
     let rows: Vec<(String, String, Option<String>, Option<String>)> = device_logins::table
         .filter(device_logins::home_id.eq(home_id))
         .select((device_logins::device_id, device_logins::secret, device_logins::prev_secrets, device_logins::device_key))
         .load(conn)?;
-    let mut rotated = 0;
+    let mut rotated = Vec::new();
     for (device_id, secret, prev, device_key) in rows {
         let Some(device_key) = device_key else {
             log::warn!("[login] device={device_id} never sent its key: its login can't be rotated");
@@ -304,13 +328,21 @@ pub fn rotate_home(conn: &mut SqliteConnection, mqtt: &AsyncClient, home_id: &st
                 device_logins::prev_secrets.eq(older.join("\n")),
             ))
             .execute(conn)?;
-        if let Err(e) = mqtt.try_publish(keys_topic(home_id, &device_id), QoS::AtLeastOnce, true, sealed) {
-            log::error!("[login] device={device_id}: sending its new login failed: {e}");
-        }
-        rotated += 1;
+        rotated.push(Sealed { topic: keys_topic(home_id, &device_id), payload: sealed });
     }
-    log::info!("[login] rotated {rotated} device login(s) in home {home_id}");
+    log::info!("[login] rotated {} device login(s) in home {home_id}", rotated.len());
     Ok(rotated)
+}
+
+/// Keeps each sealed login for its device (retained). Waits for room in the
+/// client's queue rather than dropping any: a device whose old login is
+/// already refused and finds nothing on `keys/new` would be locked out.
+pub async fn deliver(mqtt: &AsyncClient, sealed: Vec<Sealed>) {
+    for s in sealed {
+        if let Err(e) = mqtt.publish(&s.topic, QoS::AtLeastOnce, true, s.payload).await {
+            log::error!("[login] keeping a new login on {} failed: {e}", s.topic);
+        }
+    }
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -335,16 +367,20 @@ mod tests {
     fn device_logins_reach_only_their_own_topics_and_key_exchange_one_way() {
         let (u, r) = ("h.lamp", "h.lamp~rekey");
         let t = |s: &str| format!("home/h/devices/lamp/{s}");
-        assert!(acl(u, Some("lamp"), &t("relay"), 2));
-        assert!(!acl(u, Some("other"), &t("relay"), 2), "only from its own client id");
-        assert!(acl(u, Some("lamp"), &t("keys"), 2));
-        assert!(!acl(u, Some("lamp"), &t("keys"), 1), "can't read its key back");
-        assert!(acl(u, Some("lamp"), &t("keys/new"), 4));
-        assert!(!acl(u, Some("lamp"), &t("keys/new"), 2));
-        assert!(acl(r, Some("lamp~rekey"), &t("keys/new"), 1));
-        assert!(!acl(r, Some("lamp~rekey"), &t("relay"), 1), "rekey: keys/new only");
-        assert!(!acl(r, Some("lamp~rekey"), &t("keys/new"), 2));
-        assert!(!acl(r, Some("lamp"), &t("keys/new"), 1));
+        assert!(acl(u, Some("lamp"), &t("relay"), 2, false));
+        assert!(!acl(u, Some("other"), &t("relay"), 2, false), "only from its own client id");
+        assert!(acl(u, Some("lamp"), &t("keys"), 2, false));
+        assert!(!acl(u, Some("lamp"), &t("keys"), 1, false), "can't read its key back");
+        assert!(acl(u, Some("lamp"), &t("keys/new"), 4, false));
+        assert!(!acl(u, Some("lamp"), &t("keys/new"), 2, false));
+        assert!(acl(r, Some("lamp~rekey"), &t("keys/new"), 1, false));
+        assert!(!acl(r, Some("lamp~rekey"), &t("relay"), 1, false), "rekey: keys/new only");
+        assert!(!acl(r, Some("lamp~rekey"), &t("keys/new"), 2, false));
+        assert!(!acl(r, Some("lamp"), &t("keys/new"), 1, false));
+        // A new login is waiting: the key exchange and nothing else.
+        assert!(!acl(u, Some("lamp"), &t("relay"), 2, true));
+        assert!(!acl(u, Some("lamp"), &t("relay_cmd"), 1, true));
+        assert!(acl(u, Some("lamp"), &t("keys/new"), 1, true) && acl(u, Some("lamp"), &t("keys"), 2, true));
         assert!(is_key_topic(&t("keys")) && is_key_topic(&t("keys/new")) && !is_key_topic(&t("keyset")));
     }
 }

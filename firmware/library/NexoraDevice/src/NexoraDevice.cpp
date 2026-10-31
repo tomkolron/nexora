@@ -1042,8 +1042,10 @@ void NexoraDevice::fetchNewLogin() {
   if (!_client.connect(id.c_str(), user.c_str(), _mqttSecret.c_str())) return;
   Serial.println("[nexora] login refused; looking for a new one");
   _client.subscribe(topic("keys/new").c_str());
+  // Short: buttons and LAN control wait while we do. The broker sends a kept
+  // login right after the subscribe, so this is plenty.
   uint32_t start = millis();
-  while (_client.connected() && millis() - start < 5000) {
+  while (_client.connected() && millis() - start < 1500) {
     _client.loop();  // a new login restarts us from onMqttMessage
     delay(50);
   }

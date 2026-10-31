@@ -252,9 +252,16 @@ pub async fn remove_member(
 /// An admin lost that role: they may have been given any device's login (to
 /// set it up), so every device in the home gets a new one. Members and guests
 /// are never given one.
+///
+/// The new logins are sent in the background: they wait for room in the MQTT
+/// client's queue (and for the broker, if it's down) rather than being dropped.
 fn rotate_device_logins(conn: &mut diesel::SqliteConnection, mqtt: &rumqttc::AsyncClient, home_id: &str) {
-    if let Err(e) = crate::devices::login::rotate_home(conn, mqtt, home_id) {
-        log::error!("[homes] rotating device logins of {home_id}: {e}");
+    match crate::devices::login::rotate_home(conn, home_id) {
+        Ok(sealed) => {
+            let mqtt = mqtt.clone();
+            actix_web::rt::spawn(async move { crate::devices::login::deliver(&mqtt, sealed).await });
+        }
+        Err(e) => log::error!("[homes] rotating device logins of {home_id}: {e}"),
     }
 }
 

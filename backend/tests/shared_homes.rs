@@ -825,9 +825,20 @@ async fn an_admin_leaving_rotates_every_device_login() {
     assert_eq!(mqtt_auth(auth(&rekey, "guess", &format!("{esp}~rekey"))).await, 401);
     let new = login::for_device(&mut ctx.conn(), &owner.id, &esp).unwrap().unwrap();
     assert_ne!(new.secret, old_secret);
+    // Until it does, a session still open on the old secret (an ex-admin's,
+    // say) can only fetch what it can't open.
+    let acl = |topic: &str, acc: i32| json!({"username": user, "topic": format!("home/{}/devices/{esp}/{topic}", owner.id), "acc": acc, "clientid": esp});
+    let mqtt_acl = |body: Value| {
+        let app = &app;
+        async move { send(app, "POST", "/mqtt/acl", As::Anonymous, Some(&body)).await.0 }
+    };
+    assert_eq!(mqtt_acl(acl("relay", 2)).await, 401);
+    assert_eq!(mqtt_acl(acl("relay_cmd", 1)).await, 401);
+    assert_eq!(mqtt_acl(acl("keys/new", 1)).await, 200);
 
     // Its first login with the new secret ends the old ones.
     assert_eq!(mqtt_auth(auth(&user, &new.secret, &esp)).await, 200);
+    assert_eq!(mqtt_acl(acl("relay", 2)).await, 200, "back to its own topics");
     assert_eq!(mqtt_auth(auth(&rekey, &old_secret, &format!("{esp}~rekey"))).await, 401);
     assert_eq!(mqtt_auth(auth(&rekey, &new.secret, &format!("{esp}~rekey"))).await, 200);
 }

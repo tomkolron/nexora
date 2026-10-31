@@ -103,7 +103,15 @@ pub async fn mqtt_acl_api(pool: web::Data<DbPool>, body: web::Json<MqttAclReques
     use crate::devices::login;
     // A device's own login: its own topics and nothing else.
     if login::is_device(&body.username) {
-        return if login::acl(&body.username, body.clientid.as_deref(), &body.topic, body.acc.unwrap_or(1)) {
+        let conn = &mut db_conn!(pool);
+        let pending = match login::pending(conn, &body.username) {
+            Ok(p) => p,
+            Err(e) => {
+                log::error!("[mqtt] acl: pending login of {}: {e}", body.username);
+                return HttpResponse::Unauthorized().finish();
+            }
+        };
+        return if login::acl(&body.username, body.clientid.as_deref(), &body.topic, body.acc.unwrap_or(1), pending) {
             HttpResponse::Ok().finish()
         } else {
             HttpResponse::Unauthorized().finish()
