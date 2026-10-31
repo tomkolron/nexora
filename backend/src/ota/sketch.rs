@@ -575,6 +575,9 @@ pub fn generate_regions(cfg: &Value) -> Vec<super::regions::Region> {
         }
     }
 
+    if cfg.get("pinnedRoots").and_then(|v| v.as_bool()).unwrap_or(false) {
+        inc_lines.push("#include \"nexora_roots.h\"".to_string());
+    }
     let mut regions = vec![
         Region::new("includes", inc_lines.join("\n")),
         Region::new("identity", identity_block(cfg)),
@@ -602,13 +605,19 @@ pub fn is_structural(id: &str) -> bool {
 /// Build the `DeviceOptions`/`NexoraDevice` identity block from the config.
 /// Wi-Fi credentials are intentionally omitted — they aren't stored in the sketch;
 /// the device receives them at runtime via BLE provisioning.
-fn identity_block(cfg: &Value) -> String {
+pub(crate) fn identity_block(cfg: &Value) -> String {
     let broker = cfg
         .get("broker")
         .and_then(|v| v.as_str())
         .unwrap_or(crate::defaults::DEVICE_BROKER);
     let mqtt_port = cfg.get("mqttPort").and_then(|v| v.as_i64()).unwrap_or(8883);
     let user_id = cfg.get("userId").and_then(|v| v.as_str()).unwrap_or("");
+    // Units we sold trust only our pinned roots (firmware/sketch/nexora_roots.h).
+    let ca_cert = if cfg.get("pinnedRoots").and_then(|v| v.as_bool()).unwrap_or(false) {
+        "\n  .caCert     = NEXORA_ROOT_CAS,"
+    } else {
+        ""
+    };
     let device_id = cfg.get("deviceId").and_then(|v| v.as_str()).unwrap_or("");
     let fw_version = cfg
         .get("fwVersion")
@@ -640,8 +649,9 @@ fn identity_block(cfg: &Value) -> String {
   .userId     = \"{user_id}\",
   .mqttSecret = \"{SECRET_MASK}\",
   .deviceId   = \"{device_id}\",
+  .lanKey     = \"{SECRET_MASK}\",
   .fwVersion  = \"{fw_version}\",
-  .mqttTls    = {mqtt_tls},
+  .mqttTls    = {mqtt_tls},{ca_cert}
   .otaPubKey  = NEXORA_OTA_PUBLIC_KEY,
   .statusLedPin = {led_pin},
   .statusLedActiveLow = {led_low},
@@ -674,25 +684,35 @@ pub fn stamp_version(source: &str, version: &str) -> Option<String> {
     found.then_some(stamped)
 }
 
-/// What a sketch shows instead of the device's MQTT secret. The secret is
-/// never stored in a sketch or sent to a client: `with_secret` puts the real
-/// one in only for the copy that is compiled.
+/// What a sketch shows instead of the device's secrets (its MQTT secret and
+/// LAN key). They are never stored in a sketch or sent to a client:
+/// `with_secrets` puts the real ones in only for the copy that is compiled.
 pub const SECRET_MASK: &str = "***";
 
-/// Sets the `.mqttSecret` line of the `identity` region to `secret` (the real
-/// one for a build, `SECRET_MASK` for anything stored or shown), whatever it
-/// held before. None if the sketch has no identity region with that line.
-pub fn with_secret(source: &str, secret: &str) -> Option<String> {
+/// The `identity` lines that hold a secret.
+const SECRET_FIELDS: [&str; 2] = [".mqttSecret", ".lanKey"];
+
+/// Sets the secret lines of the `identity` region (`.mqttSecret`, then
+/// `.lanKey`) to `values`: the real ones for a build, `SECRET_MASK` for
+/// anything stored or shown. None if the sketch has no identity region with a
+/// `.mqttSecret` line; a missing `.lanKey` (older sketches) is left out.
+pub fn with_secrets(source: &str, values: [&str; 2]) -> Option<String> {
     let mut found = false;
     let set = super::regions::map_body(source, "identity", |body| {
         body.split('\n')
-            .map(|line| match line.trim_start().strip_prefix(".mqttSecret") {
-                Some(_) => {
-                    found = true;
-                    let indent = &line[..line.len() - line.trim_start().len()];
-                    format!("{indent}.mqttSecret = \"{}\",", c_str_lit(secret))
+            .map(|line| {
+                let trimmed = line.trim_start();
+                let field = SECRET_FIELDS.iter().position(|f| {
+                    trimmed.strip_prefix(f).is_some_and(|rest| rest.trim_start().starts_with('='))
+                });
+                match field {
+                    Some(i) => {
+                        found |= i == 0;
+                        let indent = &line[..line.len() - trimmed.len()];
+                        format!("{indent}{:<11} = \"{}\",", SECRET_FIELDS[i], c_str_lit(values[i]))
+                    }
+                    None => line.to_string(),
                 }
-                None => line.to_string(),
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -700,9 +720,9 @@ pub fn with_secret(source: &str, secret: &str) -> Option<String> {
     found.then_some(set)
 }
 
-/// `source` with its secret masked, for storing and showing.
+/// `source` with its secrets masked, for storing and showing.
 pub fn masked(source: &str) -> String {
-    with_secret(source, SECRET_MASK).unwrap_or_else(|| source.to_string())
+    with_secrets(source, [SECRET_MASK; 2]).unwrap_or_else(|| source.to_string())
 }
 
 /// Render a fresh sketch that seeds a device's editable source. The generated
@@ -803,11 +823,13 @@ mod tests {
     fn the_secret_goes_in_only_for_the_build() {
         let src = render(&cfg(json!([])));
         assert!(src.contains(".mqttSecret = \"***\","), "rendered masked");
+        assert!(src.contains(".lanKey     = \"***\","), "rendered masked");
         let user_edit = src.replace("void loop() {", "// mine\nvoid loop() {");
-        let built = with_secret(&user_edit, "s3cr\"t").unwrap();
+        let built = with_secrets(&user_edit, ["s3cr\"t", "lk"]).unwrap();
         assert!(built.contains(".mqttSecret = \"s3cr\\\"t\","), "{built}");
+        assert!(built.contains(".lanKey     = \"lk\","), "{built}");
         assert_eq!(masked(&built), user_edit, "masking undoes it, and nothing else changes");
-        assert!(with_secret("void setup() {}\nvoid loop() {}", "x").is_none());
+        assert!(with_secrets("void setup() {}\nvoid loop() {}", ["x", "y"]).is_none());
     }
 
     #[test]

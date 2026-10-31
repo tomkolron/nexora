@@ -37,6 +37,8 @@ export type User = {
   name: string;
   email: string;
   profile_picture: string | null;
+  /** Runs Nexora itself (NEXORA_APP_ADMINS): sees the factory panel. */
+  app_admin?: boolean;
   mqtt_secret: string;
   /** Index of the "Custom commands" block in the home layout (among rooms). */
   home_commands_position: number;
@@ -425,10 +427,11 @@ export const saveSketch = async (deviceId: string, source: string): Promise<void
   await api.put(`/devices/${deviceId}/sketch`, { source });
 };
 
-/** Merge current component regions into the stored source without saving. */
+/** Merge current component regions into the stored source without saving.
+ *  `kept`: managed regions left as the user hand-edited them (not regenerated). */
 export const mergeSketchPreview = async (
   deviceId: string,
-): Promise<{ source: string; changed: boolean }> => {
+): Promise<{ source: string; changed: boolean; kept?: string[] }> => {
   const res = await api.post(`/devices/${deviceId}/sketch/merge-preview`, {});
   return res.data;
 };

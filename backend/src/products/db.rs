@@ -19,6 +19,10 @@ pub struct Unit {
     pub home_id: Option<String>,
     pub device_id: Option<String>,
     pub claimed_at: Option<NaiveDateTime>,
+    /// JSON `{"<component key>": pin, "led": pin}`; None: the model's defaults.
+    pub pins: Option<String>,
+    /// JSON `{"<toggle key>": bool, "led": bool}`; None: the model's defaults.
+    pub active_low: Option<String>,
 }
 
 pub fn unit_by_code_hash(conn: &mut SqliteConnection, code_hash: &str) -> QueryResult<Option<Unit>> {
@@ -62,6 +66,8 @@ pub fn register_unit(
     serial: &str,
     model: &str,
     code_hash: &str,
+    pins: &str,
+    active_low: &str,
     force: bool,
 ) -> QueryResult<Registered> {
     conn.immediate_transaction(|conn| {
@@ -69,11 +75,18 @@ pub fn register_unit(
         if claimed && !force {
             return Ok(Registered::Claimed);
         }
-        write_unit(conn, serial, model, code_hash)
+        write_unit(conn, serial, model, code_hash, pins, active_low)
     })
 }
 
-fn write_unit(conn: &mut SqliteConnection, serial: &str, model: &str, code_hash: &str) -> QueryResult<Registered> {
+fn write_unit(
+    conn: &mut SqliteConnection,
+    serial: &str,
+    model: &str,
+    code_hash: &str,
+    pins: &str,
+    active_low: &str,
+) -> QueryResult<Registered> {
     let now = Utc::now().naive_utc();
     let none: Option<String> = None;
     let none_at: Option<NaiveDateTime> = None;
@@ -81,6 +94,8 @@ fn write_unit(conn: &mut SqliteConnection, serial: &str, model: &str, code_hash:
         .set((
             device_units::model.eq(model),
             device_units::code_hash.eq(code_hash),
+            device_units::pins.eq(pins),
+            device_units::active_low.eq(active_low),
             device_units::updated_at.eq(now),
             device_units::home_id.eq(&none),
             device_units::device_id.eq(&none),
@@ -95,6 +110,8 @@ fn write_unit(conn: &mut SqliteConnection, serial: &str, model: &str, code_hash:
             device_units::serial.eq(serial),
             device_units::model.eq(model),
             device_units::code_hash.eq(code_hash),
+            device_units::pins.eq(pins),
+            device_units::active_low.eq(active_low),
             device_units::created_at.eq(now),
             device_units::updated_at.eq(now),
         ))
@@ -183,8 +200,12 @@ pub fn claim(
             .map(|c| c.grid_y + 1)
             .max()
             .unwrap_or(0);
-        for (y, part) in (first_y..).zip(&model.components) {
-            let label = if model.components.len() == 1 { name.to_string() } else { format!("{name} {}", part.key) };
+        let parts = model.components_with(
+            &super::UnitPins::parse(unit.pins.as_deref()),
+            &super::ActiveLow::parse(unit.active_low.as_deref()),
+        );
+        for (y, part) in (first_y..).zip(&parts) {
+            let label = if parts.len() == 1 { name.to_string() } else { format!("{name} {}", part.key) };
             create_component(
                 conn,
                 &room.id,
@@ -230,4 +251,30 @@ pub fn release_device(conn: &mut SqliteConnection, home_id: &str, device_id: &st
         device_units::updated_at.eq(Utc::now().naive_utc()),
     ))
     .execute(conn)
+}
+
+/// A unit we sold, as its owner's builds need it: its board and status LED.
+/// Their sketches also pin our TLS roots like the factory firmware does.
+pub struct UnitHardware {
+    pub board: String,
+    pub led_pin: i64,
+    pub led_active_low: bool,
+}
+
+/// The hardware of the unit `device_id` was added as, if it's one of ours.
+pub fn unit_hardware(conn: &mut SqliteConnection, device_id: &str) -> QueryResult<Option<UnitHardware>> {
+    let unit: Option<Unit> = device_units::table
+        .filter(device_units::device_id.eq(device_id))
+        .select(Unit::as_select())
+        .first(conn)
+        .optional()?;
+    Ok(unit.and_then(|u| {
+        let m = super::model(&u.model)?;
+        let low = super::ActiveLow::parse(u.active_low.as_deref());
+        Some(UnitHardware {
+            board: m.board.clone(),
+            led_pin: m.led_with(&super::UnitPins::parse(u.pins.as_deref())),
+            led_active_low: low.get("led").unwrap_or(super::LED_ACTIVE_LOW),
+        })
+    }))
 }

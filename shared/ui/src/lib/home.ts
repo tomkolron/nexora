@@ -17,6 +17,8 @@ export type HomeInfo = {
   /** This account has per-room / per-device limits. */
   restricted: boolean;
   access: AccessRule[];
+  /** Each device's key for direct LAN control, by device id; the owner's only. */
+  lan_keys?: Record<string, string> | null;
 };
 
 type WithHome = { id: string; mqtt_secret: string; home?: HomeInfo };
@@ -50,17 +52,13 @@ export const canManage = (user: WithHome | null | undefined) => ['owner', 'admin
 /** Commands and automations. */
 export const canAuthor = (user: WithHome | null | undefined) => roleOf(user) !== 'guest';
 
-/** The device secret for direct LAN control: owners only (it's the owner's device login). */
-export const lanSecretOf = (user: WithHome | null | undefined) =>
-  user && roleOf(user) === 'owner' ? user.mqtt_secret : undefined;
+/** The keys that sign direct LAN control, owners only: each device's own, and
+ *  the owner's MQTT password for devices set up before device logins (and on
+ *  older servers). */
+export type LanKeys = { fallback: string; devices: Record<string, string> };
 
-/** MQTT login to give a device during Bluetooth setup. Devices log in as the
- *  home's owner, and only the owner's app holds that secret: admins can't set
- *  up devices over Bluetooth until each device has a login of its own. */
-export const deviceLoginOf = (user: WithHome | null | undefined) =>
-  user && roleOf(user) === 'owner' ? { user: user.id, secret: user.mqtt_secret } : undefined;
-
-export const OWNER_ONLY_SETUP = 'Only the home’s owner can set up a device over Bluetooth for now.';
+export const lanKeysOf = (user: WithHome | null | undefined): LanKeys | undefined =>
+  !user || roleOf(user) !== 'owner' ? undefined : { fallback: user.mqtt_secret, devices: user.home?.lan_keys ?? {} };
 
 function rule(user: WithHome | null | undefined, kind: AccessKind, id: string): AccessLevel | undefined {
   return user?.home?.access?.find(r => r.kind === kind && r.id === id)?.level;

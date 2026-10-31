@@ -22,6 +22,8 @@ export type UnitInfo = {
 
 export type ClaimedUnit = {
   device: { id: string; name: string; template_id: string | null };
+  /** The unit's own MQTT login and the home's LAN key, to send it over Bluetooth. */
+  device_login: { user: string; secret: string; lan_key: string };
   room: { id: string; name: string } | null;
   model: string;
   name: string;

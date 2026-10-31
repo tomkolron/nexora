@@ -29,6 +29,8 @@ pub fn init_env() {
             std::env::set_var("FRONTEND_URL", "http://localhost:3000");
             std::env::set_var("GOOGLE_CLIENT_ID", "test-client-id");
             std::env::set_var("REDIRECT_URI", "http://localhost:8080/auth/google/callback");
+            // `Ctx::app_admin` signs in as this account.
+            std::env::set_var("NEXORA_APP_ADMINS", "factory@example.com");
             // Closed port: sidecar calls fail fast instead of hanging.
             std::env::set_var("INTEGRATION_RUNNER_URL", "http://127.0.0.1:9");
             std::env::set_var(
@@ -134,6 +136,22 @@ impl Ctx {
         &self,
     ) -> r2d2::PooledConnection<diesel::r2d2::ConnectionManager<SqliteConnection>> {
         self.pool.get().unwrap()
+    }
+
+    /// The app admin (NEXORA_APP_ADMINS), created the first time it's asked for.
+    pub fn app_admin(&self) -> TestUser {
+        use diesel::prelude::*;
+        use nexora::schema::users;
+        let existing: Option<(String, String)> = users::table
+            .filter(users::email.eq("factory@example.com"))
+            .select((users::id, users::mqtt_secret))
+            .first(&mut self.conn())
+            .optional()
+            .unwrap();
+        match existing {
+            Some((id, mqtt_secret)) => TestUser { token: nexora::tokens::create_token(&id), id, mqtt_secret },
+            None => self.user("factory"),
+        }
     }
 
     pub fn user(&self, name: &str) -> TestUser {

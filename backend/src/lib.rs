@@ -1,3 +1,4 @@
+pub mod admin;
 pub mod auth_codes;
 pub mod automations;
 pub mod backup;

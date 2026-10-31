@@ -182,6 +182,116 @@ pub fn sync(source: &str, regions: &[Region], structural: impl Fn(&str) -> bool)
     render_spans(&spans)
 }
 
+/// What each managed region held when it was last generated, as `id → hash`
+/// (stored as JSON in `device_sketch.base_hash`). A region whose body still
+/// hashes to its entry hasn't been edited by hand, so it follows its
+/// component (a new pin, active-low, …); one that doesn't is the user's.
+pub type Baseline = std::collections::BTreeMap<String, String>;
+
+pub fn body_hash(body: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(body.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The baseline of freshly generated regions.
+pub fn baseline(regions: &[Region]) -> Baseline {
+    regions.iter().map(|r| (r.id.clone(), body_hash(&r.body))).collect()
+}
+
+/// A sync's result: the new source, its baseline, and the regions kept as
+/// the user edited them instead of regenerated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Synced {
+    pub source: String,
+    pub base: Baseline,
+    pub kept: Vec<String>,
+}
+
+/// [`sync`], plus regenerating component regions the user hasn't edited.
+/// A region counts as edited only when `base` has an entry for it that its
+/// body no longer matches; with no baseline (sketches saved before there was
+/// one) every region is taken as generated.
+pub fn sync_tracked(
+    source: &str,
+    regions: &[Region],
+    structural: impl Fn(&str) -> bool,
+    base: Option<&Baseline>,
+) -> Synced {
+    let mut spans = parse(source);
+    let mut kept = Vec::new();
+    for span in spans.iter_mut() {
+        let Span::Managed { id, body } = span else { continue };
+        let Some(r) = regions.iter().find(|r| &r.id == id) else { continue };
+        if *body == r.body || structural(id) {
+            continue;
+        }
+        let edited = base.and_then(|b| b.get(id.as_str())).is_some_and(|h| *h != body_hash(body));
+        if edited {
+            kept.push(id.clone());
+        } else {
+            *body = r.body.clone();
+        }
+    }
+    let source = sync(&render_spans(&spans), regions, structural);
+    let base = regions
+        .iter()
+        .map(|r| {
+            let hash = match base.and_then(|b| b.get(&r.id)) {
+                Some(old) if kept.contains(&r.id) => old.clone(),
+                _ => body_hash(&r.body),
+            };
+            (r.id.clone(), hash)
+        })
+        .collect();
+    Synced { source, base, kept }
+}
+
+/// The baseline after the user saves `new` over `old`: a region now equal to
+/// what is generated is in step again; one they changed is theirs from now on
+/// (its entry stops matching it); the rest keep their entry.
+pub fn baseline_after_save(old: &str, new: &str, regions: &[Region], base: Option<&Baseline>) -> Baseline {
+    let old_bodies: std::collections::HashMap<String, String> = parse(old)
+        .into_iter()
+        .filter_map(|s| match s {
+            Span::Managed { id, body } => Some((id, body)),
+            Span::User(_) => None,
+        })
+        .collect();
+    let mut out = Baseline::new();
+    for span in parse(new) {
+        let Span::Managed { id, body } = span else { continue };
+        let entry = if regions.iter().any(|r| r.id == id && r.body == body) {
+            Some(body_hash(&body))
+        } else {
+            match old_bodies.get(&id) {
+                Some(prev) if *prev != body => {
+                    Some(base.and_then(|b| b.get(&id)).cloned().unwrap_or_else(|| body_hash(prev)))
+                }
+                _ => base.and_then(|b| b.get(&id)).cloned(),
+            }
+        };
+        if let Some(h) = entry {
+            out.insert(id, h);
+        }
+    }
+    out
+}
+
+/// Replace one managed region's body, leaving everything else byte-for-byte
+/// as it is (no region is added or dropped). Builds use it to put the current
+/// login into a saved sketch.
+pub fn replace_region(source: &str, id: &str, body: &str) -> String {
+    let mut spans = parse(source);
+    for span in spans.iter_mut() {
+        if let Span::Managed { id: sid, body: b } = span {
+            if sid == id {
+                *b = body.to_string();
+            }
+        }
+    }
+    render_spans(&spans)
+}
+
 /// Anchor a not-yet-present region. Setup-scoped regions (`clock`, `bringup`,
 /// `cs:*`) go inside `void setup() {` (everything lands just before `bringup`,
 /// which is where `dev.begin()` lives); everything else goes just before
@@ -352,6 +462,69 @@ void setup() {
         let out = sync(SRC, &regs, structural);
         assert!(!out.contains("dev.addToggle"), "deleted component region removed");
         assert!(out.contains("myCustomInit();"), "user code kept");
+    }
+
+    // The same sketch as generated: led on pin 4, untouched by the user.
+    const GENERATED: &str = "\
+void setup() {
+  // >>> nexora:managed id=cs:led
+  dev.addToggle(\"led\", 4, false);
+  // <<< nexora:managed id=cs:led
+  // >>> nexora:managed id=bringup
+  dev.begin();
+  // <<< nexora:managed id=bringup
+}
+";
+
+    fn led(pin: u8, low: bool) -> Vec<Region> {
+        vec![
+            Region::new("cs:led", format!("  dev.addToggle(\"led\", {pin}, {low});")),
+            Region::new("bringup", "  dev.begin();"),
+        ]
+    }
+
+    #[test]
+    fn tracked_sync_follows_a_component_the_user_never_edited() {
+        let base = baseline(&led(4, false));
+        let out = sync_tracked(GENERATED, &led(9, true), structural, Some(&base));
+        assert!(out.source.contains("dev.addToggle(\"led\", 9, true);"), "{}", out.source);
+        assert!(out.kept.is_empty());
+        assert_eq!(out.base, baseline(&led(9, true)));
+        // Sketches from before there was a baseline count as generated.
+        let legacy = sync_tracked(GENERATED, &led(9, true), structural, None);
+        assert_eq!(legacy.source, out.source);
+    }
+
+    #[test]
+    fn tracked_sync_keeps_a_region_the_user_edited() {
+        let base = baseline(&led(4, false));
+        let edited = GENERATED.replace("4, false);", "4, false);  // mine");
+        let out = sync_tracked(&edited, &led(9, true), structural, Some(&base));
+        assert!(out.source.contains("// mine") && !out.source.contains("9, true"), "{}", out.source);
+        assert_eq!(out.kept, vec!["cs:led".to_string()]);
+        assert_eq!(out.base["cs:led"], base["cs:led"], "still the user's next time");
+        let again = sync_tracked(&out.source, &led(9, true), structural, Some(&out.base));
+        assert_eq!(again.kept, vec!["cs:led".to_string()]);
+    }
+
+    #[test]
+    fn saving_marks_edits_and_accepted_syncs() {
+        let regs = led(9, true);
+        let base = baseline(&led(4, false));
+        // Saved a hand edit: from now on the region is the user's.
+        let edited = GENERATED.replace("4, false);", "4, false);  // mine");
+        let after_edit = baseline_after_save(GENERATED, &edited, &regs, Some(&base));
+        assert_ne!(after_edit["cs:led"], body_hash("  dev.addToggle(\"led\", 4, false);  // mine"));
+        assert!(!sync_tracked(&edited, &regs, structural, Some(&after_edit)).kept.is_empty());
+        // Even in a sketch with no baseline yet.
+        let no_base = baseline_after_save(GENERATED, &edited, &regs, None);
+        assert!(!sync_tracked(&edited, &regs, structural, Some(&no_base)).kept.is_empty());
+        // Saved a sync's result: in step with the generator again.
+        let synced = sync_tracked(GENERATED, &regs, structural, Some(&base)).source;
+        let after_sync = baseline_after_save(GENERATED, &synced, &regs, Some(&base));
+        assert_eq!(after_sync["cs:led"], body_hash("  dev.addToggle(\"led\", 9, true);"));
+        // Saved with that region untouched: its entry stays.
+        assert_eq!(baseline_after_save(GENERATED, GENERATED, &regs, Some(&base))["cs:led"], base["cs:led"]);
     }
 
     #[test]

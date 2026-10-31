@@ -12,7 +12,6 @@ use crate::users::db::get_user_by_id_and_mqtt_secret;
 pub struct MqttAuthRequest {
     pub username: String,
     pub password: String,
-    #[allow(dead_code)]
     pub clientid: Option<String>,
 }
 
@@ -22,6 +21,7 @@ pub struct MqttAclRequest {
     pub topic: String,
     #[allow(dead_code)]
     pub acc: Option<i32>, // 1=read, 2=write, 3=readwrite
+    pub clientid: Option<String>,
 }
 
 /// Compares secrets without an early exit, so response timing doesn't reveal
@@ -32,6 +32,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 pub async fn mqtt_auth_api(
     pool: web::Data<DbPool>,
+    mqtt: web::Data<rumqttc::AsyncClient>,
     body: web::Json<MqttAuthRequest>,
 ) -> HttpResponse {
     // Allow the internal backend MQTT user (env-based, not in DB). Both halves
@@ -48,8 +49,35 @@ pub async fn mqtt_auth_api(
     }
 
     let conn = &mut db_conn!(pool);
+    use crate::devices::login;
+    let clientid = body.clientid.as_deref();
+    // A device's own login: "<home id>.<device id>" (devices/login.rs).
+    if login::parse_username(&body.username).is_some() {
+        return match login::check(conn, &body.username, &body.password, clientid) {
+            Ok(true) => {
+                if let Err(e) = login::confirm(conn, mqtt.get_ref(), &body.username) {
+                    log::error!("[mqtt] confirming {}: {e}", body.username);
+                }
+                HttpResponse::Ok().finish()
+            }
+            _ => HttpResponse::Unauthorized().finish(),
+        };
+    }
+    // A device fetching new secrets with an older one.
+    if login::parse_rekey(&body.username).is_some() {
+        return match login::check_rekey(conn, &body.username, &body.password, clientid) {
+            Ok(true) => HttpResponse::Ok().finish(),
+            _ => HttpResponse::Unauthorized().finish(),
+        };
+    }
     match get_user_by_id_and_mqtt_secret(conn, &body.username, &body.password) {
-        Ok(Some(_)) => HttpResponse::Ok().finish(),
+        Ok(Some(_)) => {
+            // A device still logging in as the owner: move it to its own login.
+            if let Some(device_id) = clientid {
+                crate::devices::migrate::seen(&pool, &mqtt, &body.username, device_id);
+            }
+            HttpResponse::Ok().finish()
+        }
         _ => HttpResponse::Unauthorized().finish(),
     }
 }
@@ -72,7 +100,28 @@ pub async fn mqtt_superuser_api(body: web::Json<MqttSuperuserRequest>) -> HttpRe
 }
 
 pub async fn mqtt_acl_api(pool: web::Data<DbPool>, body: web::Json<MqttAclRequest>) -> HttpResponse {
-    // A user's own home (and its devices, which log in as the owner).
+    use crate::devices::login;
+    // A device's own login: its own topics and nothing else.
+    if login::is_device(&body.username) {
+        let conn = &mut db_conn!(pool);
+        let pending = match login::pending(conn, &body.username) {
+            Ok(p) => p,
+            Err(e) => {
+                log::error!("[mqtt] acl: pending login of {}: {e}", body.username);
+                return HttpResponse::Unauthorized().finish();
+            }
+        };
+        return if login::acl(&body.username, body.clientid.as_deref(), &body.topic, body.acc.unwrap_or(1), pending) {
+            HttpResponse::Ok().finish()
+        } else {
+            HttpResponse::Unauthorized().finish()
+        };
+    }
+    // Devices' key exchange is between each device and the server alone.
+    if login::is_key_topic(&body.topic) {
+        return HttpResponse::Unauthorized().finish();
+    }
+    // A user's own home (and older devices, which log in as the owner).
     let own_prefix = format!("home/{}/", body.username);
     if body.topic.starts_with(&own_prefix) {
         return HttpResponse::Ok().finish();

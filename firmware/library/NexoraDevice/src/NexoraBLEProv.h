@@ -33,6 +33,7 @@ constexpr const char* NVS_MQTT_USER = "mqtt_user";
 constexpr const char* NVS_MQTT_PASS = "mqtt_pass";
 constexpr const char* NVS_BROKER    = "mqtt_broker";
 constexpr const char* NVS_MPORT     = "mqtt_port";
+constexpr const char* NVS_LAN_KEY   = "lan_key";
 
 // Service and characteristic UUIDs — must match frontend/src/app/provision/page.tsx
 #define NEXORA_PROV_SVC_UUID  "4e585200-4f54-4120-8000-00805f9b34fb"
@@ -44,6 +45,7 @@ constexpr const char* NVS_MPORT     = "mqtt_port";
 #define NEXORA_PROV_MPAS_UUID "4e585206-4f54-4120-8000-00805f9b34fb"
 #define NEXORA_PROV_BRKR_UUID "4e585207-4f54-4120-8000-00805f9b34fb"
 #define NEXORA_PROV_MPRT_UUID "4e585208-4f54-4120-8000-00805f9b34fb"
+#define NEXORA_PROV_LANK_UUID "4e585209-4f54-4120-8000-00805f9b34fb"
 
 class NexoraBLEProv {
 public:

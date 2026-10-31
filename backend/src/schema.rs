@@ -24,6 +24,27 @@ diesel::table! {
 }
 
 diesel::table! {
+    device_logins (device_id) {
+        device_id -> Text,
+        home_id -> Text,
+        secret -> Text,
+        created_at -> Timestamp,
+        lan_key -> Text,
+        prev_secrets -> Nullable<Text>,
+        device_key -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    device_migrations (device_id) {
+        device_id -> Text,
+        home_id -> Text,
+        attempts -> Integer,
+        last_attempt_at -> Nullable<Timestamp>,
+    }
+}
+
+diesel::table! {
     managed_devices (id) {
         id -> Text,
         user_id -> Text,
@@ -363,6 +384,8 @@ diesel::table! {
         home_id -> Nullable<Text>,
         device_id -> Nullable<Text>,
         claimed_at -> Nullable<Timestamp>,
+        pins -> Nullable<Text>,
+        active_low -> Nullable<Text>,
     }
 }
 
@@ -385,6 +408,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     commands,
     device_events,
     device_firmware,
+    device_logins,
+    device_migrations,
     device_health,
     device_sketch,
     device_states,

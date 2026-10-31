@@ -20,6 +20,8 @@
 #endif
 #include "ota_public_key.h"
 #define NEXORA_PRODUCT_OTA_KEY NEXORA_OTA_PUBLIC_KEY
+// Pinned: TLS to the broker and for downloads is checked against these.
+#include "nexora_roots.h"
 
 using namespace nexora;
 
@@ -32,6 +34,20 @@ using namespace nexora;
 #ifndef NEXORA_PRODUCT_LED_PIN
 #define NEXORA_PRODUCT_LED_PIN 8
 #endif
+// A unit's own pins, chosen in the admin panel and passed in by the server's
+// build (PLATFORMIO_BUILD_FLAGS); the model's defaults otherwise.
+#ifndef NEXORA_UNIT_PIN
+#define NEXORA_UNIT_PIN NEXORA_PRODUCT_PIN
+#endif
+#ifndef NEXORA_UNIT_LED_PIN
+#define NEXORA_UNIT_LED_PIN NEXORA_PRODUCT_LED_PIN
+#endif
+#ifndef NEXORA_UNIT_ACTIVE_LOW
+#define NEXORA_UNIT_ACTIVE_LOW NEXORA_PRODUCT_ACTIVE_LOW
+#endif
+#ifndef NEXORA_UNIT_LED_ACTIVE_LOW
+#define NEXORA_UNIT_LED_ACTIVE_LOW 1
+#endif
 #ifndef NEXORA_PRODUCT_ACTIVE_LOW
 #define NEXORA_PRODUCT_ACTIVE_LOW 0
 #endif
@@ -41,18 +57,19 @@ static const DeviceOptions OPTS = {
   .mqttPort   = NEXORA_PRODUCT_MQTT_PORT,
   .fwVersion  = "0.1.0",
   .mqttTls    = NEXORA_PRODUCT_MQTT_PORT != 1883,
+  .caCert     = NEXORA_ROOT_CAS,
   .otaPubKey  = NEXORA_PRODUCT_OTA_KEY,
-  .statusLedPin = NEXORA_PRODUCT_LED_PIN,
-  .statusLedActiveLow = true,
+  .statusLedPin = NEXORA_UNIT_LED_PIN,
+  .statusLedActiveLow = NEXORA_UNIT_LED_ACTIVE_LOW,
 };
 
 NexoraDevice dev(OPTS);
 
 void setup() {
   if (strcmp(NEXORA_PRODUCT_TYPE, "dimmer") == 0) {
-    dev.addDimmer(NEXORA_PRODUCT_KEY, NEXORA_PRODUCT_PIN);
+    dev.addDimmer(NEXORA_PRODUCT_KEY, NEXORA_UNIT_PIN);
   } else {
-    dev.addToggle(NEXORA_PRODUCT_KEY, NEXORA_PRODUCT_PIN, NEXORA_PRODUCT_ACTIVE_LOW);
+    dev.addToggle(NEXORA_PRODUCT_KEY, NEXORA_UNIT_PIN, NEXORA_UNIT_ACTIVE_LOW);
   }
   dev.begin();
 }

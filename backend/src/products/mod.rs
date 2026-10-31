@@ -9,6 +9,7 @@
 //! decommissions it; deleting the device isn't enough, so nobody can take
 //! over a unit that's in someone's home.
 
+pub mod admin;
 pub mod db;
 pub mod web;
 
@@ -26,7 +27,121 @@ pub struct Model {
     pub board: String,
     #[serde(rename = "pioEnv")]
     pub pio_env: String,
+    /// The status LED's pin when a unit doesn't say otherwise.
+    #[serde(rename = "ledPin")]
+    pub led_pin: i64,
     pub components: Vec<ModelComponent>,
+}
+
+/// The pins a unit was built with, by component key, plus `led`. Missing
+/// keys take the model's defaults.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, Deserialize)]
+pub struct UnitPins(pub std::collections::BTreeMap<String, i64>);
+
+impl UnitPins {
+    pub fn parse(json: Option<&str>) -> Self {
+        json.and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default()
+    }
+
+    pub fn get(&self, key: &str) -> Option<i64> {
+        self.0.get(key).copied()
+    }
+}
+
+/// Which outputs are active low (on = pin low), by toggle key, plus `led`.
+/// Missing keys take the model's defaults.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, Deserialize)]
+pub struct ActiveLow(pub std::collections::BTreeMap<String, bool>);
+
+impl ActiveLow {
+    pub fn parse(json: Option<&str>) -> Self {
+        json.and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default()
+    }
+
+    pub fn get(&self, key: &str) -> Option<bool> {
+        self.0.get(key).copied()
+    }
+}
+
+/// The status LED is active low unless a unit says otherwise (the C3
+/// SuperMini's is).
+pub const LED_ACTIVE_LOW: bool = true;
+
+/// Highest GPIO number we accept for a board's chip.
+pub fn max_gpio(chip: &str) -> i64 {
+    match chip {
+        "esp32c3" => 21,
+        "esp32s3" => 48,
+        _ => 39,
+    }
+}
+
+impl Model {
+    /// The model's components with a unit's own pins and polarity (only a
+    /// toggle has one).
+    pub fn components_with(&self, pins: &UnitPins, low: &ActiveLow) -> Vec<ModelComponent> {
+        self.components
+            .iter()
+            .map(|c| ModelComponent {
+                pin: pins.get(&c.key).unwrap_or(c.pin),
+                active_low: if c.kind == "toggle" { low.get(&c.key).unwrap_or(c.active_low) } else { false },
+                ..c.clone()
+            })
+            .collect()
+    }
+
+    /// Every polarity set, defaults filled in, after checking only toggles
+    /// and the LED are named.
+    pub fn check_active_low(&self, low: &ActiveLow) -> Result<ActiveLow, String> {
+        for key in low.0.keys() {
+            let toggle = self.components.iter().any(|c| &c.key == key && c.kind == "toggle");
+            if key != "led" && !toggle {
+                return Err(format!("{key} can't be active low: only on/off outputs and the LED can."));
+            }
+        }
+        let mut all: std::collections::BTreeMap<String, bool> = self
+            .components_with(&UnitPins::default(), low)
+            .into_iter()
+            .filter(|c| c.kind == "toggle")
+            .map(|c| (c.key, c.active_low))
+            .collect();
+        all.insert("led".into(), low.get("led").unwrap_or(LED_ACTIVE_LOW));
+        Ok(ActiveLow(all))
+    }
+
+    pub fn led_with(&self, pins: &UnitPins) -> i64 {
+        pins.get("led").unwrap_or(self.led_pin)
+    }
+
+    /// Every pin set, defaults filled in: what a unit's firmware is built with.
+    pub fn resolve_pins(&self, pins: &UnitPins) -> UnitPins {
+        let mut all: std::collections::BTreeMap<String, i64> =
+            self.components_with(pins, &ActiveLow::default()).into_iter().map(|c| (c.key, c.pin)).collect();
+        all.insert("led".into(), self.led_with(pins));
+        UnitPins(all)
+    }
+
+    /// Checks pins chosen in the admin panel: only this model's keys, real
+    /// GPIOs for its chip, and no pin used twice.
+    pub fn check_pins(&self, pins: &UnitPins, chip: &str) -> Result<UnitPins, String> {
+        for key in pins.0.keys() {
+            if key != "led" && !self.components.iter().any(|c| &c.key == key) {
+                return Err(format!("{} has no part called {key}.", self.name));
+            }
+        }
+        let all = self.resolve_pins(pins);
+        let max = max_gpio(chip);
+        let mut seen = std::collections::BTreeMap::new();
+        for (key, pin) in &all.0 {
+            if !(0..=max).contains(pin) {
+                return Err(format!("{key}: GPIO {pin} doesn't exist on this board (0–{max})."));
+            }
+            if let Some(other) = seen.insert(*pin, key.clone()) {
+                return Err(format!("{key} and {other} can't share GPIO {pin}."));
+            }
+        }
+        Ok(all)
+    }
 }
 
 /// One part of a product, as its factory firmware registers it.

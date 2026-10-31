@@ -17,7 +17,7 @@ public:
 // Static BLE state — survives across begin()/poll()/stop() calls.
 // Allocated on first begin(); never freed (BLE stack owns it after init).
 struct ProvState {
-    ProvCB ssid, pass, cmit, did, musr, mpas, brkr, mprt;
+    ProvCB ssid, pass, cmit, did, musr, mpas, brkr, mprt, lank;
 };
 static ProvState* s_state   = nullptr;
 static bool       s_inited  = false;   // BLEDevice::init() called
@@ -50,6 +50,7 @@ static void startBle(const String& name) {
     BLECharacteristic* cMpas = svc->createCharacteristic(NEXORA_PROV_MPAS_UUID, props);
     BLECharacteristic* cBrkr = svc->createCharacteristic(NEXORA_PROV_BRKR_UUID, props);
     BLECharacteristic* cMprt = svc->createCharacteristic(NEXORA_PROV_MPRT_UUID, props);
+    BLECharacteristic* cLank = svc->createCharacteristic(NEXORA_PROV_LANK_UUID, props);
 
     cSsid->setCallbacks(&s_state->ssid);
     cPass->setCallbacks(&s_state->pass);
@@ -59,6 +60,7 @@ static void startBle(const String& name) {
     cMpas->setCallbacks(&s_state->mpas);
     cBrkr->setCallbacks(&s_state->brkr);
     cMprt->setCallbacks(&s_state->mprt);
+    cLank->setCallbacks(&s_state->lank);
 
     svc->start();
 
@@ -86,6 +88,7 @@ static bool commitAndSave() {
     if (s_state->mpas.value.length() > 0) prefs.putString(NVS_MQTT_PASS, s_state->mpas.value);
     if (s_state->brkr.value.length() > 0) prefs.putString(NVS_BROKER,    s_state->brkr.value);
     if (s_state->mprt.value.length() > 0) prefs.putString(NVS_MPORT,     s_state->mprt.value);
+    if (s_state->lank.value.length() > 0) prefs.putString(NVS_LAN_KEY,   s_state->lank.value);
     prefs.end();
     Serial.printf("[prov] saved SSID='%s' broker='%s:%s' device='%s' — restarting\n",
                   s_state->ssid.value.c_str(), s_state->brkr.value.c_str(),

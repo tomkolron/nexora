@@ -4,7 +4,7 @@ import DeviceDetail from '@nexora/ui/components/DeviceDetail';
 import { useGetUser } from '@/lib/api';
 import { useMqtt } from '@/hooks/useMqtt';
 import { useLocalDevices } from '@/hooks/useLocalDevices';
-import { homeIdOf, lanSecretOf } from '@nexora/ui/lib/home';
+import { homeIdOf, lanKeysOf } from '@nexora/ui/lib/home';
 import { useManagersOnly } from '@nexora/ui/lib/homeGuard';
 
 function DevicePageContent() {
@@ -12,7 +12,7 @@ function DevicePageContent() {
   // Rooms and devices are managed by the home's owner and admins.
   useManagersOnly();
   const mqtt = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url, homeIdOf(user));
-  const { localDevices } = useLocalDevices(homeIdOf(user), lanSecretOf(user));
+  const { localDevices } = useLocalDevices(homeIdOf(user), lanKeysOf(user));
   return <DeviceDetail user={user} mqtt={mqtt} isLocal={id => localDevices.has(id)} />;
 }
 

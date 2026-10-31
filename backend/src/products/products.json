@@ -6,6 +6,7 @@
       "name": "Smart Socket",
       "board": "c3_supermini",
       "pioEnv": "product_socket",
+      "ledPin": 8,
       "components": [
         { "type": "toggle", "key": "power", "pin": 4, "activeLow": false }
       ]
@@ -15,6 +16,7 @@
       "name": "Smart Dimmer Socket",
       "board": "c3_supermini",
       "pioEnv": "product_dimmer",
+      "ledPin": 8,
       "components": [
         { "type": "dimmer", "key": "level", "pin": 4 }
       ]
