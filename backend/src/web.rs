@@ -264,6 +264,10 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/invites/{token}/accept", web::post().to(crate::homes::web::accept_invite))
         .route("/invites/{token}/signup", web::post().to(crate::homes::web::signup_with_invite))
         .route("/invites/{token}/decline", web::post().to(crate::homes::web::decline_invite))
+        // Units we sell: set one up from its QR label; register them at the factory
+        .route("/units/lookup", web::post().to(crate::products::web::lookup_unit))
+        .route("/units/claim", web::post().to(crate::products::web::claim_unit))
+        .route("/factory/units", web::post().to(crate::products::web::register_unit))
         // Templates
         .route("/templates", web::get().to(list_templates_api))
         .route("/templates", web::post().to(create_template_api))

@@ -354,6 +354,19 @@ diesel::table! {
 }
 
 diesel::table! {
+    device_units (serial) {
+        serial -> Text,
+        model -> Text,
+        code_hash -> Text,
+        created_at -> Timestamp,
+        updated_at -> Timestamp,
+        home_id -> Nullable<Text>,
+        device_id -> Nullable<Text>,
+        claimed_at -> Nullable<Timestamp>,
+    }
+}
+
+diesel::table! {
     email_codes (id) {
         id -> Text,
         email -> Text,
@@ -375,6 +388,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     device_health,
     device_sketch,
     device_states,
+    device_units,
     email_codes,
     firmware_builds,
     health_issues,

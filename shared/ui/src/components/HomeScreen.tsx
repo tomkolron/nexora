@@ -4,7 +4,7 @@
 // this lays it out: greeting, room filter, the rooms and the Commands row
 // (all draggable), the hidden-rooms switch and the "+" for a new room.
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Reorder } from 'framer-motion';
 import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
@@ -65,6 +65,16 @@ export default function HomeScreen({
   commandsPosition, hiddenRoomNames, showHidden, onToggleShowHidden, lightsOn, onReorder, onAddRoom, children,
 }: Props) {
   const [filter, setFilter] = useState<string>('all');
+  // /dashboard?room=<id> opens on that room (setup ends there). It may not
+  // have synced in yet, so it stays picked until it shows up.
+  const wanted = useRef<string | null>(null);
+  useEffect(() => {
+    const room = new URLSearchParams(window.location.search).get('room');
+    if (room) {
+      wanted.current = room;
+      setFilter(room);
+    }
+  }, []);
   const [now, setNow] = useState(() => new Date());
   const { people } = usePeople(Boolean(user));
   useEffect(() => {
@@ -73,7 +83,12 @@ export default function HomeScreen({
   }, []);
   // A room that went away (deleted, hidden) can't stay picked.
   useEffect(() => {
-    if (filter !== 'all' && !rooms.some(r => r.id === filter)) setFilter('all');
+    if (filter === 'all') return;
+    if (rooms.some(r => r.id === filter)) {
+      if (filter === wanted.current) wanted.current = null;
+    } else if (filter !== wanted.current) {
+      setFilter('all');
+    }
   }, [rooms, filter]);
 
   const firstName = user?.name?.split(' ')[0] ?? '';

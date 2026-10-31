@@ -172,6 +172,7 @@ module/
 | `users` | Google OAuth flow, email + password sign-up/sign-in (`account.rs`, `password.rs`), user creation/lookup, profile |
 | `devices` | MQTT broker auth (Mosquitto go-auth callbacks), device state persistence, sensor reading storage with auto-pruning (5000 rows per topic) |
 | `templates` | Room and component CRUD, managed device assignment, grid layout persistence |
+| `products` | Products we sell (`products.json`) and their units: factory registration, QR setup codes, adding a unit to a home |
 | `commands` | Scene commands -- named sets of component-to-state mappings |
 | `automations` | Server-side timers (one-shot / weekly) and presence rules (arrive / leave via LAN scans); background runner. See `docs/automations.md` |
 | `health` | Home health: per-device connectivity/vitals (`device_health`), connection history (`device_events`, 30-day / 1000-per-device retention), diagnosed issues (`health_issues`). A monitor thread pings quiet devices, marks unresponsive ones offline and re-evaluates every home each minute |
@@ -265,6 +266,11 @@ The `library/NexoraDevice/` package provides the full device runtime:
 
 The backend dynamically generates Arduino sketches (`sketch.rs`) based on a room's component configuration. Each component type (toggle, gauge, sensor, AC, TV) maps to specific Arduino code (GPIO setup, MQTT topic subscriptions, sensor reading loops, IR protocol handling).
 
+### Products
+
+Units we sell run a fixed factory image per model (`sketch/product.cpp`, built by the `product_*`
+envs); see "Products we sell" under API Endpoints.
+
 ### Supported Hardware
 
 - **Boards**: ESP32-DevKit, ESP32-C3 SuperMini
@@ -335,6 +341,7 @@ users
 | `templates` | Rooms | id, user_id, name, position |
 | `template_components` | Room components | id, template_id, component_type, topic_suffix, config (JSON), grid layout |
 | `managed_devices` | ESP32 devices | id, user_id, template_id (nullable), name |
+| `device_units` | Units we sold, registered at the factory | serial (chip MAC) PK, model, code_hash (sha256 of the setup code), home_id/device_id once added (cleared by decommissioning) |
 | `device_states` | Last-known device state | (user_id, device_id) PK, state |
 | `sensor_readings` | Time-series sensor data | device_id, topic, value, recorded_at |
 | `commands` | Scene definitions | id, user_id, actions (JSON), show_on_home |
@@ -407,6 +414,27 @@ account's own; LAN direct control is owner-only; the local-first copies (Indexed
 per account *and* home, so joining or leaving starts from a full snapshot. Pages: **People**
 (`/people`: members, roles, limits, invite links) and the invite landing page (`/invite?token=…`,
 public: sign up or in, join, get the app).
+
+### Products we sell (QR setup)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/units/lookup` | Public. `{code}` → `{model, name, ble_name, claimed}`. Wrong codes count against the caller's network (10 per 15 minutes) |
+| `POST` | `/units/claim` | Owner/admin. `{code, room_id \| room_name, name?}` → adds the unit as a device in that room, with its components tied to it (`201`); again from the same home returns the same device (`200`), with no room needed; `409 claimed_elsewhere` while it's in another home. Only decommissioning the device (`POST /devices/{id}/decommission`, which also wipes its Wi-Fi and login) frees the unit; a deleted device can be added again to the same home only |
+| `POST` | `/factory/units` | `Authorization: Bearer $NEXORA_FACTORY_TOKEN` (404 when unset). `{model, mac, force?}` → `{serial, code, setup_url, ble_name}`; registering a chip again issues a new code |
+
+A unit's serial is its chip MAC. The factory flashes one image per model (`firmware/sketch/product.cpp`,
+`product_*` envs in `platformio.ini`, matching `backend/src/products/products.json`), with nothing
+baked in, so it boots into Bluetooth setup as `Nexora DDEEFF` (last 3 MAC bytes).
+`firmware/build/factory.py` flashes, registers and writes each unit's QR label
+(`{FRONTEND_URL}/setup?c=<code>`).
+
+App side: `/setup` (`shared/ui/src/screens/SetupScreen.tsx`, public) reads the code from the link, or
+from the camera (BarcodeDetector) or typing when opened from **Devices → Add device**. It gets the
+person signed up or in, adds the unit to a room, connects over Bluetooth to that unit's name only,
+sends Wi-Fi plus the device id and the home owner's device login, then waits for it on `/home-health`.
+Bluetooth works in Chrome (Android, desktop) and the desktop app; the phone apps have no Bluetooth
+plugin yet, so the page says to use one of those.
 
 ### Users
 
