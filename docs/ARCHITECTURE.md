@@ -421,13 +421,20 @@ public: sign up or in, join, get the app).
 |---|---|---|
 | `POST` | `/units/lookup` | Public. `{code}` → `{model, name, ble_name, claimed}`. Wrong codes count against the caller's network (10 per 15 minutes) |
 | `POST` | `/units/claim` | Owner/admin. `{code, room_id \| room_name, name?}` → adds the unit as a device in that room, with its components tied to it (`201`); again from the same home returns the same device (`200`), with no room needed; `409 claimed_elsewhere` while it's in another home. Only decommissioning the device (`POST /devices/{id}/decommission`, which also wipes its Wi-Fi and login) frees the unit; a deleted device can be added again to the same home only |
-| `POST` | `/factory/units` | `Authorization: Bearer $NEXORA_FACTORY_TOKEN` (404 when unset). `{model, mac, force?}` → `{serial, code, setup_url, ble_name}`; registering a chip again issues a new code |
+| `GET` | `/admin/products` | App admin. Models with their board (chip, flash offsets) and default pins |
+| `POST` | `/admin/firmware` | App admin. `{model, pins}` → `{id, status}`: builds that model's factory images with those pins (cached per model and pins until the server restarts); poll `GET /admin/firmware/{id}`, then fetch `/admin/firmware/{id}/{bootloader\|partitions\|firmware}` |
+| `POST` | `/admin/units` | App admin. `{model, mac, pins, force?}` → `{serial, pins, code, setup_url, ble_name}`; registering a chip again issues a new code (the old label stops working); a unit in someone's home needs `force` |
 
-A unit's serial is its chip MAC. The factory flashes one image per model (`firmware/sketch/product.cpp`,
-`product_*` envs in `platformio.ini`, matching `backend/src/products/products.json`), with nothing
-baked in, so it boots into Bluetooth setup as `Nexora DDEEFF` (last 3 MAC bytes).
-`firmware/build/factory.py` flashes, registers and writes each unit's QR label
-(`{FRONTEND_URL}/setup?c=<code>`).
+App admins are the emails in `NEXORA_APP_ADMINS`; every `/admin/*` route is a 404 for anyone else,
+and `/users/me` says `app_admin: true` for them.
+
+A unit's serial is its chip MAC. The factory panel (`/admin/factory`, Chrome on a desktop) builds the
+model's firmware (`firmware/sketch/product.cpp`, `product_*` envs in `platformio.ini`, matching
+`backend/src/products/products.json`) with the unit's pins, flashes it over USB (Web Serial), reads the
+MAC, registers the unit and shows its QR label (`{FRONTEND_URL}/setup?c=<code>`) to print. The code
+is shown once and stored only as a hash; a lost label means registering the unit again. Units boot
+into Bluetooth setup as `Nexora DDEEFF` (last 3 MAC bytes), and their firmware only trusts the
+pinned root certificates in `firmware/sketch/nexora_roots.h` and only installs signed updates.
 
 App side: `/setup` (`shared/ui/src/screens/SetupScreen.tsx`, public) reads the code from the link, or
 from the camera (BarcodeDetector) or typing when opened from **Devices → Add device**. It gets the

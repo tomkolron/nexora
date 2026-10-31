@@ -9,6 +9,7 @@
 //! decommissions it; deleting the device isn't enough, so nobody can take
 //! over a unit that's in someone's home.
 
+pub mod admin;
 pub mod db;
 pub mod web;
 
@@ -26,7 +27,78 @@ pub struct Model {
     pub board: String,
     #[serde(rename = "pioEnv")]
     pub pio_env: String,
+    /// The status LED's pin when a unit doesn't say otherwise.
+    #[serde(rename = "ledPin")]
+    pub led_pin: i64,
     pub components: Vec<ModelComponent>,
+}
+
+/// The pins a unit was built with, by component key, plus `led`. Missing
+/// keys take the model's defaults.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, Deserialize)]
+pub struct UnitPins(pub std::collections::BTreeMap<String, i64>);
+
+impl UnitPins {
+    pub fn parse(json: Option<&str>) -> Self {
+        json.and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default()
+    }
+
+    pub fn get(&self, key: &str) -> Option<i64> {
+        self.0.get(key).copied()
+    }
+}
+
+/// Highest GPIO number we accept for a board's chip.
+pub fn max_gpio(chip: &str) -> i64 {
+    match chip {
+        "esp32c3" => 21,
+        "esp32s3" => 48,
+        _ => 39,
+    }
+}
+
+impl Model {
+    /// The model's components with a unit's own pins.
+    pub fn components_with(&self, pins: &UnitPins) -> Vec<ModelComponent> {
+        self.components
+            .iter()
+            .map(|c| ModelComponent { pin: pins.get(&c.key).unwrap_or(c.pin), ..c.clone() })
+            .collect()
+    }
+
+    pub fn led_with(&self, pins: &UnitPins) -> i64 {
+        pins.get("led").unwrap_or(self.led_pin)
+    }
+
+    /// Every pin set, defaults filled in: what a unit's firmware is built with.
+    pub fn resolve_pins(&self, pins: &UnitPins) -> UnitPins {
+        let mut all: std::collections::BTreeMap<String, i64> =
+            self.components_with(pins).into_iter().map(|c| (c.key, c.pin)).collect();
+        all.insert("led".into(), self.led_with(pins));
+        UnitPins(all)
+    }
+
+    /// Checks pins chosen in the admin panel: only this model's keys, real
+    /// GPIOs for its chip, and no pin used twice.
+    pub fn check_pins(&self, pins: &UnitPins, chip: &str) -> Result<UnitPins, String> {
+        for key in pins.0.keys() {
+            if key != "led" && !self.components.iter().any(|c| &c.key == key) {
+                return Err(format!("{} has no part called {key}.", self.name));
+            }
+        }
+        let all = self.resolve_pins(pins);
+        let max = max_gpio(chip);
+        let mut seen = std::collections::BTreeMap::new();
+        for (key, pin) in &all.0 {
+            if !(0..=max).contains(pin) {
+                return Err(format!("{key}: GPIO {pin} doesn't exist on this board (0–{max})."));
+            }
+            if let Some(other) = seen.insert(*pin, key.clone()) {
+                return Err(format!("{key} and {other} can't share GPIO {pin}."));
+            }
+        }
+        Ok(all)
+    }
 }
 
 /// One part of a product, as its factory firmware registers it.

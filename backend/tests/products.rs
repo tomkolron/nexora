@@ -1,33 +1,19 @@
-//! Units we sell: registering them at the factory, and setting one up from the
-//! setup code on its QR label.
+//! Units we sell: registering them in the factory panel, and setting one up
+//! from the setup code on its QR label.
 
 mod common;
 
 use common::*;
 use serde_json::{Value, json};
 
-const FACTORY_TOKEN: &str = "test-factory-token";
-
-fn factory_env() {
-    // SAFETY: every test in this binary sets the same value.
-    unsafe { std::env::set_var("NEXORA_FACTORY_TOKEN", FACTORY_TOKEN) };
-}
-
-async fn factory<S: Svc<B>, B: actix_web::body::MessageBody>(app: &S, token: &str, body: Value) -> (u16, Value) {
-    let req = actix_web::test::TestRequest::post()
-        .uri("/factory/units")
-        .insert_header(("Authorization", format!("Bearer {token}")))
-        .set_json(&body)
-        .to_request();
-    let resp = actix_web::test::call_service(app, req).await;
-    let status = resp.status().as_u16();
-    let bytes = actix_web::test::read_body(resp).await;
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+/// Registers a unit in the factory panel, as the app admin.
+async fn factory<S: Svc<B>, B: actix_web::body::MessageBody>(ctx: &Ctx, app: &S, body: Value) -> (u16, Value) {
+    send(app, "POST", "/admin/units", As::Bearer(&ctx.app_admin()), Some(&body)).await
 }
 
 /// Registers a unit and returns its printed setup code.
-async fn make_unit<S: Svc<B>, B: actix_web::body::MessageBody>(app: &S, model: &str, mac: &str) -> String {
-    let (status, body) = factory(app, FACTORY_TOKEN, json!({"model": model, "mac": mac})).await;
+async fn make_unit<S: Svc<B>, B: actix_web::body::MessageBody>(ctx: &Ctx, app: &S, model: &str, mac: &str) -> String {
+    let (status, body) = factory(ctx, app, json!({"model": model, "mac": mac})).await;
     assert_eq!(status, 201, "{body}");
     body["code"].as_str().unwrap().to_string()
 }
@@ -60,11 +46,10 @@ async fn join<S: Svc<B>, B: actix_web::body::MessageBody>(ctx: &Ctx, app: &S, ow
 
 #[actix_web::test]
 async fn factory_registers_units_and_prints_a_setup_link() {
-    factory_env();
     let ctx = Ctx::new();
     let app = app!(ctx);
 
-    let (status, body) = factory(&app, FACTORY_TOKEN, json!({"model": "smart_socket", "mac": "aa:bb:cc:dd:ee:0f"})).await;
+    let (status, body) = factory(&ctx, &app, json!({"model": "smart_socket", "mac": "aa:bb:cc:dd:ee:0f"})).await;
     assert_eq!(status, 201, "{body}");
     assert_eq!(body["serial"], "AABBCCDDEE0F");
     assert_eq!(body["ble_name"], "Nexora DDEE0F");
@@ -87,31 +72,61 @@ async fn factory_registers_units_and_prints_a_setup_link() {
 }
 
 #[actix_web::test]
-async fn factory_needs_its_token_and_known_inputs() {
-    factory_env();
+async fn the_factory_panel_is_for_app_admins_and_known_inputs() {
     let ctx = Ctx::new();
     let app = app!(ctx);
-    let (status, _) = factory(&app, "wrong", json!({"model": "smart_socket", "mac": "AABBCCDDEEFF"})).await;
-    assert_eq!(status, 401);
-    let (status, _) = send(&app, "POST", "/factory/units", As::Anonymous, Some(&json!({"model": "smart_socket", "mac": "AABBCCDDEEFF"}))).await;
-    assert_eq!(status, 401);
-    let user = ctx.user("ann");
-    let (status, _) = send(&app, "POST", "/factory/units", As::Bearer(&user), Some(&json!({"model": "smart_socket", "mac": "AABBCCDDEEFF"}))).await;
-    assert_eq!(status, 401, "a session isn't the factory's credential");
-    let (status, body) = factory(&app, FACTORY_TOKEN, json!({"model": "toaster", "mac": "AABBCCDDEEFF"})).await;
-    assert_eq!(status, 400);
-    assert!(body["message"].as_str().unwrap().contains("smart_dimmer"), "{body}");
-    let (status, _) = factory(&app, FACTORY_TOKEN, json!({"model": "smart_socket", "mac": "AABBCC"})).await;
-    assert_eq!(status, 400);
+    let unit = json!({"model": "smart_socket", "mac": "AABBCCDDEEFF"});
+    // Everyone else: it isn't there.
+    assert_eq!(send(&app, "POST", "/admin/units", As::Anonymous, Some(&unit)).await.0, 404);
+    let ann = ctx.user("ann");
+    assert_eq!(send(&app, "POST", "/admin/units", As::Bearer(&ann), Some(&unit)).await.0, 404);
+    assert_eq!(send(&app, "GET", "/admin/products", As::Bearer(&ann), None).await.0, 404);
+    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&ann), None).await;
+    assert_eq!(me["app_admin"], false);
+    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&ctx.app_admin()), None).await;
+    assert_eq!(me["app_admin"], true);
+
+    let (status, body) = factory(&ctx, &app, json!({"model": "toaster", "mac": "AABBCCDDEEFF"})).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(factory(&ctx, &app, json!({"model": "smart_socket", "mac": "AABBCC"})).await.0, 400);
+    let (_, models) = send(&app, "GET", "/admin/products", As::Bearer(&ctx.app_admin()), None).await;
+    let socket = models.as_array().unwrap().iter().find(|m| m["id"] == "smart_socket").unwrap().clone();
+    assert_eq!(socket["board"]["offsets"]["app"], "0x10000");
+    assert_eq!(socket["components"][0]["key"], "power");
+}
+
+#[actix_web::test]
+async fn a_unit_built_with_its_own_pins_is_laid_out_with_them() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let ann = ctx.user("ann");
+    // Pins are checked: real GPIOs for the chip, this model's parts, none shared.
+    for (pins, why) in [
+        (json!({"power": 30}), "no GPIO 30 on a C3"),
+        (json!({"level": 5}), "the socket has no dimmer"),
+        (json!({"power": 8}), "the LED is on 8"),
+    ] {
+        let (status, body) = factory(&ctx, &app, json!({"model": "smart_socket", "mac": "AABBCCDDEE01", "pins": pins})).await;
+        assert_eq!(status, 400, "{why}: {body}");
+    }
+    let (status, body) =
+        factory(&ctx, &app, json!({"model": "smart_socket", "mac": "AABBCCDDEE01", "pins": {"power": 5, "led": 3}})).await;
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(body["pins"], json!({"power": 5, "led": 3}));
+    let (status, added) = claim(&app, &ann, json!({"code": body["code"], "room_name": "Hall"})).await;
+    assert_eq!(status, 201, "{added}");
+    let room = added["room"]["id"].as_str().unwrap();
+    let parts = components(&app, &ann, room).await;
+    let cfg: Value = serde_json::from_str(parts[0]["config"].as_str().unwrap()).unwrap();
+    assert_eq!(cfg["pin"], 5, "{cfg}");
 }
 
 #[actix_web::test]
 async fn claiming_adds_the_device_and_its_tile_to_a_room() {
-    factory_env();
     let ctx = Ctx::new();
     let app = app!(ctx);
     let ann = ctx.user("ann");
-    let code = make_unit(&app, "smart_dimmer", "AABBCCDDEE01").await;
+    let code = make_unit(&ctx, &app, "smart_dimmer", "AABBCCDDEE01").await;
 
     let (status, body) = claim(&app, &ann, json!({"code": code, "room_name": "Living room", "name": "Floor lamp"})).await;
     assert_eq!(status, 201, "{body}");
@@ -152,15 +167,14 @@ async fn claiming_adds_the_device_and_its_tile_to_a_room() {
 
 #[actix_web::test]
 async fn units_join_an_existing_room_below_whats_there() {
-    factory_env();
     let ctx = Ctx::new();
     let app = app!(ctx);
     let ann = ctx.user("ann");
     let (_, room) = send(&app, "POST", "/templates", As::Bearer(&ann), Some(&json!({"name": "Kitchen"}))).await;
     let room = room["id"].as_str().unwrap();
 
-    let a = make_unit(&app, "smart_socket", "AABBCCDDEE01").await;
-    let b = make_unit(&app, "smart_socket", "AABBCCDDEE02").await;
+    let a = make_unit(&ctx, &app, "smart_socket", "AABBCCDDEE01").await;
+    let b = make_unit(&ctx, &app, "smart_socket", "AABBCCDDEE02").await;
     let (status, first) = claim(&app, &ann, json!({"code": a, "room_id": room})).await;
     assert_eq!(status, 201, "{first}");
     assert_eq!(first["device"]["name"], "Smart Socket", "named after the product by default");
@@ -180,7 +194,7 @@ async fn units_join_an_existing_room_below_whats_there() {
 
     // A room of someone else's home isn't a choice.
     let bob = ctx.user("bob");
-    let c = make_unit(&app, "smart_socket", "AABBCCDDEE03").await;
+    let c = make_unit(&ctx, &app, "smart_socket", "AABBCCDDEE03").await;
     let (status, _) = claim(&app, &bob, json!({"code": c, "room_id": room})).await;
     assert_eq!(status, 400);
     let (status, _) = claim(&app, &bob, json!({"code": c})).await;
@@ -191,12 +205,11 @@ async fn units_join_an_existing_room_below_whats_there() {
 
 #[actix_web::test]
 async fn a_unit_belongs_to_one_home_until_it_is_decommissioned() {
-    factory_env();
     let ctx = Ctx::new();
     let app = app!(ctx);
     let ann = ctx.user("ann");
     let bob = ctx.user("bob");
-    let code = make_unit(&app, "smart_socket", "AABBCCDDEE01").await;
+    let code = make_unit(&ctx, &app, "smart_socket", "AABBCCDDEE01").await;
 
     let (_, mine) = claim(&app, &ann, json!({"code": code, "room_name": "Hall"})).await;
     let device = mine["device"]["id"].as_str().unwrap().to_string();
@@ -238,7 +251,6 @@ async fn a_unit_belongs_to_one_home_until_it_is_decommissioned() {
 
 #[actix_web::test]
 async fn admins_add_units_to_the_shared_home_and_others_cant() {
-    factory_env();
     let ctx = Ctx::new();
     let app = app!(ctx);
     let owner = ctx.user("olivia");
@@ -246,7 +258,7 @@ async fn admins_add_units_to_the_shared_home_and_others_cant() {
     let member = ctx.user("max");
     join(&ctx, &app, &owner, &admin, "admin").await;
     join(&ctx, &app, &owner, &member, "member").await;
-    let code = make_unit(&app, "smart_socket", "AABBCCDDEE01").await;
+    let code = make_unit(&ctx, &app, "smart_socket", "AABBCCDDEE01").await;
 
     let (status, body) = claim(&app, &member, json!({"code": code, "room_name": "Den"})).await;
     assert_eq!(status, 403, "{body}");
@@ -260,10 +272,9 @@ async fn admins_add_units_to_the_shared_home_and_others_cant() {
 
 #[actix_web::test]
 async fn wrong_codes_are_throttled() {
-    factory_env();
     let ctx = Ctx::new();
     let app = app!(ctx);
-    let code = make_unit(&app, "smart_socket", "AABBCCDDEE01").await;
+    let code = make_unit(&ctx, &app, "smart_socket", "AABBCCDDEE01").await;
 
     for _ in 0..10 {
         let (status, body) = lookup(&app, "ZZZZ-ZZZZ-ZZZZ").await;
@@ -280,10 +291,9 @@ async fn wrong_codes_are_throttled() {
 async fn a_right_code_does_not_reset_the_wrong_ones() {
     // Otherwise anyone holding one label could guess forever: 9 wrong, their
     // own code, 9 more wrong, and so on.
-    factory_env();
     let ctx = Ctx::new();
     let app = app!(ctx);
-    let code = make_unit(&app, "smart_socket", "AABBCCDDEE01").await;
+    let code = make_unit(&ctx, &app, "smart_socket", "AABBCCDDEE01").await;
     for _ in 0..9 {
         assert_eq!(lookup(&app, "ZZZZ-ZZZZ-ZZZZ").await.0, 404);
     }
@@ -296,11 +306,10 @@ async fn a_right_code_does_not_reset_the_wrong_ones() {
 async fn someone_whose_home_owns_a_unit_cannot_join_another_home() {
     // Their unit stays bound to their own home until decommissioned; in
     // someone else's home they could neither add it back nor release it.
-    factory_env();
     let ctx = Ctx::new();
     let app = app!(ctx);
     let (ann, bob) = (ctx.user("ann"), ctx.user("bob"));
-    let code = make_unit(&app, "smart_socket", "AABBCCDDEE01").await;
+    let code = make_unit(&ctx, &app, "smart_socket", "AABBCCDDEE01").await;
     let (status, body) = claim(&app, &ann, json!({"code": code, "room_name": "Hall"})).await;
     assert_eq!(status, 201, "{body}");
     let device = body["device"]["id"].as_str().unwrap().to_string();
@@ -317,13 +326,12 @@ async fn someone_whose_home_owns_a_unit_cannot_join_another_home() {
 
 #[actix_web::test]
 async fn re_registering_issues_a_new_code() {
-    factory_env();
     let ctx = Ctx::new();
     let app = app!(ctx);
     let ann = ctx.user("ann");
-    let old = make_unit(&app, "smart_socket", "AABBCCDDEE01").await;
+    let old = make_unit(&ctx, &app, "smart_socket", "AABBCCDDEE01").await;
 
-    let (status, body) = factory(&app, FACTORY_TOKEN, json!({"model": "smart_dimmer", "mac": "AABBCCDDEE01"})).await;
+    let (status, body) = factory(&ctx, &app, json!({"model": "smart_dimmer", "mac": "AABBCCDDEE01"})).await;
     assert_eq!(status, 200, "{body}");
     let new = body["code"].as_str().unwrap().to_string();
     assert_ne!(old, new);
@@ -332,14 +340,14 @@ async fn re_registering_issues_a_new_code() {
 
     // A unit in someone's home is only taken back on purpose.
     claim(&app, &ann, json!({"code": new, "room_name": "Hall"})).await;
-    let (status, _) = factory(&app, FACTORY_TOKEN, json!({"model": "smart_dimmer", "mac": "AABBCCDDEE01"})).await;
+    let (status, _) = factory(&ctx, &app, json!({"model": "smart_dimmer", "mac": "AABBCCDDEE01"})).await;
     assert_eq!(status, 409);
     let (_, devices) = send(&app, "GET", "/devices", As::Bearer(&ann), None).await;
     let id = devices[0]["id"].as_str().unwrap().to_string();
     send(&app, "DELETE", &format!("/devices/{id}"), As::Bearer(&ann), None).await;
-    let (status, _) = factory(&app, FACTORY_TOKEN, json!({"model": "smart_dimmer", "mac": "AABBCCDDEE01"})).await;
+    let (status, _) = factory(&ctx, &app, json!({"model": "smart_dimmer", "mac": "AABBCCDDEE01"})).await;
     assert_eq!(status, 409, "still Ann's after deleting the device");
-    let (status, body) = factory(&app, FACTORY_TOKEN, json!({"model": "smart_dimmer", "mac": "AABBCCDDEE01", "force": true})).await;
+    let (status, body) = factory(&ctx, &app, json!({"model": "smart_dimmer", "mac": "AABBCCDDEE01", "force": true})).await;
     assert_eq!(status, 200);
     assert_eq!(lookup(&app, body["code"].as_str().unwrap()).await.1["claimed"], false);
 }

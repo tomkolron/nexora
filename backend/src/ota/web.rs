@@ -622,6 +622,36 @@ fn run_build(
     (true, logs, artifact.to_path_buf())
 }
 
+/// Builds a product's factory images (bootloader, partitions, app) into `out`
+/// with the unit's pins, for the admin panel to flash over USB. Waits its turn
+/// behind other builds. The server's broker settings go in too, so a unit
+/// made against a test server talks to that server. `Err` is the log's tail.
+pub(crate) fn build_product_images(env: &str, pins: &[(&str, i64)], out: &std::path::Path) -> Result<(), String> {
+    let fw_src = firmware_src_dir();
+    let build_dir = pio_build_dir(&fw_src);
+    let mut flags: Vec<String> = pins.iter().map(|(name, pin)| format!("-D{name}={pin}")).collect();
+    flags.push(format!("-DNEXORA_PRODUCT_BROKER=\\\"{}\\\"", device_broker()));
+    flags.push(format!("-DNEXORA_PRODUCT_MQTT_PORT={}", device_mqtt_port()));
+    let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    log::info!("[factory] building {env} with {}", flags.join(" "));
+    let mut cmd = std::process::Command::new(pio_bin());
+    cmd.args(["run", "-e", env])
+        .current_dir(&fw_src)
+        .env("PLATFORMIO_BUILD_DIR", &build_dir)
+        .env("PLATFORMIO_BUILD_FLAGS", flags.join(" "));
+    let (ok, logs) = run_with_timeout(cmd, BUILD_TIMEOUT).map_err(|e| format!("cannot run pio: {e}"))?;
+    if !ok {
+        let tail: Vec<&str> = logs.lines().rev().take(40).collect();
+        return Err(tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
+    }
+    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    for part in ["bootloader.bin", "partitions.bin", "firmware.bin"] {
+        std::fs::copy(PathBuf::from(&build_dir).join(env).join(part), out.join(part))
+            .map_err(|e| format!("cannot collect {part}: {e}"))?;
+    }
+    Ok(())
+}
+
 /// Runs `cmd` to completion, or kills it (and everything it started) once
 /// `timeout` passes. Returns (succeeded, stdout + stderr).
 fn run_with_timeout(

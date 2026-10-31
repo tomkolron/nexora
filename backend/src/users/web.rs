@@ -649,6 +649,7 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
                 "name": user.name,
                 "email": user.email,
                 "profile_picture": user.profile_picture,
+                "app_admin": crate::admin::is_app_admin(&user.email),
                 "mqtt_secret": user.mqtt_secret,
                 "home_commands_position": user.home_commands_position,
                 "hidden_room_ids": user.hidden_rooms(),

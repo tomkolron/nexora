@@ -72,8 +72,8 @@ services:
       MQTT_USER: ${MQTT_USER}
       MQTT_PASSWORD: ${MQTT_PASSWORD}
       FRONTEND_URL: ${FRONTEND_URL}
-      # Factory registration of sold units (firmware/build/factory.py). Unset = off.
-      NEXORA_FACTORY_TOKEN: ${NEXORA_FACTORY_TOKEN:-}
+      # App admins (emails): the factory panel for units we sell. Unset = nobody.
+      NEXORA_APP_ADMINS: ${NEXORA_APP_ADMINS:-}
       SESSION_SECRET_KEY: ${SESSION_SECRET_KEY}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}

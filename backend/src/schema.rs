@@ -363,6 +363,7 @@ diesel::table! {
         home_id -> Nullable<Text>,
         device_id -> Nullable<Text>,
         claimed_at -> Nullable<Timestamp>,
+        pins -> Nullable<Text>,
     }
 }
 

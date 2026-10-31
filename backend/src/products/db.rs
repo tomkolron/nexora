@@ -19,6 +19,8 @@ pub struct Unit {
     pub home_id: Option<String>,
     pub device_id: Option<String>,
     pub claimed_at: Option<NaiveDateTime>,
+    /// JSON `{"<component key>": pin, "led": pin}`; None: the model's defaults.
+    pub pins: Option<String>,
 }
 
 pub fn unit_by_code_hash(conn: &mut SqliteConnection, code_hash: &str) -> QueryResult<Option<Unit>> {
@@ -62,6 +64,7 @@ pub fn register_unit(
     serial: &str,
     model: &str,
     code_hash: &str,
+    pins: &str,
     force: bool,
 ) -> QueryResult<Registered> {
     conn.immediate_transaction(|conn| {
@@ -69,11 +72,11 @@ pub fn register_unit(
         if claimed && !force {
             return Ok(Registered::Claimed);
         }
-        write_unit(conn, serial, model, code_hash)
+        write_unit(conn, serial, model, code_hash, pins)
     })
 }
 
-fn write_unit(conn: &mut SqliteConnection, serial: &str, model: &str, code_hash: &str) -> QueryResult<Registered> {
+fn write_unit(conn: &mut SqliteConnection, serial: &str, model: &str, code_hash: &str, pins: &str) -> QueryResult<Registered> {
     let now = Utc::now().naive_utc();
     let none: Option<String> = None;
     let none_at: Option<NaiveDateTime> = None;
@@ -81,6 +84,7 @@ fn write_unit(conn: &mut SqliteConnection, serial: &str, model: &str, code_hash:
         .set((
             device_units::model.eq(model),
             device_units::code_hash.eq(code_hash),
+            device_units::pins.eq(pins),
             device_units::updated_at.eq(now),
             device_units::home_id.eq(&none),
             device_units::device_id.eq(&none),
@@ -95,6 +99,7 @@ fn write_unit(conn: &mut SqliteConnection, serial: &str, model: &str, code_hash:
             device_units::serial.eq(serial),
             device_units::model.eq(model),
             device_units::code_hash.eq(code_hash),
+            device_units::pins.eq(pins),
             device_units::created_at.eq(now),
             device_units::updated_at.eq(now),
         ))
@@ -183,8 +188,9 @@ pub fn claim(
             .map(|c| c.grid_y + 1)
             .max()
             .unwrap_or(0);
-        for (y, part) in (first_y..).zip(&model.components) {
-            let label = if model.components.len() == 1 { name.to_string() } else { format!("{name} {}", part.key) };
+        let parts = model.components_with(&super::UnitPins::parse(unit.pins.as_deref()));
+        for (y, part) in (first_y..).zip(&parts) {
+            let label = if parts.len() == 1 { name.to_string() } else { format!("{name} {}", part.key) };
             create_component(
                 conn,
                 &room.id,

@@ -264,10 +264,15 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/invites/{token}/accept", web::post().to(crate::homes::web::accept_invite))
         .route("/invites/{token}/signup", web::post().to(crate::homes::web::signup_with_invite))
         .route("/invites/{token}/decline", web::post().to(crate::homes::web::decline_invite))
-        // Units we sell: set one up from its QR label; register them at the factory
+        // Units we sell: set one up from its QR label
         .route("/units/lookup", web::post().to(crate::products::web::lookup_unit))
         .route("/units/claim", web::post().to(crate::products::web::claim_unit))
-        .route("/factory/units", web::post().to(crate::products::web::register_unit))
+        // The factory panel (app admins only; everyone else gets 404)
+        .route("/admin/products", web::get().to(crate::products::admin::list_products))
+        .route("/admin/units", web::post().to(crate::products::admin::register_unit))
+        .route("/admin/firmware", web::post().to(crate::products::admin::request_firmware))
+        .route("/admin/firmware/{id}", web::get().to(crate::products::admin::firmware_status))
+        .route("/admin/firmware/{id}/{part}", web::get().to(crate::products::admin::firmware_part))
         // Templates
         .route("/templates", web::get().to(list_templates_api))
         .route("/templates", web::post().to(create_template_api))

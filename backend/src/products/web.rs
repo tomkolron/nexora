@@ -4,10 +4,9 @@ use actix_web::{HttpRequest, HttpResponse, web};
 use log::{error, info};
 use serde::Deserialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use super::db::{self, ClaimOutcome, RoomChoice, Unit};
-use super::{ble_name, format_code, hash_code, model, new_code, normalize_code, normalize_mac, setup_url};
+use super::{ble_name, hash_code, model, normalize_code};
 use crate::db::{DbPool, db_conn};
 use crate::homes::require_home;
 use crate::login_throttle::{Limit, LoginThrottle, network_of};
@@ -193,72 +192,5 @@ pub async fn claim_unit(
         "name": m.name,
         "ble_name": ble_name(&unit.serial),
         "created": created,
-    }))
-}
-
-// ── Factory ──────────────────────────────────────────────────────────────────
-
-/// The factory's credential, from `NEXORA_FACTORY_TOKEN`. Unset (the default)
-/// turns factory registration off.
-fn factory_authorized(req: &HttpRequest) -> Option<bool> {
-    let token = std::env::var("NEXORA_FACTORY_TOKEN").ok().filter(|t| !t.trim().is_empty())?;
-    let given = req
-        .headers()
-        .get("Authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or_default();
-    // Compare digests so the comparison's timing says nothing about the token.
-    Some(Sha256::digest(given.trim().as_bytes()) == Sha256::digest(token.trim().as_bytes()))
-}
-
-#[derive(Deserialize)]
-pub struct RegisterBody {
-    pub model: String,
-    /// The chip's MAC, as esptool prints it.
-    pub mac: String,
-    /// Take back a unit that's still in someone's home (a refurbished return).
-    #[serde(default)]
-    pub force: bool,
-}
-
-/// Registers a freshly flashed unit and returns the setup code for its label.
-/// Registering the same chip again issues a new code; the old label stops
-/// working.
-pub async fn register_unit(pool: web::Data<DbPool>, req: HttpRequest, body: web::Json<RegisterBody>) -> HttpResponse {
-    match factory_authorized(&req) {
-        None => return HttpResponse::NotFound().finish(),
-        Some(false) => return HttpResponse::Unauthorized().finish(),
-        Some(true) => {}
-    }
-    let Some(m) = model(&body.model) else {
-        let known: Vec<&str> = super::catalog().iter().map(|m| m.id.as_str()).collect();
-        return bad_request(&format!("Unknown model. Known models: {}.", known.join(", ")));
-    };
-    let Some(serial) = normalize_mac(&body.mac) else {
-        return bad_request("mac must be the chip's 6-byte MAC, e.g. AA:BB:CC:DD:EE:FF.");
-    };
-    let conn = &mut db_conn!(pool);
-    let code = new_code();
-    let created = match try_db!(db::register_unit(conn, &serial, &m.id, &hash_code(&code), body.force), "register") {
-        db::Registered::Created => true,
-        db::Registered::Renewed => false,
-        db::Registered::Claimed => {
-            return error(
-                actix_web::http::StatusCode::CONFLICT,
-                "claimed",
-                "This unit is in a customer's home. Pass force to take it back.",
-            );
-        }
-    };
-    info!("[products] {} {} {}", if created { "registered" } else { "re-registered" }, m.id, serial);
-    let status = if created { actix_web::http::StatusCode::CREATED } else { actix_web::http::StatusCode::OK };
-    HttpResponse::build(status).json(json!({
-        "serial": serial,
-        "model": m.id,
-        "name": m.name,
-        "code": format_code(&code),
-        "setup_url": setup_url(&code),
-        "ble_name": ble_name(&serial),
     }))
 }

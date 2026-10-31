@@ -645,12 +645,11 @@ static ROUTES: &[Route] = &[
         AuthedOwnerSkipped("needs a unit registered at the factory (tests/products.rs)"),
         || json!({"code": "0000-0000-0000", "room_id": "{room}"})
     ),
-    r!(
-        "POST",
-        "/factory/units",
-        "/factory/units",
-        Unauthed("factory token, not a session; off unless NEXORA_FACTORY_TOKEN is set (tests/products.rs)")
-    ),
+    r!("GET", "/admin/products", "/admin/products", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
+    r!("POST", "/admin/units", "/admin/units", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
+    r!("POST", "/admin/firmware", "/admin/firmware", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
+    r!("GET", "/admin/firmware/{id}", "/admin/firmware/x", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
+    r!("GET", "/admin/firmware/{id}/{part}", "/admin/firmware/x/firmware", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
     r!(
         "POST",
         "/invites/{token}/signup",
