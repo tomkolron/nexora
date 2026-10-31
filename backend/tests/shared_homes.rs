@@ -514,6 +514,38 @@ async fn a_device_moving_out_of_a_members_sight_leaves_their_app() {
 }
 
 #[actix_web::test]
+async fn deletes_reach_a_member_with_limits() {
+    // Their pulls are a resend of what they can see, not a diff: what the
+    // owner deleted must still come along as tombstones.
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let kid = ctx.user("kid");
+    let (living, kitchen, study) =
+        (room(&app, &owner, "Living").await, room(&app, &owner, "Kitchen").await, room(&app, &owner, "Study").await);
+    let lamp = device(&app, &owner, &living, "Lamp ESP").await;
+    let light = component(&app, &owner, &living, "light").await;
+    let cmd = json!({"name": "Night", "icon": "moon", "color": "#fff", "actions": { light.clone(): "off" }});
+    let (_, night) = send(&app, "POST", "/commands", As::Bearer(&owner), Some(&cmd)).await;
+    let night = night["id"].as_str().unwrap().to_string();
+    join(&app, &owner, &kid, "member", json!([{"kind": "room", "id": study, "level": "none"}])).await;
+    let (_, snap) = send(&app, "GET", "/sync/snapshot", As::Bearer(&kid), None).await;
+    let since = snap["server_time"].as_str().unwrap().replace('+', "%2B");
+
+    for path in [format!("/commands/{night}"), format!("/devices/{lamp}"), format!("/templates/{kitchen}")] {
+        let status = send(&app, "DELETE", &path, As::Bearer(&owner), None).await.0;
+        assert!((200..300).contains(&status), "{path}: {status}");
+    }
+    let (_, diff) = send(&app, "GET", &format!("/sync/changes?since={since}"), As::Bearer(&kid), None).await;
+    let gone = |kind: &str, id: &str| {
+        diff["tombstones"].as_array().unwrap().iter().any(|t| t["kind"] == kind && t["entity_id"] == id)
+    };
+    assert!(gone("commands", &night), "{diff}");
+    assert!(gone("devices", &lamp), "{diff}");
+    assert!(gone("templates", &kitchen), "{diff}");
+}
+
+#[actix_web::test]
 async fn guests_see_first_names_only() {
     let ctx = Ctx::new().with_email_off();
     let app = app!(ctx);
