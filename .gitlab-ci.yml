@@ -166,6 +166,20 @@ default:
         paths: *nginx-paths
         compare_to: refs/heads/main
 
+.changes:secrets:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: &secrets-paths
+        - docker-compose.yml
+        - docker-compose.dev.yml
+        - secrets/**/*
+        - scripts/check-secrets
+        - .gitlab-ci.yml
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        paths: *secrets-paths
+        compare_to: refs/heads/main
+
 .changes:firmware:
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
@@ -330,6 +344,16 @@ nginx:config:
         -keyout /etc/nginx/certs/privkey.pem -out /etc/nginx/certs/fullchain.pem 2>/dev/null
     - nginx -t -c "$CI_PROJECT_DIR/nginx.conf"
 
+# A compose change that needs a variable secrets/<env>.env doesn't set would
+# fail on the server; this catches it before deploy. Needs no key: SOPS leaves
+# the key names readable.
+secrets:check:
+  stage: test
+  extends: [.changes:secrets]
+  image: alpine:3.20
+  script:
+    - sh scripts/check-secrets
+
 integration-runner:test:
   stage: test
   extends: [.changes:integration-runner]
@@ -388,6 +412,8 @@ deploy:production:
     - job: frontend:typecheck
       optional: true
     - job: nginx:config
+      optional: true
+    - job: secrets:check
       optional: true
     # firmware/ is bind-mounted into the backend, which builds OTA images from it.
     - job: firmware:host-test

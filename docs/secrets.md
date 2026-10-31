@@ -39,8 +39,12 @@ keys changed, not their values.
 **Don't quote values** (`EMAIL_FROM=Nexora <no-reply@example.com>`, not
 `EMAIL_FROM="…"`): SOPS keeps quotes as part of the value.
 
-**Every secret listed above must be present**, even when empty
-(`RESEND_API_KEY=` turns email off). Compose refuses to start when one is missing.
+**Every variable a compose file needs must be present**, even when empty
+(`RESEND_API_KEY=` turns email off): Compose refuses to start without a
+secret's variable. `scripts/check-secrets` compares each compose file with its
+encrypted env file (key names are readable without a key) and lists what's
+missing; CI runs it as `secrets:check`, and deploys wait for it. When a change
+needs a new variable, add it to `secrets/<env>.env` in the same MR.
 
 ## Requirements
 
