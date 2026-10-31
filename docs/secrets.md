@@ -24,10 +24,19 @@ config and stays an environment variable.
 ```sh
 scripts/secrets edit production       # change a value (opens $EDITOR, re-encrypts on save)
 scripts/start_dev                     # dev stack with secrets/development.env
-scripts/secrets decrypt development   # write a plaintext .env.development for
-                                      # tools that read the file directly
-                                      # (Next.js / app builds, APK scripts)
 ```
+
+Or with a plaintext file in between, for tools that read `.env.<env>` directly
+(Next.js / app builds, APK scripts) or for editing in your own editor:
+
+```sh
+scripts/secrets decrypt development   # secrets/development.env -> .env.development
+# ...edit .env.development...
+scripts/secrets encrypt development   # .env.development -> secrets/development.env
+```
+
+`decrypt` won't overwrite a `.env.<env>` holding changes the encrypted file
+doesn't have (`-f` does). `encrypt` also runs `scripts/check-secrets`.
 
 `scripts/secrets compose <env> ARGS...` runs `docker compose ARGS` with the
 decrypted values in a private temp file that's deleted afterwards. Deploys use
@@ -48,42 +57,59 @@ needs a new variable, add it to `secrets/<env>.env` in the same MR.
 
 ## Requirements
 
-- `sops` ≥ 3.9 and `age` on your machine and the VPS (`pacman -S sops age`,
-  `brew install sops age`, `apt install age` + the sops release binary).
+- `sops` ≥ 3.9 and `age` on your machine and the VPS (`sudo pacman -S sops age`,
+  `brew install sops age`, or on Debian/Ubuntu `sudo apt install age` plus the
+  sops release binary from https://github.com/getsops/sops/releases).
+  `scripts/secrets` prints the right command when one is missing.
 - Docker Compose ≥ 2.23.1 wherever the stack runs (`docker compose version`):
   it's needed for secrets read from environment variables.
 
 ## One-time setup
 
-1. **Your key.** `age-keygen -o ~/.config/sops/age/keys.txt` (macOS:
-   `~/Library/Application Support/sops/age/keys.txt`, or set
-   `SOPS_AGE_KEY_FILE`). It prints your public key (`age1…`). **Back up the
-   private key in your password manager**: if it and the VPS key are lost,
-   the encrypted files can't be recovered.
-2. **The VPS's key.** As the deploy user on the VPS:
-   `age-keygen -o ~/.config/sops/age/keys.txt && chmod 600 ~/.config/sops/age/keys.txt`.
-   This private key never leaves the server.
-3. **Put both public keys in `.sops.yaml`**, replacing `AGE_PUBLIC_KEY_TOM` and
-   `AGE_PUBLIC_KEY_VPS`.
-4. **Encrypt the existing files.** Bring the VPS's `.env.production` to your
-   machine over `scp` (not chat), then:
+Each machine gets its own age key. `scripts/secrets gen-key` makes it where
+sops looks (`~/.config/sops/age/keys.txt`, or
+`~/Library/Application Support/sops/age/keys.txt` on macOS;
+`SOPS_AGE_KEY_FILE` overrides) and prints its public key (`age1…`).
+
+1. **Your key**, on your machine, in the repo:
    ```sh
-   scripts/secrets import production
-   scripts/secrets import development
+   scripts/secrets gen-key
+   scripts/secrets set-key tom age1…      # the printed public key
    ```
-   Check them with `scripts/secrets edit …` (remove quotes around values, make
-   sure every secret above is present), commit `.sops.yaml` and `secrets/`.
-5. **After a deploy has run from the encrypted file**, delete the plaintext
-   `.env.production` from the VPS and from your machine. Until
-   `secrets/production.env` exists, deploys fall back to the plaintext file.
+   **Save the key file in your password manager**: if it and the VPS key are
+   lost, the encrypted files can't be recovered.
+2. **Dev secrets:**
+   ```sh
+   scripts/secrets encrypt development    # from your existing .env.development
+   ```
+3. **The VPS's key**, as the deploy user, in the deploy directory:
+   ```sh
+   scripts/secrets gen-key
+   ```
+   Then on your machine: `scripts/secrets set-key vps age1…`. The VPS's
+   private key never leaves it, and needs no backup: you can re-encrypt for a
+   new one.
+4. **Prod secrets.** Copy the VPS's `.env.production` to your machine with
+   `scp` (not chat), then:
+   ```sh
+   scripts/secrets encrypt production
+   ```
+5. Commit `.sops.yaml` and `secrets/`, and push. Once a deploy has run from the
+   encrypted file, delete the plaintext `.env.production` from the VPS and your
+   machine. Until `secrets/production.env` exists, deploys use the plaintext file.
+
+`encrypt` refuses while a key that should read the file is still a
+placeholder in `.sops.yaml`, so prod waits for step 3.
 
 ## Adding or removing someone (or a server)
 
-Add or remove their public key in `.sops.yaml`, then re-encrypt:
+Add a name under `keys:` in `.sops.yaml` and to the rules for the files they
+should read, then fill it in, which also re-encrypts those files:
 
 ```sh
-sops updatekeys secrets/production.env
+scripts/secrets set-key <name> age1…
 ```
 
-When removing a key, also rotate the secrets it could read: it can still
-decrypt older versions in git history.
+To remove someone, delete their key and its uses from `.sops.yaml`, then run
+`sops updatekeys secrets/<env>.env` for each file. Also rotate the secrets it
+could read: it can still decrypt older versions in git history.
