@@ -360,10 +360,12 @@ pub async fn build_firmware_api(
         );
         let comp_count = cfg["components"].as_array().map(|a| a.len()).unwrap_or(0);
 
-        // Compile the device's stored, editable sketch EXACTLY as saved (WYSIWYG) —
-        // seeding one from the current components only if none exists yet. Pulling
-        // new component code into the source is an explicit, non-destructive action
-        // ("Sync components"), never a silent rewrite at build time.
+        // Compile the device's stored, editable sketch, seeding one from the
+        // current components if none exists yet. In a managed sketch, regions
+        // the user never edited follow their components first (a new pin,
+        // active-low, a part added or removed), or a change made in the
+        // component editor would never reach the device; hand-edited regions
+        // and all the user's own code are compiled exactly as saved.
         let stored = db::get_sketch(conn, &device_id).ok().flatten();
         // A unit we sold starts out on its own board.
         let board_id = stored
@@ -376,11 +378,23 @@ pub async fn build_firmware_api(
             .map(|s| s.mode.clone())
             .unwrap_or_else(|| "managed".to_string());
 
+        let generated = sketch::generate_regions(&cfg);
         let source = match stored {
+            Some(s) if s.mode == "managed" => {
+                let base = db::sketch_base(&s);
+                let synced = regions::sync_tracked(&s.source, &generated, sketch::is_structural, base.as_ref());
+                if !synced.kept.is_empty() {
+                    log::info!("[ota] build device={device_id}: kept hand-edited regions {:?}", synced.kept);
+                }
+                if synced.source != s.source || base.as_ref() != Some(&synced.base) {
+                    db::save_sketch(conn, &device_id, &board_id, &synced.source, &mode, &synced.base).ok();
+                }
+                synced.source
+            }
             Some(s) => s.source,
             None => {
                 let seeded = sketch::render(&cfg);
-                db::upsert_sketch(conn, &device_id, &board_id, &seeded, "managed").ok();
+                db::save_sketch(conn, &device_id, &board_id, &seeded, "managed", &regions::baseline(&generated)).ok();
                 seeded
             }
         };
@@ -1081,8 +1095,9 @@ pub async fn get_sketch_api(
             let owner = owner_of!(home, conn);
             let cfg = current_cfg(conn, &owner, &device, &device_id);
             let source = sketch::render(&cfg);
+            let base = regions::baseline(&sketch::generate_regions(&cfg));
             let board = default_board(conn, &device_id);
-            match db::upsert_sketch(conn, &device_id, &board, &source, "managed") {
+            match db::save_sketch(conn, &device_id, &board, &source, "managed", &base) {
                 Ok(s) => s,
                 Err(e) => {
                     log::error!("[ota] seed sketch: {e}");
@@ -1125,23 +1140,29 @@ pub async fn save_sketch_api(
     if let Err(r) = home.require_manage() {
         return r;
     }
-    if get_managed_device(conn, &device_id, &home.home_id)
-        .ok()
-        .flatten()
-        .is_none()
-    {
+    let Some(device) = get_managed_device(conn, &device_id, &home.home_id).ok().flatten() else {
         return HttpResponse::NotFound().json(json!({"error": "device not found"}));
-    }
+    };
     if let Err(e) = regions::validate_balanced(&body.source) {
         return HttpResponse::BadRequest().json(json!({"error": e}));
     }
     // Preserve the existing board/mode; only the source changes.
-    let (board, mode) = db::get_sketch(conn, &device_id)
-        .ok()
-        .flatten()
-        .map(|s| (s.board, s.mode))
+    let stored = db::get_sketch(conn, &device_id).ok().flatten();
+    let (board, mode) = stored
+        .as_ref()
+        .map(|s| (s.board.clone(), s.mode.clone()))
         .unwrap_or_else(|| (default_board(conn, &device_id), "managed".to_string()));
-    match db::upsert_sketch(conn, &device_id, &board, &body.source, &mode) {
+    // Regions the user changed by hand are theirs from now on; ones in step
+    // with their components keep following them (see the build).
+    let owner = owner_of!(home, conn);
+    let generated = sketch::generate_regions(&current_cfg(conn, &owner, &device, &device_id));
+    let base = regions::baseline_after_save(
+        stored.as_ref().map_or("", |s| s.source.as_str()),
+        &body.source,
+        &generated,
+        stored.as_ref().and_then(db::sketch_base).as_ref(),
+    );
+    match db::save_sketch(conn, &device_id, &board, &body.source, &mode, &base) {
         Ok(_) => HttpResponse::Ok().json(json!({"ok": true})),
         Err(e) => {
             log::error!("[ota] save sketch: {e}");
@@ -1176,13 +1197,16 @@ pub async fn merge_preview_api(
     };
     let owner = owner_of!(home, conn);
     let cfg = current_cfg(conn, &owner, &device, &device_id);
-    let base = db::get_sketch(conn, &device_id)
-        .ok()
-        .flatten()
-        .map(|s| s.source)
-        .unwrap_or_else(|| sketch::render(&cfg));
-    let merged = regions::sync(&base, &sketch::generate_regions(&cfg), sketch::is_structural);
-    HttpResponse::Ok().json(json!({ "source": merged, "changed": merged != base }))
+    let stored = db::get_sketch(conn, &device_id).ok().flatten();
+    let current = stored.as_ref().map_or_else(|| sketch::render(&cfg), |s| s.source.clone());
+    let synced = regions::sync_tracked(
+        &current,
+        &sketch::generate_regions(&cfg),
+        sketch::is_structural,
+        stored.as_ref().and_then(db::sketch_base).as_ref(),
+    );
+    // `kept`: regions left as the user edited them instead of regenerated.
+    HttpResponse::Ok().json(json!({ "source": synced.source, "changed": synced.source != current, "kept": synced.kept }))
 }
 
 #[derive(Deserialize)]
@@ -1220,14 +1244,8 @@ pub async fn sketch_settings_api(
         let owner = owner_of!(home, conn);
         let cfg = current_cfg(conn, &owner, &device, &device_id);
         let board = default_board(conn, &device_id);
-        db::upsert_sketch(
-            conn,
-            &device_id,
-            &board,
-            &sketch::render(&cfg),
-            "managed",
-        )
-        .ok();
+        let base = regions::baseline(&sketch::generate_regions(&cfg));
+        db::save_sketch(conn, &device_id, &board, &sketch::render(&cfg), "managed", &base).ok();
     }
     if let Some(board) = &body.board {
         if boards::get(board).is_none() {

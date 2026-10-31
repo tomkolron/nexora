@@ -427,10 +427,11 @@ export const saveSketch = async (deviceId: string, source: string): Promise<void
   await api.put(`/devices/${deviceId}/sketch`, { source });
 };
 
-/** Merge current component regions into the stored source without saving. */
+/** Merge current component regions into the stored source without saving.
+ *  `kept`: managed regions left as the user hand-edited them (not regenerated). */
 export const mergeSketchPreview = async (
   deviceId: string,
-): Promise<{ source: string; changed: boolean }> => {
+): Promise<{ source: string; changed: boolean; kept?: string[] }> => {
   const res = await api.post(`/devices/${deviceId}/sketch/merge-preview`, {});
   return res.data;
 };

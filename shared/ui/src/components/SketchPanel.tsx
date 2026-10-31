@@ -105,6 +105,8 @@ export default function SketchPanel({
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncAvailable, setSyncAvailable] = useState(false);
+  // Parts whose code the user edited by hand, so the last sync left them alone.
+  const [kept, setKept] = useState<string[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [vim, setVim] = useState(false);
@@ -178,9 +180,11 @@ export default function SketchPanel({
     if (syncing) return;
     setSyncing(true); setErr(null);
     try {
-      const { source: merged } = await mergeSketchPreview(deviceId);
+      const { source: merged, kept: left } = await mergeSketchPreview(deviceId);
       setSource(merged);
       setSyncAvailable(false);
+      // Region ids look like "cs:relay": show the part's key.
+      setKept((left ?? []).map(id => id.slice(id.indexOf(':') + 1)));
     } catch {
       setErr('Sync failed');
     } finally { setSyncing(false); }
@@ -205,6 +209,11 @@ export default function SketchPanel({
   };
 
   const errLine = err && <div style={{ marginBottom: 10, color: '#f08a7a', fontSize: 12.5, fontWeight: 600 }}>{err}</div>;
+  const keptLine = kept.length > 0 && (
+    <div style={{ marginBottom: 10, color: '#fbbf24', fontSize: 12.5 }}>
+      Kept your hand edits to {kept.join(', ')}: changes made to {kept.length === 1 ? 'that part' : 'those parts'} in the component editor aren’t in this file. To follow the component again, delete {kept.length === 1 ? 'its' : 'their'} managed block and sync.
+    </div>
+  );
   const syncBanner = syncAvailable && mode === 'managed' && (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 10, padding: '10px 14px', borderRadius: 10, background: 'rgba(177,151,252,0.10)', border: '1px solid #3a3358' }}>
       <span style={{ fontSize: 12.5, color: '#cdc4f0' }}>Components changed since this file was last synced. Sync inserts the new code without touching your edits.</span>
@@ -243,7 +252,7 @@ export default function SketchPanel({
     const big: CSSProperties = { ...railBtn(false), padding: '13px 14px', fontSize: 14.5 };
     return (
       <div>
-        {errLine}
+        {errLine}{keptLine}
         {syncBanner}
         {railTop && (
           <div style={{ padding: 12, borderRadius: 12, border: '1px solid #27262d', background: '#131720', marginBottom: 10 }}>{railTop}</div>
@@ -314,7 +323,7 @@ export default function SketchPanel({
 
   return (
     <div>
-      {errLine}
+      {errLine}{keptLine}
 
       {syncBanner}
 
