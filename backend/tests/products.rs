@@ -389,15 +389,26 @@ fn factory_firmware_matches_the_catalog() {
 }
 
 #[actix_web::test]
-async fn a_unit_keeps_its_product_firmware() {
-    // Rebuilding it from the room's controls would swap the product firmware
-    // (pinned roots, its pins) for a generic sketch.
+async fn its_owner_can_build_a_units_firmware_and_it_stays_pinned() {
+    // Owners extend their units (extra sensors, lights): they rebuild them
+    // like any device, and the build keeps the unit's board, LED and the
+    // pinned roots its factory firmware had.
     let ctx = Ctx::new();
     let app = app!(ctx);
     let ann = ctx.user("ann");
-    let code = make_unit(&ctx, &app, "smart_socket", "AABBCCDDEE01").await;
-    let (_, added) = claim(&app, &ann, json!({"code": code, "room_name": "Hall"})).await;
+    let (_, body) = factory(
+        &ctx,
+        &app,
+        json!({"model": "smart_socket", "mac": "AABBCCDDEE01", "pins": {"led": 3}, "active_low": {"led": false}}),
+    )
+    .await;
+    let (_, added) = claim(&app, &ann, json!({"code": body["code"], "room_name": "Hall"})).await;
     let device = added["device"]["id"].as_str().unwrap();
-    let (status, body) = send(&app, "POST", &format!("/devices/{device}/ota/build"), As::Bearer(&ann), Some(&json!({}))).await;
-    assert_eq!((status, body["error"].as_str()), (409, Some("product_firmware")), "{body}");
+    let (status, sketch) = send(&app, "GET", &format!("/devices/{device}/sketch"), As::Bearer(&ann), None).await;
+    assert_eq!(status, 200, "{sketch}");
+    let source = sketch["source"].as_str().unwrap_or_default().to_string();
+    let text = if source.is_empty() { sketch.to_string() } else { source };
+    assert!(text.contains("nexora_roots.h") && text.contains("NEXORA_ROOT_CAS"), "pinned roots");
+    assert!(text.contains(".statusLedPin = 3") && text.contains(".statusLedActiveLow = false"), "its LED");
+    assert_eq!(sketch["board"], "c3_supermini", "its board");
 }

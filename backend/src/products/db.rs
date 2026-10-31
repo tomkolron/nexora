@@ -253,9 +253,28 @@ pub fn release_device(conn: &mut SqliteConnection, home_id: &str, device_id: &st
     .execute(conn)
 }
 
-/// Whether `device_id` is a unit we sold. Its firmware is the product's
-/// (pinned roots, its pins, signed updates only), not a sketch built from the
-/// room's components, so generic builds and auto-updates leave it alone.
-pub fn is_unit_device(conn: &mut SqliteConnection, device_id: &str) -> QueryResult<bool> {
-    diesel::select(diesel::dsl::exists(device_units::table.filter(device_units::device_id.eq(device_id)))).get_result(conn)
+/// A unit we sold, as its owner's builds need it: its board and status LED.
+/// Their sketches also pin our TLS roots like the factory firmware does.
+pub struct UnitHardware {
+    pub board: String,
+    pub led_pin: i64,
+    pub led_active_low: bool,
+}
+
+/// The hardware of the unit `device_id` was added as, if it's one of ours.
+pub fn unit_hardware(conn: &mut SqliteConnection, device_id: &str) -> QueryResult<Option<UnitHardware>> {
+    let unit: Option<Unit> = device_units::table
+        .filter(device_units::device_id.eq(device_id))
+        .select(Unit::as_select())
+        .first(conn)
+        .optional()?;
+    Ok(unit.and_then(|u| {
+        let m = super::model(&u.model)?;
+        let low = super::ActiveLow::parse(u.active_low.as_deref());
+        Some(UnitHardware {
+            board: m.board.clone(),
+            led_pin: m.led_with(&super::UnitPins::parse(u.pins.as_deref())),
+            led_active_low: low.get("led").unwrap_or(super::LED_ACTIVE_LOW),
+        })
+    }))
 }

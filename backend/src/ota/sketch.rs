@@ -575,6 +575,9 @@ pub fn generate_regions(cfg: &Value) -> Vec<super::regions::Region> {
         }
     }
 
+    if cfg.get("pinnedRoots").and_then(|v| v.as_bool()).unwrap_or(false) {
+        inc_lines.push("#include \"nexora_roots.h\"".to_string());
+    }
     let mut regions = vec![
         Region::new("includes", inc_lines.join("\n")),
         Region::new("identity", identity_block(cfg)),
@@ -611,6 +614,12 @@ pub(crate) fn identity_block(cfg: &Value) -> String {
     let user_id = cfg.get("userId").and_then(|v| v.as_str()).unwrap_or("");
     let mqtt_secret = cfg.get("mqttSecret").and_then(|v| v.as_str()).unwrap_or("");
     let lan_key = cfg.get("lanKey").and_then(|v| v.as_str()).unwrap_or("");
+    // Units we sold trust only our pinned roots (firmware/sketch/nexora_roots.h).
+    let ca_cert = if cfg.get("pinnedRoots").and_then(|v| v.as_bool()).unwrap_or(false) {
+        "\n  .caCert     = NEXORA_ROOT_CAS,"
+    } else {
+        ""
+    };
     let device_id = cfg.get("deviceId").and_then(|v| v.as_str()).unwrap_or("");
     let fw_version = cfg
         .get("fwVersion")
@@ -644,7 +653,7 @@ pub(crate) fn identity_block(cfg: &Value) -> String {
   .deviceId   = \"{device_id}\",
   .lanKey     = \"{lan_key}\",
   .fwVersion  = \"{fw_version}\",
-  .mqttTls    = {mqtt_tls},
+  .mqttTls    = {mqtt_tls},{ca_cert}
   .otaPubKey  = NEXORA_OTA_PUBLIC_KEY,
   .statusLedPin = {led_pin},
   .statusLedActiveLow = {led_low},

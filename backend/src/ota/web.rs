@@ -88,6 +88,7 @@ macro_rules! owner_of {
 
 fn build_config_json(
     login: &crate::devices::login::DeviceLogin,
+    unit: Option<&crate::products::db::UnitHardware>,
     device: &ManagedDevice,
     components: &[TemplateComponent],
     wifi_ssid: &str,
@@ -215,8 +216,11 @@ fn build_config_json(
         "deviceId": device.id,
         "fwVersion": version,
         "mqttTls": device_mqtt_tls(),
-        "statusLedPin": status_led_pin(),
-        "statusLedActiveLow": true,
+        // A unit we sold: its own LED, and the pinned TLS roots its factory
+        // firmware had, so its owner's builds stay as locked to our server.
+        "statusLedPin": unit.map_or(status_led_pin(), |u| u.led_pin),
+        "statusLedActiveLow": unit.is_none_or(|u| u.led_active_low),
+        "pinnedRoots": unit.is_some(),
         "tz": tz,
         "components": comps,
     })
@@ -276,6 +280,18 @@ fn login_or_blank(conn: &mut diesel::SqliteConnection, home_id: &str, device_id:
         .unwrap_or(crate::devices::login::DeviceLogin { user: String::new(), secret: String::new(), lan_key: String::new() })
 }
 
+/// The board a device's first sketch is for: a unit we sold is on its own.
+fn default_board(conn: &mut diesel::SqliteConnection, device_id: &str) -> String {
+    unit_or_none(conn, device_id).map_or_else(|| boards::default_id().to_string(), |u| u.board)
+}
+
+fn unit_or_none(conn: &mut diesel::SqliteConnection, device_id: &str) -> Option<crate::products::db::UnitHardware> {
+    crate::products::db::unit_hardware(conn, device_id)
+        .inspect_err(|e| log::error!("[ota] unit lookup for {device_id}: {e}"))
+        .ok()
+        .flatten()
+}
+
 fn current_cfg(
     conn: &mut diesel::SqliteConnection,
     user: &User,
@@ -283,7 +299,8 @@ fn current_cfg(
     device_id: &str,
 ) -> Value {
     let components = device_components(conn, device, device_id, &user.id);
-    build_config_json(&login_or_blank(conn, &user.id, device_id), device, &components, "", "", "0.0.0")
+    let unit = unit_or_none(conn, device_id);
+    build_config_json(&login_or_blank(conn, &user.id, device_id), unit.as_ref(), device, &components, "", "", "0.0.0")
 }
 
 pub async fn build_firmware_api(
@@ -306,20 +323,6 @@ pub async fn build_firmware_api(
         return r;
     }
 
-        // A unit we sold keeps its product firmware (see products::db::is_unit_device).
-        match crate::products::db::is_unit_device(conn, &device_id) {
-            Ok(true) => {
-                return HttpResponse::Conflict().json(json!({
-                    "error": "product_firmware",
-                    "message": "This is a Nexora product: its firmware comes from Nexora, not from the room's controls.",
-                }));
-            }
-            Ok(false) => {}
-            Err(e) => {
-                log::error!("[ota] unit lookup: {e}");
-                return HttpResponse::InternalServerError().finish();
-            }
-        }
         let device = match get_managed_device(conn, &device_id, &home.home_id) {
             Ok(Some(d)) => d,
             Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
@@ -345,8 +348,10 @@ pub async fn build_firmware_api(
         let owner = owner_of!(home, conn);
 
         let login = login_or_blank(conn, &owner.id, &device_id);
+        let unit = unit_or_none(conn, &device_id);
         let cfg = build_config_json(
             &login,
+            unit.as_ref(),
             &device,
             &components,
             &wifi_ssid,
@@ -360,9 +365,11 @@ pub async fn build_firmware_api(
         // new component code into the source is an explicit, non-destructive action
         // ("Sync components"), never a silent rewrite at build time.
         let stored = db::get_sketch(conn, &device_id).ok().flatten();
+        // A unit we sold starts out on its own board.
         let board_id = stored
             .as_ref()
             .map(|s| s.board.clone())
+            .or_else(|| unit.as_ref().map(|u| u.board.clone()))
             .unwrap_or_else(|| boards::default_id().to_string());
         let mode = stored
             .as_ref()
@@ -1074,8 +1081,8 @@ pub async fn get_sketch_api(
             let owner = owner_of!(home, conn);
             let cfg = current_cfg(conn, &owner, &device, &device_id);
             let source = sketch::render(&cfg);
-            let board = boards::default_id();
-            match db::upsert_sketch(conn, &device_id, board, &source, "managed") {
+            let board = default_board(conn, &device_id);
+            match db::upsert_sketch(conn, &device_id, &board, &source, "managed") {
                 Ok(s) => s,
                 Err(e) => {
                     log::error!("[ota] seed sketch: {e}");
@@ -1133,7 +1140,7 @@ pub async fn save_sketch_api(
         .ok()
         .flatten()
         .map(|s| (s.board, s.mode))
-        .unwrap_or_else(|| (boards::default_id().to_string(), "managed".to_string()));
+        .unwrap_or_else(|| (default_board(conn, &device_id), "managed".to_string()));
     match db::upsert_sketch(conn, &device_id, &board, &body.source, &mode) {
         Ok(_) => HttpResponse::Ok().json(json!({"ok": true})),
         Err(e) => {
@@ -1212,10 +1219,11 @@ pub async fn sketch_settings_api(
     if db::get_sketch(conn, &device_id).ok().flatten().is_none() {
         let owner = owner_of!(home, conn);
         let cfg = current_cfg(conn, &owner, &device, &device_id);
+        let board = default_board(conn, &device_id);
         db::upsert_sketch(
             conn,
             &device_id,
-            boards::default_id(),
+            &board,
             &sketch::render(&cfg),
             "managed",
         )

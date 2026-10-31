@@ -461,8 +461,6 @@ function RoomPageContent() {
         // Build result arrives via MQTT: home/{userId}/builds/{buildId}
       } catch (e) {
         const err = e as { response?: { data?: { error?: string } }; message?: string };
-        // A Nexora product keeps its own firmware: nothing to build.
-        if (err.response?.data?.error === 'product_firmware') { setRun(dev.id, null); return; }
         setRun(dev.id, { status: 'error', error: err.response?.data?.error || err.message || 'Build failed' });
       }
     }));
