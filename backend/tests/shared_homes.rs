@@ -759,3 +759,52 @@ async fn a_presence_person_can_be_a_member() {
 }
 
 use diesel::RunQueryDsl;
+
+#[actix_web::test]
+async fn the_widget_shows_and_switches_only_what_a_member_may() {
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let kid = ctx.user("kid");
+    let living = room(&app, &owner, "Living").await;
+    let esp = device(&app, &owner, &living, "Living ESP").await;
+    let lamp = component(&app, &owner, &living, "lamp").await;
+    let study = room(&app, &owner, "Study").await;
+    device(&app, &owner, &study, "Study ESP").await;
+    let desk = component(&app, &owner, &study, "desk").await;
+    nexora::devices::upsert_device_state(&mut ctx.conn(), &owner.id, &format!("{esp}/lamp"), "ON").unwrap();
+
+    // The owner's widget: in the order asked, with the device's last state.
+    let (status, r) =
+        send(&app, "GET", &format!("/widget/lights?ids={desk},{lamp},gone"), As::Bearer(&owner), None).await;
+    assert_eq!(status, 200, "{r}");
+    let lights = r["lights"].as_array().unwrap();
+    assert_eq!(ids(&r["lights"]), vec![desk.clone(), lamp.clone()], "ordered, unknown ids dropped");
+    assert_eq!(lights[0]["on"], Value::Null, "the desk hasn't reported yet");
+    assert_eq!(lights[1]["on"], true);
+    assert_eq!(lights[1]["room"], "Living");
+    assert_eq!(lights[1]["device_id"], esp.as_str());
+    assert_eq!(lights[1]["cmd_key"], "lamp_cmd");
+    let (status, _) =
+        send(&app, "POST", &format!("/widget/lights/{lamp}"), As::Bearer(&owner), Some(&json!({"on": false}))).await;
+    assert_eq!(status, 200);
+
+    // A guest who may only look at the living room and not see the study.
+    join(
+        &app,
+        &owner,
+        &kid,
+        "guest",
+        json!([{"kind": "room", "id": living, "level": "view"}, {"kind": "room", "id": study, "level": "none"}]),
+    )
+    .await;
+    let (status, r) = send(&app, "GET", &format!("/widget/lights?ids={lamp},{desk}"), As::Bearer(&kid), None).await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(ids(&r["lights"]), vec![lamp.clone()], "the hidden study's light is left out");
+    assert_eq!(r["lights"][0]["can_control"], false);
+    let off = json!({"on": false});
+    let (status, _) = send(&app, "POST", &format!("/widget/lights/{lamp}"), As::Bearer(&kid), Some(&off)).await;
+    assert_eq!(status, 403, "view-only can't switch it");
+    let (status, _) = send(&app, "POST", &format!("/widget/lights/{desk}"), As::Bearer(&kid), Some(&off)).await;
+    assert_eq!(status, 404, "a hidden light doesn't exist for them");
+}

@@ -46,6 +46,29 @@ fn resolve_device(conn: &mut SqliteConnection, user_id: &str, c: &TemplateCompon
     Ok(devices.first().map(|d| d.id.clone()))
 }
 
+/// The MQTT topic + payload that switch one of the home's room components.
+/// Ok(None) when the component is gone, isn't the home's, can't be switched,
+/// or its room has no device to send to.
+pub fn plan_component(conn: &mut SqliteConnection, user_id: &str, component_id: &str, state: Power) -> QueryResult<Option<(String, String)>> {
+    let Some(c) = template_components::table
+        .inner_join(templates::table)
+        .filter(template_components::id.eq(component_id))
+        .filter(templates::user_id.eq(user_id))
+        .select(TemplateComponent::as_select())
+        .first::<TemplateComponent>(conn)
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let Some((suffix, payload)) = component_command(&c.component_type, &c.topic_suffix, c.cmd_suffix.as_deref(), state) else {
+        return Ok(None);
+    };
+    let Some(device_id) = resolve_device(conn, user_id, &c)? else {
+        return Ok(None);
+    };
+    Ok(Some((format!("home/{user_id}/devices/{device_id}/{suffix}"), payload)))
+}
+
 enum Planned {
     Mqtt { topic: String, payload: String },
     Integration { integration_id: String, kind: String, config: serde_json::Value, external_id: String, command: &'static str },
@@ -55,28 +78,8 @@ enum Planned {
 /// (deleted component, removed integration) or can't be switched.
 fn plan(conn: &mut SqliteConnection, user_id: &str, a: &Action) -> QueryResult<Option<Planned>> {
     match &a.target {
-        Target::Component { id } => {
-            let Some(c) = template_components::table
-                .inner_join(templates::table)
-                .filter(template_components::id.eq(id))
-                .filter(templates::user_id.eq(user_id))
-                .select(TemplateComponent::as_select())
-                .first::<TemplateComponent>(conn)
-                .optional()?
-            else {
-                return Ok(None);
-            };
-            let Some((suffix, payload)) = component_command(&c.component_type, &c.topic_suffix, c.cmd_suffix.as_deref(), a.state) else {
-                return Ok(None);
-            };
-            let Some(device_id) = resolve_device(conn, user_id, &c)? else {
-                return Ok(None);
-            };
-            Ok(Some(Planned::Mqtt {
-                topic: format!("home/{user_id}/devices/{device_id}/{suffix}"),
-                payload,
-            }))
-        }
+        Target::Component { id } => Ok(plan_component(conn, user_id, id, a.state)?
+            .map(|(topic, payload)| Planned::Mqtt { topic, payload })),
         Target::IntegrationDevice { id } => {
             let Some((integration_id, external_id, device_type)) = integration_devices::table
                 .inner_join(integrations::table)

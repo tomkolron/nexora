@@ -601,6 +601,14 @@ static ROUTES: &[Route] = &[
         "/automations/{automation}/run",
         Authed
     ),
+    r!("GET", "/widget/lights", "/widget/lights?ids={component}", Authed),
+    r!(
+        "POST",
+        "/widget/lights/{id}",
+        "/widget/lights/{component}",
+        Authed,
+        || json!({"on": true})
+    ),
     r!("GET", "/home/members", "/home/members", Authed),
     r!(
         "PUT",
