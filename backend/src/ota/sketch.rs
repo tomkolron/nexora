@@ -609,7 +609,6 @@ fn identity_block(cfg: &Value) -> String {
         .unwrap_or(crate::defaults::DEVICE_BROKER);
     let mqtt_port = cfg.get("mqttPort").and_then(|v| v.as_i64()).unwrap_or(8883);
     let user_id = cfg.get("userId").and_then(|v| v.as_str()).unwrap_or("");
-    let mqtt_secret = cfg.get("mqttSecret").and_then(|v| v.as_str()).unwrap_or("");
     let device_id = cfg.get("deviceId").and_then(|v| v.as_str()).unwrap_or("");
     let fw_version = cfg
         .get("fwVersion")
@@ -639,7 +638,7 @@ fn identity_block(cfg: &Value) -> String {
   .broker     = \"{broker}\",
   .mqttPort   = {mqtt_port},
   .userId     = \"{user_id}\",
-  .mqttSecret = \"{mqtt_secret}\",
+  .mqttSecret = \"{SECRET_MASK}\",
   .deviceId   = \"{device_id}\",
   .fwVersion  = \"{fw_version}\",
   .mqttTls    = {mqtt_tls},
@@ -673,6 +672,37 @@ pub fn stamp_version(source: &str, version: &str) -> Option<String> {
             .join("\n")
     })?;
     found.then_some(stamped)
+}
+
+/// What a sketch shows instead of the device's MQTT secret. The secret is
+/// never stored in a sketch or sent to a client: `with_secret` puts the real
+/// one in only for the copy that is compiled.
+pub const SECRET_MASK: &str = "***";
+
+/// Sets the `.mqttSecret` line of the `identity` region to `secret` (the real
+/// one for a build, `SECRET_MASK` for anything stored or shown), whatever it
+/// held before. None if the sketch has no identity region with that line.
+pub fn with_secret(source: &str, secret: &str) -> Option<String> {
+    let mut found = false;
+    let set = super::regions::map_body(source, "identity", |body| {
+        body.split('\n')
+            .map(|line| match line.trim_start().strip_prefix(".mqttSecret") {
+                Some(_) => {
+                    found = true;
+                    let indent = &line[..line.len() - line.trim_start().len()];
+                    format!("{indent}.mqttSecret = \"{}\",", c_str_lit(secret))
+                }
+                None => line.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    found.then_some(set)
+}
+
+/// `source` with its secret masked, for storing and showing.
+pub fn masked(source: &str) -> String {
+    with_secret(source, SECRET_MASK).unwrap_or_else(|| source.to_string())
 }
 
 /// Render a fresh sketch that seeds a device's editable source. The generated
@@ -764,9 +794,20 @@ mod tests {
     fn cfg(components: Value) -> Value {
         json!({
             "wifiSsid": "net", "wifiPass": "pw", "deviceId": "dev1",
-            "userId": "u1", "mqttSecret": "sec", "fwVersion": "1.0.0",
+            "userId": "u1", "fwVersion": "1.0.0",
             "components": components,
         })
+    }
+
+    #[test]
+    fn the_secret_goes_in_only_for_the_build() {
+        let src = render(&cfg(json!([])));
+        assert!(src.contains(".mqttSecret = \"***\","), "rendered masked");
+        let user_edit = src.replace("void loop() {", "// mine\nvoid loop() {");
+        let built = with_secret(&user_edit, "s3cr\"t").unwrap();
+        assert!(built.contains(".mqttSecret = \"s3cr\\\"t\","), "{built}");
+        assert_eq!(masked(&built), user_edit, "masking undoes it, and nothing else changes");
+        assert!(with_secret("void setup() {}\nvoid loop() {}", "x").is_none());
     }
 
     #[test]

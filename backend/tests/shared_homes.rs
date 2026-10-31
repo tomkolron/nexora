@@ -517,6 +517,38 @@ async fn a_device_moving_out_of_a_members_sight_leaves_their_app() {
 }
 
 #[actix_web::test]
+async fn deletes_reach_a_member_with_limits() {
+    // Their pulls are a resend of what they can see, not a diff: what the
+    // owner deleted must still come along as tombstones.
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let kid = ctx.user("kid");
+    let (living, kitchen, study) =
+        (room(&app, &owner, "Living").await, room(&app, &owner, "Kitchen").await, room(&app, &owner, "Study").await);
+    let lamp = device(&app, &owner, &living, "Lamp ESP").await;
+    let light = component(&app, &owner, &living, "light").await;
+    let cmd = json!({"name": "Night", "icon": "moon", "color": "#fff", "actions": { light.clone(): "off" }});
+    let (_, night) = send(&app, "POST", "/commands", As::Bearer(&owner), Some(&cmd)).await;
+    let night = night["id"].as_str().unwrap().to_string();
+    join(&app, &owner, &kid, "member", json!([{"kind": "room", "id": study, "level": "none"}])).await;
+    let (_, snap) = send(&app, "GET", "/sync/snapshot", As::Bearer(&kid), None).await;
+    let since = snap["server_time"].as_str().unwrap().replace('+', "%2B");
+
+    for path in [format!("/commands/{night}"), format!("/devices/{lamp}"), format!("/templates/{kitchen}")] {
+        let status = send(&app, "DELETE", &path, As::Bearer(&owner), None).await.0;
+        assert!((200..300).contains(&status), "{path}: {status}");
+    }
+    let (_, diff) = send(&app, "GET", &format!("/sync/changes?since={since}"), As::Bearer(&kid), None).await;
+    let gone = |kind: &str, id: &str| {
+        diff["tombstones"].as_array().unwrap().iter().any(|t| t["kind"] == kind && t["entity_id"] == id)
+    };
+    assert!(gone("commands", &night), "{diff}");
+    assert!(gone("devices", &lamp), "{diff}");
+    assert!(gone("templates", &kitchen), "{diff}");
+}
+
+#[actix_web::test]
 async fn guests_see_first_names_only() {
     let ctx = Ctx::new().with_email_off();
     let app = app!(ctx);
@@ -603,13 +635,22 @@ async fn the_broker_applies_the_same_limits() {
     assert!(!acl(&app, &kid, &t(&lamp, "ota/cmd"), 1).await, "OTA manifest");
     assert!(!acl(&app, &kid, &format!("home/{}/builds/b1", owner.id), 1).await, "build output");
     assert!(acl(&app, &kid, &t(&lamp, "ota/state"), 1).await, "update progress is fine");
-    assert!(acl(&app, &admin, &t(&lamp, "ota/cmd"), 1).await);
     assert_eq!(send(&app, "GET", &format!("/devices/{lamp}/ota"), As::Bearer(&kid), None).await.0, 403);
     assert_eq!(send(&app, "GET", &format!("/devices/{lamp}/ota"), As::Bearer(&admin), None).await.0, 200);
     assert!(acl(&app, &kid, &format!("home/{}/app/probe", owner.id), 2).await);
     assert!(!acl(&app, &kid, &format!("home/{}/sync", owner.id), 2).await);
-    // Admins: the whole home. Strangers: nothing.
-    assert!(acl(&app, &admin, &t(&heater, "restart"), 2).await);
+    // Admins: every device and build, but no more than the apps need, and
+    // never the update manifests: whatever they saw or sent while admin must
+    // not outlast their role.
+    assert!(acl(&app, &admin, &t(&heater, "led"), 1).await);
+    assert!(acl(&app, &admin, &t(&heater, "led_cmd"), 2).await);
+    assert!(acl(&app, &admin, &t(&heater, "ping"), 2).await);
+    assert!(acl(&app, &admin, &format!("home/{}/builds/b1", owner.id), 1).await, "build progress");
+    assert!(!acl(&app, &admin, &t(&lamp, "ota/cmd"), 1).await, "OTA manifest");
+    for rest in ["led", "ota/cmd", "nvs_clear", "restart"] {
+        assert!(!acl(&app, &admin, &t(&lamp, rest), 2).await, "{rest}");
+    }
+    // Strangers: nothing.
     assert!(!acl(&app, &stranger, &t(&lamp, "led"), 1).await);
     assert!(!acl(&app, &stranger, &format!("home/{}/#", owner.id), 4).await);
 }
@@ -656,9 +697,9 @@ async fn automations_cannot_reach_past_a_members_limits() {
 }
 
 #[actix_web::test]
-async fn firmware_always_carries_the_owners_login() {
-    // Email off: the link comes back to the inviter (tests/invites.rs
-    // covers emailing it).
+async fn sketches_never_show_the_device_secret() {
+    // Firmware logs in as the home's owner, but the secret only goes into the
+    // copy that is compiled: an admin who leaves must not take it with them.
     let ctx = Ctx::new().with_email_off();
     let app = app!(ctx);
     let owner = ctx.user("olivia");
@@ -666,13 +707,26 @@ async fn firmware_always_carries_the_owners_login() {
     join(&app, &owner, &admin, "admin", json!([])).await;
     let living = room(&app, &owner, "Living").await;
     let esp = device(&app, &admin, &living, "ESP").await;
-    let (status, sketch) = send(&app, "GET", &format!("/devices/{esp}/sketch"), As::Bearer(&admin), None).await;
+    let sketch_url = format!("/devices/{esp}/sketch");
+    let (status, sketch) = send(&app, "GET", &sketch_url, As::Bearer(&admin), None).await;
     assert_eq!(status, 200, "{sketch}");
-    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&admin), None).await;
-    assert_eq!(me["home"]["device_login"], json!({"user": owner.id, "secret": owner.mqtt_secret}));
-    let text = sketch.to_string();
-    assert!(text.contains(&owner.id) && text.contains(&owner.mqtt_secret), "owner's MQTT login");
-    assert!(!text.contains(&admin.mqtt_secret), "never the admin's");
+    let source = sketch["source"].as_str().unwrap().to_string();
+    assert!(source.contains(&owner.id), "the owner's home");
+    assert!(source.contains(".mqttSecret = \"***\""), "{source}");
+    assert!(!source.contains(&owner.mqtt_secret) && !source.contains(&admin.mqtt_secret));
+    for who in [&owner, &admin] {
+        let (_, s) = send(&app, "GET", &sketch_url, As::Bearer(who), None).await;
+        assert!(!s.to_string().contains(&owner.mqtt_secret), "not even for the owner");
+    }
+
+    // A secret pasted into the editor is masked before it's stored.
+    let pasted = source.replace("\"***\"", &format!("\"{}\"", owner.mqtt_secret));
+    let body = json!({ "source": pasted });
+    assert_eq!(send(&app, "PUT", &sketch_url, As::Bearer(&admin), Some(&body)).await.0, 200);
+    let (_, stored) = send(&app, "GET", &sketch_url, As::Bearer(&owner), None).await;
+    assert!(!stored.to_string().contains(&owner.mqtt_secret), "{stored}");
+    let (_, preview) = send(&app, "POST", &format!("{sketch_url}/merge-preview"), As::Bearer(&admin), None).await;
+    assert!(!preview.to_string().contains(&owner.mqtt_secret), "{preview}");
 
     let member = ctx.user("max");
     join(&app, &owner, &member, "member", json!([])).await;

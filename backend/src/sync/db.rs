@@ -193,15 +193,7 @@ pub fn changes_since(
         .order(device_states::updated_at.asc())
         .load::<DeviceState>(conn)?;
 
-    let tombstones = sync_tombstones::table
-        .filter(
-            sync_tombstones::user_id
-                .eq(user_id)
-                .and(sync_tombstones::deleted_at.gt(since)),
-        )
-        .select((sync_tombstones::kind, sync_tombstones::entity_id, sync_tombstones::deleted_at))
-        .order(sync_tombstones::deleted_at.asc())
-        .load::<Tombstone>(conn)?;
+    let tombstones = tombstones_since(conn, user_id, since)?;
 
     Ok(Changes {
         templates,
@@ -211,6 +203,19 @@ pub fn changes_since(
         device_states,
         tombstones,
     })
+}
+
+/// What was deleted from the home after `since`.
+pub fn tombstones_since(conn: &mut SqliteConnection, user_id: &str, since: NaiveDateTime) -> QueryResult<Vec<Tombstone>> {
+    sync_tombstones::table
+        .filter(
+            sync_tombstones::user_id
+                .eq(user_id)
+                .and(sync_tombstones::deleted_at.gt(since)),
+        )
+        .select((sync_tombstones::kind, sync_tombstones::entity_id, sync_tombstones::deleted_at))
+        .order(sync_tombstones::deleted_at.asc())
+        .load::<Tombstone>(conn)
 }
 
 // Push: upsert records that originated locally (dirty=1 on the client).
