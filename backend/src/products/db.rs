@@ -237,3 +237,10 @@ pub fn release_device(conn: &mut SqliteConnection, home_id: &str, device_id: &st
     ))
     .execute(conn)
 }
+
+/// Whether `device_id` is a unit we sold. Its firmware is the product's
+/// (pinned roots, its pins, signed updates only), not a sketch built from the
+/// room's components, so generic builds and auto-updates leave it alone.
+pub fn is_unit_device(conn: &mut SqliteConnection, device_id: &str) -> QueryResult<bool> {
+    diesel::select(diesel::dsl::exists(device_units::table.filter(device_units::device_id.eq(device_id)))).get_result(conn)
+}

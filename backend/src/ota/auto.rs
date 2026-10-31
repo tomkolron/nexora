@@ -26,6 +26,10 @@ pub fn plan(
     user_id: &str,
     device_id: &str,
 ) -> QueryResult<Option<FirmwareBuild>> {
+    // A unit we sold runs its product firmware, never a generic sketch.
+    if crate::products::db::is_unit_device(conn, device_id)? {
+        return Ok(None);
+    }
     let Some(build) = db::latest_success_build(conn, device_id)? else {
         return Ok(None);
     };

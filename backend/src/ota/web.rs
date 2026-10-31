@@ -306,6 +306,20 @@ pub async fn build_firmware_api(
         return r;
     }
 
+        // A unit we sold keeps its product firmware (see products::db::is_unit_device).
+        match crate::products::db::is_unit_device(conn, &device_id) {
+            Ok(true) => {
+                return HttpResponse::Conflict().json(json!({
+                    "error": "product_firmware",
+                    "message": "This is a Nexora product: its firmware comes from Nexora, not from the room's controls.",
+                }));
+            }
+            Ok(false) => {}
+            Err(e) => {
+                log::error!("[ota] unit lookup: {e}");
+                return HttpResponse::InternalServerError().finish();
+            }
+        }
         let device = match get_managed_device(conn, &device_id, &home.home_id) {
             Ok(Some(d)) => d,
             Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),

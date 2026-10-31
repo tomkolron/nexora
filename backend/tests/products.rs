@@ -379,3 +379,17 @@ fn factory_firmware_matches_the_catalog() {
         assert_eq!(flag("NEXORA_PRODUCT_MODEL").as_deref(), Some(m.id.as_str()), "{}: model", m.id);
     }
 }
+
+#[actix_web::test]
+async fn a_unit_keeps_its_product_firmware() {
+    // Rebuilding it from the room's controls would swap the product firmware
+    // (pinned roots, its pins) for a generic sketch.
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let ann = ctx.user("ann");
+    let code = make_unit(&ctx, &app, "smart_socket", "AABBCCDDEE01").await;
+    let (_, added) = claim(&app, &ann, json!({"code": code, "room_name": "Hall"})).await;
+    let device = added["device"]["id"].as_str().unwrap();
+    let (status, body) = send(&app, "POST", &format!("/devices/{device}/ota/build"), As::Bearer(&ann), Some(&json!({}))).await;
+    assert_eq!((status, body["error"].as_str()), (409, Some("product_firmware")), "{body}");
+}
