@@ -1,0 +1,13 @@
+[package]
+name = "tauri-plugin-nexora-widget"
+version = "0.1.0"
+edition = "2021"
+# Tauri hands an Android plugin's Kotlin library to Gradle through this link name.
+links = "tauri-plugin-nexora-widget"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde_json = "1"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

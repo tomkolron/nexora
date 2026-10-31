@@ -1,0 +1,221 @@
+package com.nexora.widget
+
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.view.View
+import android.widget.RemoteViews
+import java.util.Collections
+import java.util.concurrent.Executors
+
+/**
+ * The home-screen widget: up to six lights the user picked in the app, each a
+ * tap to switch. A tap goes over the home Wi-Fi when the phone is on it and
+ * knows where the device is, and through the cloud otherwise or when that
+ * fails. States come from the cloud (on placement, every 30 minutes, when the
+ * app hands over new settings, and on the refresh button).
+ */
+class LightsWidget : AppWidgetProvider() {
+
+    override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
+        render(ctx)
+        inBackground { refreshNow(ctx) }
+    }
+
+    override fun onReceive(ctx: Context, intent: Intent) {
+        super.onReceive(ctx, intent)
+        when (intent.action) {
+            ACTION_TOGGLE -> {
+                val id = intent.getStringExtra(EXTRA_LIGHT) ?: return
+                inBackground { toggleNow(ctx.applicationContext, id) }
+            }
+            ACTION_REFRESH -> inBackground { refreshNow(ctx.applicationContext) }
+        }
+    }
+
+    /** Runs `work` on the widget's thread, keeping the receiver alive until it ends. */
+    private fun inBackground(work: () -> Unit) {
+        val pending = goAsync()
+        worker.execute {
+            try {
+                work()
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    companion object {
+        private const val ACTION_TOGGLE = "com.nexora.widget.TOGGLE"
+        private const val ACTION_REFRESH = "com.nexora.widget.REFRESH"
+        private const val EXTRA_LIGHT = "light"
+
+        /** One thread: taps and refreshes never interleave their state writes. */
+        private val worker = Executors.newSingleThreadExecutor()
+
+        /** Lights with a command on its way. In memory: a restart clears them. */
+        private val sending: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+
+        /** A short line under the title, e.g. why the last tap failed. */
+        @Volatile private var notice: String? = null
+
+        private val SLOTS = intArrayOf(
+            R.id.nexora_widget_slot0, R.id.nexora_widget_slot1, R.id.nexora_widget_slot2,
+            R.id.nexora_widget_slot3, R.id.nexora_widget_slot4, R.id.nexora_widget_slot5,
+        )
+        private val NAMES = intArrayOf(
+            R.id.nexora_widget_name0, R.id.nexora_widget_name1, R.id.nexora_widget_name2,
+            R.id.nexora_widget_name3, R.id.nexora_widget_name4, R.id.nexora_widget_name5,
+        )
+        private val DETAILS = intArrayOf(
+            R.id.nexora_widget_detail0, R.id.nexora_widget_detail1, R.id.nexora_widget_detail2,
+            R.id.nexora_widget_detail3, R.id.nexora_widget_detail4, R.id.nexora_widget_detail5,
+        )
+        private val ROWS = intArrayOf(R.id.nexora_widget_row0, R.id.nexora_widget_row1, R.id.nexora_widget_row2)
+
+        /** Re-reads the cloud in the background (the plugin calls this after a change). */
+        fun refresh(ctx: Context) {
+            render(ctx)
+            worker.execute { refreshNow(ctx.applicationContext) }
+        }
+
+        private fun refreshNow(ctx: Context) {
+            val state = WidgetStore.load(ctx)
+            if (state.canReachCloud && state.lights.isNotEmpty()) {
+                when (val r = CloudClient.lights(state)) {
+                    is CloudClient.Result.Ok -> {
+                        WidgetStore.update(ctx) { it.withServerLights(r.value) }
+                        notice = null
+                    }
+                    CloudClient.Result.SignedOut -> WidgetStore.update(ctx) { it.copy(signedOut = true) }
+                    CloudClient.Result.Failed -> notice = ctx.getString(R.string.nexora_widget_offline)
+                }
+            }
+            render(ctx)
+        }
+
+        private fun toggleNow(ctx: Context, id: String) {
+            val state = WidgetStore.load(ctx)
+            val light = state.lights.firstOrNull { it.id == id } ?: return
+            if (!light.canControl || !sending.add(id)) return
+            val target = light.on != true
+            notice = null
+            WidgetStore.update(ctx) { s -> s.withLight(id) { it.copy(on = target) } }
+            render(ctx)
+
+            val sent = try {
+                sendOverLan(ctx, state, light, target) || sendOverCloud(ctx, state, light, target)
+            } finally {
+                sending.remove(id)
+            }
+            if (!sent) {
+                WidgetStore.update(ctx) { s -> s.withLight(id) { it.copy(on = light.on) } }
+                if (notice == null) notice = ctx.getString(R.string.nexora_widget_failed, light.name)
+            }
+            render(ctx)
+        }
+
+        private fun sendOverLan(ctx: Context, state: WidgetState, light: Light, on: Boolean): Boolean {
+            val ep = light.deviceId?.let { state.endpoints[it] } ?: return false
+            if (!state.canReachLan || light.cmdKey == null || !LanClient.onWifi(ctx)) return false
+            return LanClient.send(state.homeId!!, state.lanSecret!!, light.deviceId, ep, light.cmdKey, light.payload(on))
+        }
+
+        private fun sendOverCloud(ctx: Context, state: WidgetState, light: Light, on: Boolean): Boolean {
+            if (!state.canReachCloud) return false
+            return when (CloudClient.setLight(state, light.id, on)) {
+                is CloudClient.Result.Ok -> true
+                CloudClient.Result.SignedOut -> {
+                    WidgetStore.update(ctx) { it.copy(signedOut = true) }
+                    false
+                }
+                CloudClient.Result.Failed -> false
+            }
+        }
+
+        fun render(ctx: Context) {
+            val mgr = AppWidgetManager.getInstance(ctx)
+            val ids = mgr.getAppWidgetIds(ComponentName(ctx, LightsWidget::class.java))
+            if (ids.isEmpty()) return
+            mgr.updateAppWidget(ids, views(ctx, WidgetStore.load(ctx)))
+        }
+
+        private fun views(ctx: Context, state: WidgetState): RemoteViews {
+            val v = RemoteViews(ctx.packageName, R.layout.nexora_widget)
+            openApp(ctx)?.let {
+                v.setOnClickPendingIntent(R.id.nexora_widget_title, it)
+                v.setOnClickPendingIntent(R.id.nexora_widget_message, it)
+            }
+            v.setOnClickPendingIntent(R.id.nexora_widget_refresh, broadcast(ctx, ACTION_REFRESH, null, 0))
+
+            val message = when {
+                state.token == null && !state.canReachLan -> ctx.getString(R.string.nexora_widget_sign_in)
+                state.lights.isEmpty() -> ctx.getString(R.string.nexora_widget_pick)
+                else -> null
+            }
+            val status = when {
+                message != null -> null
+                state.signedOut -> ctx.getString(R.string.nexora_widget_signed_out)
+                else -> notice
+            }
+            v.setTextViewText(R.id.nexora_widget_status, status ?: "")
+            v.setViewVisibility(R.id.nexora_widget_status, if (status == null) View.INVISIBLE else View.VISIBLE)
+            v.setTextViewText(R.id.nexora_widget_message, message ?: "")
+            v.setViewVisibility(R.id.nexora_widget_message, if (message == null) View.GONE else View.VISIBLE)
+            v.setViewVisibility(R.id.nexora_widget_grid, if (message == null) View.VISIBLE else View.GONE)
+            if (message != null) return v
+
+            val lights = state.lights.take(SLOTS.size)
+            ROWS.forEachIndexed { row, id ->
+                v.setViewVisibility(id, if (row * 2 < lights.size) View.VISIBLE else View.GONE)
+            }
+            SLOTS.forEachIndexed { i, slot ->
+                val light = lights.getOrNull(i)
+                if (light == null) {
+                    v.setViewVisibility(slot, View.INVISIBLE)
+                    return@forEachIndexed
+                }
+                v.setViewVisibility(slot, View.VISIBLE)
+                val lit = light.on == true
+                v.setInt(slot, "setBackgroundResource", if (lit) R.drawable.nexora_widget_tile_on else R.drawable.nexora_widget_tile_off)
+                v.setTextViewText(NAMES[i], light.name)
+                v.setTextViewText(DETAILS[i], detail(ctx, light))
+                v.setTextColor(DETAILS[i], ctx.getColor(if (lit) R.color.nexora_widget_accent else R.color.nexora_widget_muted))
+                if (light.canControl) {
+                    v.setOnClickPendingIntent(slot, broadcast(ctx, ACTION_TOGGLE, light.id, i + 1))
+                }
+            }
+            return v
+        }
+
+        private fun detail(ctx: Context, light: Light): String {
+            val state = when {
+                light.id in sending -> ctx.getString(R.string.nexora_widget_sending)
+                light.on == true -> ctx.getString(R.string.nexora_widget_on)
+                light.on == false -> ctx.getString(R.string.nexora_widget_off)
+                else -> "–"
+            }
+            val parts = listOfNotNull(light.room.takeIf { it.isNotEmpty() }, state)
+            val line = parts.joinToString(" · ")
+            return if (light.canControl) line else "$line · ${ctx.getString(R.string.nexora_widget_view_only)}"
+        }
+
+        private fun broadcast(ctx: Context, action: String, light: String?, code: Int): PendingIntent {
+            val intent = Intent(ctx, LightsWidget::class.java).setAction(action)
+            if (light != null) intent.putExtra(EXTRA_LIGHT, light)
+            return PendingIntent.getBroadcast(
+                ctx, code, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        private fun openApp(ctx: Context): PendingIntent? {
+            val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName) ?: return null
+            return PendingIntent.getActivity(
+                ctx, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+    }
+}
