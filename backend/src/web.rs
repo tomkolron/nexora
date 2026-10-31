@@ -294,6 +294,7 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/devices/{id}", web::get().to(get_device_api))
         .route("/devices/{id}", web::put().to(update_device_api))
         .route("/devices/{id}", web::delete().to(delete_device_api))
+        .route("/devices/{id}/login", web::post().to(crate::templates::web::device_login_api))
         .route(
             "/devices/{id}/decommission",
             web::post().to(decommission_device_api),

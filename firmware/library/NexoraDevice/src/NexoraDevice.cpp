@@ -256,7 +256,7 @@ void NexoraDevice::addRgb(const String& key, uint8_t rPin, uint8_t gPin, uint8_t
 // ── Topic helpers ─────────────────────────────────────────────────────────────
 
 String NexoraDevice::base() const {
-  return String("home/") + _userId + "/devices/" + _deviceId;
+  return String("home/") + _homeId + "/devices/" + _deviceId;
 }
 String NexoraDevice::topic(const String& suffix) const {
   return base() + "/" + suffix;
@@ -359,6 +359,7 @@ void NexoraDevice::begin() {
     _deviceId   = prefs.getString(NVS_DEVICE_ID, "");
     _userId     = prefs.getString(NVS_MQTT_USER, "");
     _mqttSecret = prefs.getString(NVS_MQTT_PASS, "");
+    _lanKey     = prefs.getString(NVS_LAN_KEY,   "");
     _broker     = prefs.getString(NVS_BROKER,    "");
     String portStr = prefs.getString(NVS_MPORT,  "");
     if (portStr.length() > 0) _mqttPort = (uint16_t)portStr.toInt();
@@ -372,6 +373,11 @@ void NexoraDevice::begin() {
   if (_mqttSecret.length() == 0 && _opts.mqttSecret && *_opts.mqttSecret) _mqttSecret = _opts.mqttSecret;
   if (_broker.length()     == 0 && _opts.broker     && *_opts.broker)     _broker     = _opts.broker;
   if (_mqttPort            == 0) _mqttPort = _opts.mqttPort;
+  if (_lanKey.length()     == 0 && _opts.lanKey     && *_opts.lanKey)     _lanKey     = _opts.lanKey;
+  // "<home id>.<device id>" is a device's own login; a bare id is the home's.
+  int dot = _userId.indexOf('.');
+  _homeId = dot > 0 ? _userId.substring(0, dot) : _userId;
+  if (_lanKey.length() == 0) _lanKey = _mqttSecret;  // older devices
 
   if (_wifiSsid.length() > 0)
     Serial.printf("[nexora] WiFi: %s\n", _wifiSsid.c_str());
@@ -525,7 +531,7 @@ void NexoraDevice::onWifiConnected() {
     if (hasRgb)    caps += "rgb,";
     if (caps.endsWith(",")) caps.remove(caps.length() - 1);
 
-    _lan->begin(_deviceId, _userId, _mqttSecret, _opts.fwVersion, caps.c_str());
+    _lan->begin(_deviceId, _homeId, _lanKey, _opts.fwVersion, caps.c_str());
   }
 }
 

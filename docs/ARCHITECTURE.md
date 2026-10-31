@@ -405,9 +405,10 @@ Attempts are reserved before the Argon2 check, so parallel guesses count.
 | `POST` | `/invites/{token}/signup` | `{name?, password}`: creates the invitee's account and joins in one step, signed in. The emailed link proves the address, so no code. Only for addresses without an account (`409 account_exists`: sign in instead) |
 | `POST` | `/invites/{token}/decline` | The invitee says no; the link stops working |
 
-`GET /users/me` includes `home: {id, role, owner_name, shared, restricted, access, device_login}`:
-`access` is the caller's own limits; `device_login` is the owner's MQTT login for Bluetooth device
-setup, sent to the owner and admins only (devices always log in as the owner).
+`GET /users/me` includes `home: {id, role, owner_name, shared, restricted, access, lan_key}`:
+`access` is the caller's own limits; `lan_key` signs direct LAN control, sent to the owner only.
+Devices get their own login for setup from `POST /devices/{id}/login` (owner and admins; see
+Device logins below).
 
 App side (`shared/ui/src/lib/home.ts`): MQTT topics use `home.id` while the MQTT login stays the
 account's own; LAN direct control is owner-only; the local-first copies (IndexedDB, SQLite) are kept
@@ -439,7 +440,8 @@ pinned root certificates in `firmware/sketch/nexora_roots.h` and only installs s
 App side: `/setup` (`shared/ui/src/screens/SetupScreen.tsx`, public) reads the code from the link, or
 from the camera (BarcodeDetector) or typing when opened from **Devices → Add device**. It gets the
 person signed up or in, adds the unit to a room, connects over Bluetooth to that unit's name only,
-sends Wi-Fi plus the device id and the home owner's device login, then waits for it on `/home-health`.
+sends Wi-Fi plus the device id and the unit's own login (returned by the claim), then waits for it on
+`/home-health`.
 Bluetooth works in Chrome (Android, desktop) and the desktop app; the phone apps have no Bluetooth
 plugin yet, so the page says to use one of those.
 
@@ -721,6 +723,12 @@ Every 30 seconds (background Tokio task):
 
 - Mosquitto delegates auth to backend via `mosquitto-go-auth` HTTP plugin
 - Users authenticate with `user_id` (username) and `mqtt_secret` (password)
+- Devices authenticate as themselves: `<home id>.<device id>` with their own secret
+  (`backend/src/devices/login.rs`, table `device_logins`), and may only use
+  `home/<home id>/devices/<device id>/…`. Their secret goes into their sketch and over
+  Bluetooth setup, never the owner's password; decommissioning ends it. Direct LAN control
+  is signed with the home's LAN key (`home_lan_keys`). Devices set up before this still log
+  in as the owner until they're rebuilt or set up again.
 - Only the backend's internal MQTT user has superuser privileges
 
 ### Credential Protection

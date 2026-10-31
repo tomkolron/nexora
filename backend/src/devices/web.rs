@@ -48,6 +48,13 @@ pub async fn mqtt_auth_api(
     }
 
     let conn = &mut db_conn!(pool);
+    // A device's own login: "<home id>.<device id>" (devices/login.rs).
+    if crate::devices::login::parse_username(&body.username).is_some() {
+        return match crate::devices::login::check(conn, &body.username, &body.password) {
+            Ok(true) => HttpResponse::Ok().finish(),
+            _ => HttpResponse::Unauthorized().finish(),
+        };
+    }
     match get_user_by_id_and_mqtt_secret(conn, &body.username, &body.password) {
         Ok(Some(_)) => HttpResponse::Ok().finish(),
         _ => HttpResponse::Unauthorized().finish(),
@@ -72,7 +79,15 @@ pub async fn mqtt_superuser_api(body: web::Json<MqttSuperuserRequest>) -> HttpRe
 }
 
 pub async fn mqtt_acl_api(pool: web::Data<DbPool>, body: web::Json<MqttAclRequest>) -> HttpResponse {
-    // A user's own home (and its devices, which log in as the owner).
+    // A device's own login: its own topics and nothing else.
+    if crate::devices::login::parse_username(&body.username).is_some() {
+        return if crate::devices::login::acl(&body.username, &body.topic) {
+            HttpResponse::Ok().finish()
+        } else {
+            HttpResponse::Unauthorized().finish()
+        };
+    }
+    // A user's own home (and older devices, which log in as the owner).
     let own_prefix = format!("home/{}/", body.username);
     if body.topic.starts_with(&own_prefix) {
         return HttpResponse::Ok().finish();

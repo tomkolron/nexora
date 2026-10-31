@@ -18,7 +18,8 @@ export type HomeInfo = {
   restricted: boolean;
   access: AccessRule[];
   /** The MQTT login devices use (the owner's); only for owners and admins. */
-  device_login: { user: string; secret: string } | null;
+  /** Signs direct LAN control with the home's devices; the owner's only. */
+  lan_key?: string | null;
 };
 
 type WithHome = { id: string; mqtt_secret: string; home?: HomeInfo };
@@ -52,13 +53,10 @@ export const canManage = (user: WithHome | null | undefined) => ['owner', 'admin
 /** Commands and automations. */
 export const canAuthor = (user: WithHome | null | undefined) => roleOf(user) !== 'guest';
 
-/** The device secret for direct LAN control: owners only (it's the owner's device login). */
+/** The key that signs direct LAN control: the home's LAN key, owners only.
+ *  Older servers (no home info) used the owner's MQTT password. */
 export const lanSecretOf = (user: WithHome | null | undefined) =>
-  user && roleOf(user) === 'owner' ? user.mqtt_secret : undefined;
-
-/** MQTT login to give a device during Bluetooth setup. */
-export const deviceLoginOf = (user: WithHome | null | undefined) =>
-  !user ? undefined : user.home?.device_login ?? (roleOf(user) === 'owner' ? { user: user.id, secret: user.mqtt_secret } : undefined);
+  !user || roleOf(user) !== 'owner' ? undefined : user.home ? user.home.lan_key ?? undefined : user.mqtt_secret;
 
 function rule(user: WithHome | null | undefined, kind: AccessKind, id: string): AccessLevel | undefined {
   return user?.home?.access?.find(r => r.kind === kind && r.id === id)?.level;

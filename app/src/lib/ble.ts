@@ -14,6 +14,8 @@ export const MUSR_CHAR = '4e585205-4f54-4120-8000-00805f9b34fb';
 export const MPAS_CHAR = '4e585206-4f54-4120-8000-00805f9b34fb';
 export const BRKR_CHAR = '4e585207-4f54-4120-8000-00805f9b34fb';
 export const MPRT_CHAR = '4e585208-4f54-4120-8000-00805f9b34fb';
+/** The home's LAN key (signs direct LAN control). */
+export const LANK_CHAR = '4e585209-4f54-4120-8000-00805f9b34fb';
 
 // Re-export for convenience
 export { saveProvWifi, loadProvWifi };

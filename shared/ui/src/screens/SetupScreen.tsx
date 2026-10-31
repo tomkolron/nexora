@@ -12,11 +12,11 @@ import NexoraLogo from '@/components/NexoraLogo';
 import { api, type User } from '@/lib/api';
 import {
   bleConnect, bleUnavailableReason, loadProvWifi, saveProvWifi,
-  SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR,
+  SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR, LANK_CHAR,
 } from '@/lib/ble';
 import { setReturnPath } from '../lib/auth';
 import { apiErrorMessage } from '../lib/apiError';
-import { canManage, deviceLoginOf } from '../lib/home';
+import { canManage } from '../lib/home';
 import { getHealthOverview } from '../lib/health';
 import {
   type ClaimedUnit, type UnitInfo, claimUnit, formatSetupCode, lookupUnit, parseSetupCode,
@@ -400,8 +400,8 @@ function Provision({
     setError(null);
     try {
       const me = (await api.get<User>('/users/me')).data;
-      const login = deviceLoginOf(me);
-      if (!login) throw new Error('Your account can’t set up devices in this home');
+      // The unit's own login (it reaches only its own topics), from adding it.
+      const login = claimed.device_login;
       const broker = process.env.NEXT_PUBLIC_DEVICE_MQTT_BROKER || me.mqtt_broker;
       const port = process.env.NEXT_PUBLIC_DEVICE_MQTT_PORT || String(me.mqtt_port);
       await saveProvWifi(ssid, pass);
@@ -410,6 +410,7 @@ function Provision({
       await session.write(DID_CHAR, claimed.device.id, true);
       await session.write(MUSR_CHAR, login.user, true);
       await session.write(MPAS_CHAR, login.secret, true);
+      await session.write(LANK_CHAR, login.lan_key, true);
       if (broker) await session.write(BRKR_CHAR, broker, true);
       if (port) await session.write(MPRT_CHAR, port, true);
       await session.write(CMIT_CHAR, '1', true);

@@ -182,6 +182,21 @@ pub fn sync(source: &str, regions: &[Region], structural: impl Fn(&str) -> bool)
     render_spans(&spans)
 }
 
+/// Replace one managed region's body, leaving everything else byte-for-byte
+/// as it is (no region is added or dropped). Builds use it to put the current
+/// login into a saved sketch.
+pub fn replace_region(source: &str, id: &str, body: &str) -> String {
+    let mut spans = parse(source);
+    for span in spans.iter_mut() {
+        if let Span::Managed { id: sid, body: b } = span {
+            if sid == id {
+                *b = body.to_string();
+            }
+        }
+    }
+    render_spans(&spans)
+}
+
 /// Anchor a not-yet-present region. Setup-scoped regions (`clock`, `bringup`,
 /// `cs:*`) go inside `void setup() {` (everything lands just before `bringup`,
 /// which is where `dev.begin()` lives); everything else goes just before

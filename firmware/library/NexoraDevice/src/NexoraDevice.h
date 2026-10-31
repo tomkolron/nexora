@@ -218,8 +218,10 @@ private:
   String           _wifiSsid;
   String           _wifiPass;
   String           _deviceId;
-  String           _userId;
+  String           _userId;      // MQTT username
+  String           _homeId;      // topics' home id (see DeviceOptions::userId)
   String           _mqttSecret;
+  String           _lanKey;
   String           _broker;
   uint16_t         _mqttPort = 0;
 };

@@ -228,3 +228,50 @@ async fn acl_confines_each_user_to_their_own_home_topics() {
         assert_eq!(status, want, "{user} on {topic}");
     }
 }
+
+#[actix_web::test]
+async fn a_device_logs_in_as_itself_and_reaches_only_its_own_topics() {
+    let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_internal(Some("backend"), Some("s3cret"));
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let (olivia, eve) = (ctx.user("olivia"), ctx.user("eve"));
+    let room = send(&app, "POST", "/templates", As::Bearer(&olivia), Some(&json!({"name": "Hall"}))).await.1["id"].clone();
+    let new_device = |name: &str| json!({"name": name, "template_id": room});
+    let lamp = send(&app, "POST", "/devices", As::Bearer(&olivia), Some(&new_device("Lamp"))).await.1["id"].as_str().unwrap().to_string();
+    let fan = send(&app, "POST", "/devices", As::Bearer(&olivia), Some(&new_device("Fan"))).await.1["id"].as_str().unwrap().to_string();
+    let (status, login) = send(&app, "POST", &format!("/devices/{lamp}/login"), As::Bearer(&olivia), None).await;
+    assert_eq!(status, 200, "{login}");
+    let (user, secret) = (login["user"].as_str().unwrap().to_string(), login["secret"].as_str().unwrap().to_string());
+    assert_eq!(user, format!("{}.{lamp}", olivia.id));
+    assert_ne!(secret, olivia.mqtt_secret);
+    assert_eq!(send(&app, "POST", &format!("/devices/{lamp}/login"), As::Bearer(&eve), None).await.0, 404, "not Eve's device");
+
+    let auth = |u: &str, p: &str| json!({"username": u, "password": p, "clientid": "c"});
+    assert_eq!(send(&app, "POST", "/mqtt/auth", As::Anonymous, Some(&auth(&user, &secret))).await.0, 200);
+    assert_eq!(send(&app, "POST", "/mqtt/auth", As::Anonymous, Some(&auth(&user, &olivia.mqtt_secret))).await.0, 401);
+    let fan_as_lamp = format!("{}.{fan}", olivia.id);
+    assert_eq!(send(&app, "POST", "/mqtt/auth", As::Anonymous, Some(&auth(&fan_as_lamp, &secret))).await.0, 401, "one device's secret");
+    let elsewhere = format!("{}.{lamp}", eve.id);
+    assert_eq!(send(&app, "POST", "/mqtt/auth", As::Anonymous, Some(&auth(&elsewhere, &secret))).await.0, 401);
+
+    let acl = |topic: String, acc: i32| json!({"username": user, "topic": topic, "acc": acc});
+    let mine = |rest: &str| format!("home/{}/devices/{lamp}/{rest}", olivia.id);
+    for (topic, acc, ok) in [
+        (mine("led"), 2, true),
+        (mine("led_cmd"), 1, true),
+        (mine("ota/cmd"), 1, true),
+        (format!("home/{}/devices/{fan}/led_cmd", olivia.id), 2, false),
+        (format!("home/{}/devices/{fan}/led", olivia.id), 1, false),
+        (format!("home/{}/sync", olivia.id), 1, false),
+        (format!("home/{}/#", olivia.id), 4, false),
+        (format!("home/{}/devices/{lamp}/led", eve.id), 2, false),
+    ] {
+        let (status, _) = send(&app, "POST", "/mqtt/acl", As::Anonymous, Some(&acl(topic.clone(), acc))).await;
+        assert_eq!(status == 200, ok, "{topic} acc={acc}");
+    }
+
+    // Decommissioned: the login ends with it.
+    assert_eq!(send(&app, "POST", &format!("/devices/{lamp}/decommission"), As::Bearer(&olivia), None).await.0, 204);
+    assert_eq!(send(&app, "POST", "/mqtt/auth", As::Anonymous, Some(&auth(&user, &secret))).await.0, 401);
+}

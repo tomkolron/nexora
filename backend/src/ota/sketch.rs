@@ -602,7 +602,7 @@ pub fn is_structural(id: &str) -> bool {
 /// Build the `DeviceOptions`/`NexoraDevice` identity block from the config.
 /// Wi-Fi credentials are intentionally omitted — they aren't stored in the sketch;
 /// the device receives them at runtime via BLE provisioning.
-fn identity_block(cfg: &Value) -> String {
+pub(crate) fn identity_block(cfg: &Value) -> String {
     let broker = cfg
         .get("broker")
         .and_then(|v| v.as_str())
@@ -610,6 +610,7 @@ fn identity_block(cfg: &Value) -> String {
     let mqtt_port = cfg.get("mqttPort").and_then(|v| v.as_i64()).unwrap_or(8883);
     let user_id = cfg.get("userId").and_then(|v| v.as_str()).unwrap_or("");
     let mqtt_secret = cfg.get("mqttSecret").and_then(|v| v.as_str()).unwrap_or("");
+    let lan_key = cfg.get("lanKey").and_then(|v| v.as_str()).unwrap_or("");
     let device_id = cfg.get("deviceId").and_then(|v| v.as_str()).unwrap_or("");
     let fw_version = cfg
         .get("fwVersion")
@@ -641,6 +642,7 @@ fn identity_block(cfg: &Value) -> String {
   .userId     = \"{user_id}\",
   .mqttSecret = \"{mqtt_secret}\",
   .deviceId   = \"{device_id}\",
+  .lanKey     = \"{lan_key}\",
   .fwVersion  = \"{fw_version}\",
   .mqttTls    = {mqtt_tls},
   .otaPubKey  = NEXORA_OTA_PUBLIC_KEY,

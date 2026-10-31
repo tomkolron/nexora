@@ -87,7 +87,7 @@ macro_rules! owner_of {
 }
 
 fn build_config_json(
-    user: &User,
+    login: &crate::devices::login::DeviceLogin,
     device: &ManagedDevice,
     components: &[TemplateComponent],
     wifi_ssid: &str,
@@ -208,8 +208,10 @@ fn build_config_json(
         "wifiPass": wifi_pass,
         "broker": device_broker(),
         "mqttPort": device_mqtt_port(),
-        "userId": user.id,
-        "mqttSecret": user.mqtt_secret,
+        // The device's own login, not the owner's (devices/login.rs).
+        "userId": login.user,
+        "mqttSecret": login.secret,
+        "lanKey": login.lan_key,
         "deviceId": device.id,
         "fwVersion": version,
         "mqttTls": device_mqtt_tls(),
@@ -264,6 +266,16 @@ pub(crate) fn device_components(
 
 /// Build the config JSON the generator consumes for this device (empty WiFi →
 /// BLE provisioning). Used to seed/merge the editable sketch.
+/// The device's login for its sketch; blank if it can't be had (the device
+/// is gone, or the database failed), which the build then can't connect with.
+fn login_or_blank(conn: &mut diesel::SqliteConnection, home_id: &str, device_id: &str) -> crate::devices::login::DeviceLogin {
+    crate::devices::login::for_device(conn, home_id, device_id)
+        .inspect_err(|e| log::error!("[ota] device login for {device_id}: {e}"))
+        .ok()
+        .flatten()
+        .unwrap_or(crate::devices::login::DeviceLogin { user: String::new(), secret: String::new(), lan_key: String::new() })
+}
+
 fn current_cfg(
     conn: &mut diesel::SqliteConnection,
     user: &User,
@@ -271,7 +283,7 @@ fn current_cfg(
     device_id: &str,
 ) -> Value {
     let components = device_components(conn, device, device_id, &user.id);
-    build_config_json(user, device, &components, "", "", "0.0.0")
+    build_config_json(&login_or_blank(conn, &user.id, device_id), device, &components, "", "", "0.0.0")
 }
 
 pub async fn build_firmware_api(
@@ -318,8 +330,9 @@ pub async fn build_firmware_api(
 
         let owner = owner_of!(home, conn);
 
+        let login = login_or_blank(conn, &owner.id, &device_id);
         let cfg = build_config_json(
-            &owner,
+            &login,
             &device,
             &components,
             &wifi_ssid,
@@ -350,6 +363,9 @@ pub async fn build_firmware_api(
                 seeded
             }
         };
+        // Always the current login: a sketch saved before device logins
+        // carries the owner's, which must not ship again.
+        let source = regions::replace_region(&source, "identity", &sketch::identity_block(&cfg));
         // The image has to report this build's version, or a successful update
         // looks like a rollback (see db::record_report).
         let source = match sketch::stamp_version(&source, &version) {

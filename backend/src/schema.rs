@@ -24,6 +24,22 @@ diesel::table! {
 }
 
 diesel::table! {
+    device_logins (device_id) {
+        device_id -> Text,
+        home_id -> Text,
+        secret -> Text,
+        created_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    home_lan_keys (home_id) {
+        home_id -> Text,
+        lan_key -> Text,
+    }
+}
+
+diesel::table! {
     managed_devices (id) {
         id -> Text,
         user_id -> Text,
@@ -386,6 +402,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     commands,
     device_events,
     device_firmware,
+    device_logins,
     device_health,
     device_sketch,
     device_states,
@@ -394,6 +411,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     firmware_builds,
     health_issues,
     home_invites,
+    home_lan_keys,
     home_members,
     integration_devices,
     integrations,

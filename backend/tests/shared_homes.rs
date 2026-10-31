@@ -304,7 +304,7 @@ async fn hidden_rooms_and_devices_disappear_for_that_member() {
     let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&kid), None).await;
     assert_eq!(me["home"]["restricted"], true);
     assert_eq!(me["home"]["access"].as_array().unwrap().len(), 3, "their own limits");
-    assert_eq!(me["home"]["device_login"], Value::Null, "guests can't set up devices");
+    assert_eq!(me["home"]["lan_key"], Value::Null, "guests get no LAN key");
     assert!(!me.to_string().contains(&owner.mqtt_secret));
     let (_, rooms) = send(&app, "GET", "/templates", As::Bearer(&kid), None).await;
     assert_eq!(ids(&rooms), vec![living.clone()]);
@@ -656,7 +656,7 @@ async fn automations_cannot_reach_past_a_members_limits() {
 }
 
 #[actix_web::test]
-async fn firmware_always_carries_the_owners_login() {
+async fn firmware_carries_the_devices_own_login_never_the_owners() {
     // Email off: the link comes back to the inviter (tests/invites.rs
     // covers emailing it).
     let ctx = Ctx::new().with_email_off();
@@ -668,15 +668,24 @@ async fn firmware_always_carries_the_owners_login() {
     let esp = device(&app, &admin, &living, "ESP").await;
     let (status, sketch) = send(&app, "GET", &format!("/devices/{esp}/sketch"), As::Bearer(&admin), None).await;
     assert_eq!(status, 200, "{sketch}");
-    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&admin), None).await;
-    assert_eq!(me["home"]["device_login"], json!({"user": owner.id, "secret": owner.mqtt_secret}));
     let text = sketch.to_string();
-    assert!(text.contains(&owner.id) && text.contains(&owner.mqtt_secret), "owner's MQTT login");
-    assert!(!text.contains(&admin.mqtt_secret), "never the admin's");
+    assert!(text.contains(&format!("{}.{esp}", owner.id)), "the device's own login");
+    assert!(!text.contains(&owner.mqtt_secret), "never the owner's password");
+    assert!(!text.contains(&admin.mqtt_secret));
+    let (status, login) = send(&app, "POST", &format!("/devices/{esp}/login"), As::Bearer(&admin), None).await;
+    assert_eq!(status, 200, "{login}");
+    assert!(text.contains(login["secret"].as_str().unwrap()) && text.contains(login["lan_key"].as_str().unwrap()));
+    // The LAN key is the owner's apps' only.
+    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&admin), None).await;
+    assert_eq!(me["home"]["lan_key"], Value::Null);
+    assert!(me["home"].get("device_login").is_none());
+    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&owner), None).await;
+    assert_eq!(me["home"]["lan_key"], login["lan_key"]);
 
     let member = ctx.user("max");
     join(&app, &owner, &member, "member", json!([])).await;
     assert_eq!(send(&app, "GET", &format!("/devices/{esp}/sketch"), As::Bearer(&member), None).await.0, 403);
+    assert_eq!(send(&app, "POST", &format!("/devices/{esp}/login"), As::Bearer(&member), None).await.0, 403);
 }
 
 #[actix_web::test]

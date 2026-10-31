@@ -459,6 +459,7 @@ static ROUTES: &[Route] = &[
         || json!({"name": "renamed", "template_id": "{room}"})
     ),
     r!("DELETE", "/devices/{id}", "/devices/{device}", Authed),
+    r!("POST", "/devices/{id}/login", "/devices/{device}/login", Authed),
     r!(
         "POST",
         "/devices/{id}/decommission",

@@ -185,8 +185,18 @@ pub async fn claim_unit(
         ClaimOutcome::NoSuchRoom => return bad_request("That room isn't in your home."),
         ClaimOutcome::NeedsRoom => return bad_request("Choose a room for the device."),
     };
+    // What the setup page sends the unit over Bluetooth: its own login.
+    let login = match crate::devices::login::for_device(conn, &home.home_id, &device.id) {
+        Ok(Some(l)) => json!({ "user": l.user, "secret": l.secret, "lan_key": l.lan_key }),
+        Ok(None) => return internal(),
+        Err(e) => {
+            error!("[products] device login: {e}");
+            return internal();
+        }
+    };
     HttpResponse::build(status).json(json!({
         "device": device,
+        "device_login": login,
         "room": room,
         "model": m.id,
         "name": m.name,

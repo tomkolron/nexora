@@ -1,5 +1,6 @@
 pub mod db;
 pub mod ingest;
+pub mod login;
 pub mod models;
 pub mod web;
 
