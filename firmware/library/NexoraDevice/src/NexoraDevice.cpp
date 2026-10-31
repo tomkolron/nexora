@@ -4,7 +4,9 @@
 #include "NexoraLan.h"
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include <esp_random.h>
 #include <esp_system.h>
+#include <mbedtls/gcm.h>
 #include <driver/gpio.h>
 #include <time.h>
 
@@ -365,6 +367,22 @@ void NexoraDevice::begin() {
     if (portStr.length() > 0) _mqttPort = (uint16_t)portStr.toInt();
     prefs.end();
   }
+  // A device login built into the firmware ("<home>.<device>") replaces the
+  // owner's login that an older setup stored: that's how devices are moved
+  // to their own login (backend devices/migrate.rs). Saved, so it sticks.
+  if (_opts.userId && strchr(_opts.userId, '.') && _opts.mqttSecret && *_opts.mqttSecret
+      && _userId.indexOf('.') < 0) {
+    Serial.println("[nexora] moving to this device's own login");
+    _userId = _opts.userId;
+    _mqttSecret = _opts.mqttSecret;
+    _lanKey = (_opts.lanKey && *_opts.lanKey) ? _opts.lanKey : "";
+    Preferences prefs;
+    prefs.begin(NVS_NS, false);
+    prefs.putString(NVS_MQTT_USER, _userId);
+    prefs.putString(NVS_MQTT_PASS, _mqttSecret);
+    if (_lanKey.length() > 0) prefs.putString(NVS_LAN_KEY, _lanKey);
+    prefs.end();
+  }
   // Fall back to compiled-in opts for any field not in NVS.
   if (_wifiSsid.length()   == 0 && _opts.wifiSsid   && *_opts.wifiSsid)   _wifiSsid   = _opts.wifiSsid;
   if (_wifiPass.length()   == 0 && _opts.wifiPass   && *_opts.wifiPass)   _wifiPass   = _opts.wifiPass;
@@ -378,6 +396,7 @@ void NexoraDevice::begin() {
   int dot = _userId.indexOf('.');
   _homeId = dot > 0 ? _userId.substring(0, dot) : _userId;
   if (_lanKey.length() == 0) _lanKey = _mqttSecret;  // older devices
+  loadDeviceKey();
 
   if (_wifiSsid.length() > 0)
     Serial.printf("[nexora] WiFi: %s\n", _wifiSsid.c_str());
@@ -585,6 +604,8 @@ void NexoraDevice::reconnect() {
       _bleFallbackActive = false;
     }
     subscribeAll();
+    // Our key for sealing new logins; the server keeps the first it gets.
+    if (_userId.indexOf('.') > 0) _client.publish(topic("keys").c_str(), _devKeyHex.c_str(), false);
     // Report identity/version (retained so the dashboard always knows the build).
     _client.publish(topic("fw").c_str(), _opts.fwVersion, true);
     _client.publish(topic("status").c_str(), "online", true);
@@ -596,7 +617,11 @@ void NexoraDevice::reconnect() {
     publishHealth();
     _lastHealthMs = millis();
   } else {
-    Serial.printf("failed rc=%d\n", _client.state());
+    int rc = _client.state();
+    Serial.printf("failed rc=%d\n", rc);
+    // Refused (4 bad credentials, 5 not authorized): our login may have been
+    // replaced while we were offline. Fetch the new one if there is one.
+    if ((rc == 4 || rc == 5) && _userId.indexOf('.') > 0) fetchNewLogin();
     _mqttFailCount++;
     if (!_bleFallbackActive && _mqttFailCount >= MQTT_FAIL_BLE_THRESHOLD) {
       startBleFallback();
@@ -608,6 +633,7 @@ void NexoraDevice::subscribeAll() {
   _client.subscribe(topic("ping").c_str());
   _client.subscribe(topic("ota/cmd").c_str());
   _client.subscribe(topic("nvs_clear").c_str());
+  if (_userId.indexOf('.') > 0) _client.subscribe(topic("keys/new").c_str());
   _client.subscribe(topic("debug").c_str());
   _client.subscribe(topic("presence/cfg").c_str());
   _client.subscribe(topic("presence/now").c_str());
@@ -737,6 +763,7 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
   if (suffix == "bridge/req") { if (_bridge) _bridge->onRequest(msg); return; }
   if (suffix == "presence/cfg") { if (_presence) _presence->configure(msg); return; }
   if (suffix == "presence/now") { if (_presence) _presence->sweepNow(); return; }
+  if (suffix == "keys/new") { if (msg.length() > 0) applyNewLogin(msg); return; }
   if (suffix == "nvs_clear") {
     Serial.println("[nexora] nvs_clear received — erasing credentials and restarting");
     Preferences prefs;
@@ -928,6 +955,99 @@ void NexoraDevice::restoreStates() {
     }
     Serial.printf("[nexora] restored %s = %s\n", c.key.c_str(), value.c_str());
   }
+}
+
+// ── Device logins ─────────────────────────────────────────────────────────────
+
+// In its own namespace, so nvs_clear (and setting the device up again) keeps
+// it: the server holds the first key it was sent.
+static constexpr const char* NVS_KEY_NS = "nexora_k";
+
+static String toHex(const uint8_t* b, size_t n) {
+  static const char* digits = "0123456789abcdef";
+  String s; s.reserve(n * 2);
+  for (size_t i = 0; i < n; i++) { s += digits[b[i] >> 4]; s += digits[b[i] & 15]; }
+  return s;
+}
+
+static bool fromHex(const char* s, std::vector<uint8_t>& out) {
+  size_t n = strlen(s);
+  if (n % 2) return false;
+  out.resize(n / 2);
+  for (size_t i = 0; i < n / 2; i++) {
+    char pair[3] = { s[2 * i], s[2 * i + 1], 0 };
+    char* end = nullptr;
+    out[i] = (uint8_t)strtoul(pair, &end, 16);
+    if (end != pair + 2) return false;
+  }
+  return true;
+}
+
+void NexoraDevice::loadDeviceKey() {
+  Preferences prefs;
+  prefs.begin(NVS_KEY_NS, false);
+  if (prefs.getBytes("k", _devKey, sizeof(_devKey)) != sizeof(_devKey)) {
+    esp_fill_random(_devKey, sizeof(_devKey));
+    prefs.putBytes("k", _devKey, sizeof(_devKey));
+  }
+  prefs.end();
+  _devKeyHex = toHex(_devKey, sizeof(_devKey));
+}
+
+// {"n": nonce, "c": ciphertext + tag} (hex), AES-256-GCM with our key, bound
+// to our device id; inside, {"user", "secret", "lan_key"}. Saves the new login
+// and restarts with it. False if it isn't for us or is already ours.
+bool NexoraDevice::applyNewLogin(const String& sealed) {
+  JsonDocument outer;
+  if (deserializeJson(outer, sealed)) return false;
+  std::vector<uint8_t> nonce, data;
+  if (!fromHex(outer["n"] | "", nonce) || nonce.size() != 12) return false;
+  if (!fromHex(outer["c"] | "", data) || data.size() <= 16) return false;
+  size_t len = data.size() - 16;
+  std::vector<uint8_t> plain(len + 1, 0);
+  mbedtls_gcm_context gcm;
+  mbedtls_gcm_init(&gcm);
+  int rc = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, _devKey, 256);
+  if (rc == 0) {
+    rc = mbedtls_gcm_auth_decrypt(&gcm, len, nonce.data(), nonce.size(),
+                                  (const uint8_t*)_deviceId.c_str(), _deviceId.length(),
+                                  data.data() + len, 16, data.data(), plain.data());
+  }
+  mbedtls_gcm_free(&gcm);
+  if (rc != 0) {
+    Serial.println("[nexora] new login: can't open it (not sealed for this device)");
+    return false;
+  }
+  JsonDocument inner;
+  if (deserializeJson(inner, (const char*)plain.data())) return false;
+  String user = inner["user"] | "", secret = inner["secret"] | "", lanKey = inner["lan_key"] | "";
+  if (user.length() == 0 || secret.length() == 0) return false;
+  if (user == _userId && secret == _mqttSecret && lanKey == _lanKey) return false;
+  Preferences prefs;
+  prefs.begin(NVS_NS, false);
+  prefs.putString(NVS_MQTT_USER, user);
+  prefs.putString(NVS_MQTT_PASS, secret);
+  if (lanKey.length() > 0) prefs.putString(NVS_LAN_KEY, lanKey);
+  prefs.end();
+  Serial.println("[nexora] new login saved — restarting with it");
+  restart(500);
+  return true;
+}
+
+// Logs in with our (older) secret as "<user>~rekey", which may only read
+// keys/new, and waits briefly for a new login sealed for us.
+void NexoraDevice::fetchNewLogin() {
+  String user = _userId + "~rekey";
+  String id = _deviceId + "~rekey";
+  if (!_client.connect(id.c_str(), user.c_str(), _mqttSecret.c_str())) return;
+  Serial.println("[nexora] login refused; looking for a new one");
+  _client.subscribe(topic("keys/new").c_str());
+  uint32_t start = millis();
+  while (_client.connected() && millis() - start < 5000) {
+    _client.loop();  // a new login restarts us from onMqttMessage
+    delay(50);
+  }
+  _client.disconnect();
 }
 
 void NexoraDevice::restart(uint32_t settleMs) {

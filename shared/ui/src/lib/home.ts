@@ -17,8 +17,8 @@ export type HomeInfo = {
   /** This account has per-room / per-device limits. */
   restricted: boolean;
   access: AccessRule[];
-  /** Signs direct LAN control with the home's devices; the owner's only. */
-  lan_key?: string | null;
+  /** Each device's key for direct LAN control, by device id; the owner's only. */
+  lan_keys?: Record<string, string> | null;
 };
 
 type WithHome = { id: string; mqtt_secret: string; home?: HomeInfo };
@@ -52,10 +52,13 @@ export const canManage = (user: WithHome | null | undefined) => ['owner', 'admin
 /** Commands and automations. */
 export const canAuthor = (user: WithHome | null | undefined) => roleOf(user) !== 'guest';
 
-/** The key that signs direct LAN control: the home's LAN key, owners only.
- *  Older servers (no home info) used the owner's MQTT password. */
-export const lanSecretOf = (user: WithHome | null | undefined) =>
-  !user || roleOf(user) !== 'owner' ? undefined : user.home ? user.home.lan_key ?? undefined : user.mqtt_secret;
+/** The keys that sign direct LAN control, owners only: each device's own, and
+ *  the owner's MQTT password for devices set up before device logins (and on
+ *  older servers). */
+export type LanKeys = { fallback: string; devices: Record<string, string> };
+
+export const lanKeysOf = (user: WithHome | null | undefined): LanKeys | undefined =>
+  !user || roleOf(user) !== 'owner' ? undefined : { fallback: user.mqtt_secret, devices: user.home?.lan_keys ?? {} };
 
 function rule(user: WithHome | null | undefined, kind: AccessKind, id: string): AccessLevel | undefined {
   return user?.home?.access?.find(r => r.kind === kind && r.id === id)?.level;

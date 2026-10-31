@@ -24,13 +24,13 @@ import { activeOta, otaStateTopic } from '@/lib/otaState';
 import { useIsWide } from '@/hooks/useIsWide';
 import { useDeviceTransport } from '@/lib/transport';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
-import { canAuthor, canManage, deviceLevel, integrationDeviceLevel, homeIdOf, roomLevel, lanSecretOf } from '@nexora/ui/lib/home';
+import { canAuthor, canManage, deviceLevel, integrationDeviceLevel, homeIdOf, roomLevel, lanKeysOf } from '@nexora/ui/lib/home';
 
 export default function DashboardPage() {
   const router = useRouter();
   const { user, isLoading } = useGetUser();
   const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url, homeIdOf(user));
-  const { localDevices, stateUpdates, sendCommand } = useDeviceTransport(homeIdOf(user), lanSecretOf(user), publish);
+  const { localDevices, stateUpdates, sendCommand } = useDeviceTransport(homeIdOf(user), lanKeysOf(user), publish);
   const [, setTick] = useState(0);
   useEffect(() => {
     const id = setInterval(() => setTick(t => t + 1), STATUS_TICK_MS);

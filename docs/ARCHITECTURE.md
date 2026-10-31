@@ -405,8 +405,9 @@ Attempts are reserved before the Argon2 check, so parallel guesses count.
 | `POST` | `/invites/{token}/signup` | `{name?, password}`: creates the invitee's account and joins in one step, signed in. The emailed link proves the address, so no code. Only for addresses without an account (`409 account_exists`: sign in instead) |
 | `POST` | `/invites/{token}/decline` | The invitee says no; the link stops working |
 
-`GET /users/me` includes `home: {id, role, owner_name, shared, restricted, access, lan_key}`:
-`access` is the caller's own limits; `lan_key` signs direct LAN control, sent to the owner only.
+`GET /users/me` includes `home: {id, role, owner_name, shared, restricted, access, lan_keys}`:
+`access` is the caller's own limits; `lan_keys` (device id → key) signs direct LAN control, sent
+to the owner only.
 Devices get their own login for setup from `POST /devices/{id}/login` (owner and admins; see
 Device logins below).
 
@@ -728,12 +729,26 @@ Every 30 seconds (background Tokio task):
 
 - Mosquitto delegates auth to backend via `mosquitto-go-auth` HTTP plugin
 - Users authenticate with `user_id` (username) and `mqtt_secret` (password)
-- Devices authenticate as themselves: `<home id>.<device id>` with their own secret
-  (`backend/src/devices/login.rs`, table `device_logins`), and may only use
-  `home/<home id>/devices/<device id>/…`. Their secret goes into their sketch and over
-  Bluetooth setup, never the owner's password; decommissioning ends it. Direct LAN control
-  is signed with the home's LAN key (`home_lan_keys`). Devices set up before this still log
-  in as the owner until they're rebuilt or set up again.
+- Devices authenticate as themselves: `<home id>.<device id>` with their own secret and
+  their device id as client id (`backend/src/devices/login.rs`, table `device_logins`), and
+  may only use `home/<home id>/devices/<device id>/…`. Their secret goes into their build
+  and over Bluetooth setup, never the owner's password; decommissioning ends it. Direct LAN
+  control is signed with each device's own LAN key.
+- Rotation: only the owner and admins are ever given a device's login. When an admin is
+  removed, leaves or is demoted, every device in the home gets a new secret and LAN key.
+  Each is sealed (AES-256-GCM, bound to the device id) with a key the device made itself
+  and sends on `…/keys` (only the device may publish it, only the server may read it; the
+  first one counts), and kept retained on `…/keys/new`. A device that was offline logs in
+  with an older secret as `<home id>.<device id>~rekey` (client id `<device id>~rekey`),
+  which may only read `keys/new`; its first login with the new secret ends the old ones.
+  No person's login may touch `keys` topics. The device key lives in its own NVS namespace
+  (`nexora_k`), so a Wi-Fi reset keeps it; erasing the whole flash makes a new one, and such
+  a device must be set up again after the next rotation.
+- Devices still logging in as the owner (its account, their device id as client id) are
+  rebuilt with their own login and updated automatically (`devices/migrate.rs`; up to 3
+  tries, 6 hours apart, only for devices whose firmware this server built or holds a
+  sketch for). The firmware takes a device login built into it over an owner's login that
+  setup stored.
 - Only the backend's internal MQTT user has superuser privileges
 
 ### Credential Protection

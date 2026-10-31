@@ -35,7 +35,7 @@ import {
 } from '@/lib/ble';
 import { isNative } from '@/lib/mobileSession';
 import { useIsWide } from '@/hooks/useIsWide';
-import { homeIdOf, lanSecretOf } from '@nexora/ui/lib/home';
+import { homeIdOf, lanKeysOf } from '@nexora/ui/lib/home';
 import { fetchDeviceLogin } from '@nexora/ui/lib/deviceLogin';
 import { useManagersOnly } from '@nexora/ui/lib/homeGuard';
 
@@ -46,7 +46,7 @@ export default function DevicesPage() {
   // Rooms and devices are managed by the home's owner and admins.
   useManagersOnly();
   const { messages, timestamps, connected, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url, homeIdOf(user));
-  const { localDevices } = useLocalDevices(homeIdOf(user), lanSecretOf(user));
+  const { localDevices } = useLocalDevices(homeIdOf(user), lanKeysOf(user));
 
   const [devices, setDevices] = useState<ManagedDevice[]>([]);
   // Pings start once the broker is up and the list is loaded; silent devices are "connecting" until then.

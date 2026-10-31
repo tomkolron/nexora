@@ -84,6 +84,12 @@ fn device_key(mqtt_secret: &str, device_id: &str) -> Vec<u8> {
     okm
 }
 
+/// The key a device signs with: its own LAN key, or for a device set up
+/// before device logins, the owner's MQTT password.
+fn secret_for<'a>(inner: &'a LanInner, device_id: &str) -> &'a str {
+    inner.lan_keys.get(device_id).map(String::as_str).unwrap_or(&inner.mqtt_secret)
+}
+
 fn compute_mac(mqtt_secret: &str, msg: &Value) -> String {
     let v = msg["v"].as_u64().unwrap_or(1);
     let t = msg["t"].as_str().unwrap_or("");
@@ -147,6 +153,7 @@ struct LanInner {
     socket: Arc<UdpSocket>,
     user_id: String,
     mqtt_secret: String,
+    lan_keys: HashMap<String, String>,
     known_devices: Mutex<HashMap<String, LanDevice>>,
     last_seen: Mutex<HashMap<String, Instant>>,
     pending: Mutex<HashMap<String, oneshot::Sender<Value>>>,
@@ -173,6 +180,7 @@ impl Default for LanState {
 pub async fn lan_start_discovery(
     user_id: String,
     mqtt_secret: String,
+    lan_keys: Option<HashMap<String, String>>,
     app: AppHandle,
     state: State<'_, LanState>,
 ) -> Result<(), String> {
@@ -189,6 +197,7 @@ pub async fn lan_start_discovery(
         socket: socket.clone(),
         user_id: user_id.clone(),
         mqtt_secret: mqtt_secret.clone(),
+        lan_keys: lan_keys.unwrap_or_default(),
         known_devices: Mutex::new(HashMap::new()),
         last_seen: Mutex::new(HashMap::new()),
         pending: Mutex::new(HashMap::new()),
@@ -358,7 +367,7 @@ async fn handle_packet(inner: &LanInner, app: &AppHandle, data: &[u8], _addr: So
         "ANNOUNCE" => handle_announce(inner, app, &obj).await,
         // STATE, ACK, PONG are all MAC'd by the firmware — reject without a valid HMAC.
         "STATE" => {
-            if !verify_mac(&inner.mqtt_secret, &obj) {
+            if !verify_mac(secret_for(inner, obj["did"].as_str().unwrap_or("")), &obj) {
                 log::warn!("[lan] dropping STATE with invalid MAC");
                 return;
             }
@@ -380,7 +389,7 @@ async fn handle_packet(inner: &LanInner, app: &AppHandle, data: &[u8], _addr: So
             handle_state(inner, app, &obj).await
         }
         "ACK" | "PONG" => {
-            if !verify_mac(&inner.mqtt_secret, &obj) {
+            if !verify_mac(secret_for(inner, obj["did"].as_str().unwrap_or("")), &obj) {
                 log::warn!("[lan] dropping {:?} with invalid MAC", obj["t"].as_str());
                 return;
             }
@@ -461,7 +470,7 @@ async fn do_send_command(
         "v": 1, "t": "CMD",
         "did": device_id, "uid": inner.user_id, "id": id, "ts": ts, "body": body
     });
-    msg["mac"] = Value::String(compute_mac(&inner.mqtt_secret, &msg));
+    msg["mac"] = Value::String(compute_mac(secret_for(inner, device_id), &msg));
 
     let (tx, rx) = oneshot::channel::<Value>();
     inner.pending.lock().await.insert(id.clone(), tx);
@@ -510,7 +519,7 @@ async fn do_ping(inner: &LanInner, device_id: &str, ip: &str, port: u16) -> Opti
         "v": 1, "t": "PING",
         "did": device_id, "uid": inner.user_id, "id": id, "ts": ts, "body": {}
     });
-    msg["mac"] = Value::String(compute_mac(&inner.mqtt_secret, &msg));
+    msg["mac"] = Value::String(compute_mac(secret_for(inner, device_id), &msg));
 
     let (tx, rx) = oneshot::channel::<Value>();
     inner.pending.lock().await.insert(id.clone(), tx);

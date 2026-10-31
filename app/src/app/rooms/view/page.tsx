@@ -31,7 +31,7 @@ import { useStillConnecting } from '@nexora/ui/lib/connecting';
 import StartupScheduleEditor from '@/components/StartupScheduleEditor';
 import { StartupSchedule, applySchedule, parseSchedule, supportsStartup } from '@/lib/startup';
 import { useIsWide } from '@/hooks/useIsWide';
-import { homeIdOf, lanSecretOf } from '@nexora/ui/lib/home';
+import { homeIdOf, lanKeysOf } from '@nexora/ui/lib/home';
 import { useManagersOnly } from '@nexora/ui/lib/homeGuard';
 
 function slugify(s: string) {
@@ -345,7 +345,7 @@ function RoomPageContent() {
   // Rooms and devices are managed by the home's owner and admins.
   useManagersOnly();
   const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url, homeIdOf(user));
-  const { localDevices, stateUpdates, sendCommand } = useDeviceTransport(homeIdOf(user), lanSecretOf(user), publish);
+  const { localDevices, stateUpdates, sendCommand } = useDeviceTransport(homeIdOf(user), lanKeysOf(user), publish);
   const [lanMessages, setLanMessages] = useState<Record<string, string>>({});
   const [, setTick] = useState(0);
   useEffect(() => {
