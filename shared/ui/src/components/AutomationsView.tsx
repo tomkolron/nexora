@@ -7,7 +7,9 @@
 //   People tab      — whose phones count, the Wi-Fi watcher, leaving delay.
 
 import { useEffect, useMemo, useState } from 'react';
-import { ManagedDevice } from '@/lib/api';
+import { ManagedDevice, useGetUser } from '@/lib/api';
+import { canAuthor, canManage } from '../lib/home';
+import { useHomePeople } from '../lib/people';
 import {
   apiError, Automation, browserTimezone, deleteAutomation, describeAutomation,
   describeInstant, isTimer, listServerDevices, loadSwitchTargets, runAutomation,
@@ -31,6 +33,10 @@ const EXAMPLES: { title: string; hint: string; preset: BuilderPreset }[] = [
 ];
 
 export default function AutomationsView() {
+  const { user } = useGetUser();
+  // Guests of a shared home see automations but can't change them (lib/home).
+  const author = canAuthor(user);
+  const { people: homePeople } = useHomePeople(Boolean(user?.home?.shared));
   const wide = useWide();
   // Same breakpoint as the page's tab bar, so the "+" sits above it.
   const pageWide = useIsWide();
@@ -110,7 +116,7 @@ export default function AutomationsView() {
             <span style={{ color: st.color }}>{st.head}</span>{st.tail}
           </span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: 'auto' }}>
+        {author && <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: 'auto' }}>
           <button type="button" onClick={() => test(a)} style={{
             padding: '8px 12px', borderRadius: 8, border: 'none', cursor: 'pointer', fontFamily: 'inherit',
             fontSize: 13, fontWeight: 500, minWidth: 74,
@@ -119,7 +125,7 @@ export default function AutomationsView() {
           <IconButton icon={EditIcon} label="Edit automation" size={32} onClick={() => setBuilder({ open: true, editing: a })} />
           <IconButton icon={TrashIcon} label="Delete automation" tone="danger" size={32} onClick={() => remove(a)} />
           <Switch on={a.enabled} label={a.enabled ? 'Pause this automation' : 'Turn this automation on'} onChange={v => toggle(a, v)} />
-        </div>
+        </div>}
       </div>
     );
   };
@@ -175,6 +181,9 @@ export default function AutomationsView() {
         ) : automations.length === 0 ? (
           <div style={{ border: `1px dashed ${T.borderStrong}`, borderRadius: 16, padding: wide ? '32px 24px' : '24px 16px' }}>
             <p style={{ fontFamily: FONT.display, color: T.text, margin: '0 0 6px', fontSize: 20, fontWeight: 600, letterSpacing: '-0.02em', textAlign: 'center' }}>No automations yet</p>
+            {!author ? (
+              <p style={{ color: C.faint, fontSize: 13, margin: 0, textAlign: 'center' }}>The home’s owner or a member can set some up.</p>
+            ) : (<>
             <p style={{ color: C.faint, fontSize: 13, margin: '0 0 18px', textAlign: 'center' }}>Start from one of these:</p>
             <div style={{ display: 'grid', gap: 10, gridTemplateColumns: wide ? 'repeat(3, 1fr)' : '1fr' }}>
               {EXAMPLES.map(x => (
@@ -190,6 +199,7 @@ export default function AutomationsView() {
             <p style={{ color: C.faint, fontSize: 12, margin: '16px 0 0', textAlign: 'center' }}>
               Tip: for a quick “turn off in 30 min”, tap the clock on any light on the Home screen.
             </p>
+            </>)}
           </div>
         ) : (
           <>
@@ -207,9 +217,13 @@ export default function AutomationsView() {
           devices={devices}
           onChanged={() => { reloadPeople(); reloadSettings(); }}
           fabWide={pageWide}
+          canEdit={author}
+          canConfigure={canManage(user)}
+          members={homePeople?.members ?? []}
+          onlyMine={canManage(user) ? undefined : user?.id}
         />
       )}
-      {tab === 'rules' && <AddFab label="New automation" onClick={() => openNew()} wide={pageWide} />}
+      {tab === 'rules' && author && <AddFab label="New automation" onClick={() => openNew()} wide={pageWide} />}
 
       <AutomationBuilder
         open={builder.open}

@@ -18,6 +18,7 @@ import {
 } from '../lib/automations';
 import { Button, C, Choice, Label, Note, Sheet, TextInput } from './AutomationUI';
 import { AddFab, Advanced, EditIcon, IconButton, TrashIcon } from './IconButton';
+import type { HomeMember } from '../lib/people';
 
 function ago(at: string | null, now = new Date()): string {
   if (!at) return 'never';
@@ -34,14 +35,19 @@ const LOCATE_FOR_MS = 30_000;
 
 type Locate = { phase: 'idle' | 'looking' | 'found' | 'missing'; ip?: string };
 
-function PersonSheet({ open, editing, people, onClose, onSaved }: {
+function PersonSheet({ open, editing, people, members, onlyMine, onClose, onSaved }: {
   open: boolean;
   editing: Person | null;
   people: Person[];
+  /** Everyone in a shared home, to say whose phone this is. Empty otherwise. */
+  members: HomeMember[];
+  /** A member (not the owner or an admin) only adds their own phone: always linked to them. */
+  onlyMine?: string;
   onClose: () => void;
   onSaved: (p: { firstPerson: boolean }) => void;
 }) {
   const [name, setName] = useState('');
+  const [member, setMember] = useState('');
   const [mac, setMac] = useState('');
   const [neighbors, setNeighbors] = useState<Neighbor[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -59,6 +65,7 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
     if (!open) return;
     run.current++;
     setName(editing?.name ?? '');
+    setMember(onlyMine ?? editing?.member_user_id ?? '');
     setMac(editing?.mac ?? '');
     setError(null);
     setSaving(false);
@@ -115,8 +122,8 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
     setSaving(true);
     try {
       let id = editing?.id;
-      if (editing) await updatePerson(editing.id, name.trim(), normalized);
-      else id = (await createPerson(name.trim(), normalized)).id;
+      if (editing) await updatePerson(editing.id, name.trim(), normalized, member || null);
+      else id = (await createPerson(name.trim(), normalized, member || null)).id;
       const fromHere = locate.phase === 'found';
       if (id && fromHere && remember) setThisPhonePerson(id);
       else if (id && !remember && thisPhonePerson() === id) setThisPhonePerson(null);
@@ -153,6 +160,28 @@ function PersonSheet({ open, editing, people, onClose, onSaved }: {
           <Label>Whose phone</Label>
           <TextInput value={name} maxLength={40} placeholder="Tom" onChange={e => setName(e.target.value)} />
         </div>
+
+        {members.length > 1 && !onlyMine && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <Label>Who is this in your home?</Label>
+            <select
+              value={member}
+              onChange={e => {
+                const id = e.target.value;
+                setMember(id);
+                const m = members.find(x => x.user_id === id);
+                if (m && !name.trim()) setName(m.name.split(' ')[0] ?? m.name);
+              }}
+              style={{
+                padding: '11px 12px', borderRadius: 12, border: `1px solid ${C.border}`, background: C.raised,
+                color: C.text, fontSize: 14, fontFamily: 'inherit',
+              }}
+            >
+              <option value="">Not linked to anyone</option>
+              {members.map(m => <option key={m.user_id} value={m.user_id}>{m.name || m.email}</option>)}
+            </select>
+          </div>
+        )}
 
         {ownIp === null ? null : inApp ? (
           <div style={{
@@ -320,7 +349,7 @@ function UpdateWatchersSheet({ devices, onClose }: { devices: ManagedDevice[]; o
   );
 }
 
-export default function PresencePanel({ people, settings, devices, onChanged, fabWide = false }: {
+export default function PresencePanel({ people, settings, devices, onChanged, fabWide = false, canEdit = true, canConfigure = true, members = [], onlyMine }: {
   people: Person[];
   settings: AutomationSettings | null;
   /** ESP32 devices that can act as the LAN scanner. */
@@ -328,6 +357,15 @@ export default function PresencePanel({ people, settings, devices, onChanged, fa
   onChanged: () => void;
   /** Where the page's "+" sits: above the phone tab bar unless wide. */
   fabWide?: boolean;
+  /** Add, edit and remove phones (not guests of a shared home). */
+  canEdit?: boolean;
+  /** Watchers and the leaving delay (the home's owner and admins). */
+  canConfigure?: boolean;
+  /** Everyone in a shared home, to link phones to people. */
+  members?: HomeMember[];
+  /** Set to a member's user id: they add, change and remove only their own
+   *  phone (others' phones drive the owner's arrival rules). */
+  onlyMine?: string;
 }) {
   const [sheet, setSheet] = useState<{ open: boolean; editing: Person | null }>({ open: false, editing: null });
   const [error, setError] = useState<string | null>(null);
@@ -397,7 +435,7 @@ export default function PresencePanel({ people, settings, devices, onChanged, fa
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {error && <Note tone="error">{error}</Note>}
-      <AddFab label="Add phone" onClick={() => setSheet({ open: true, editing: null })} wide={fabWide} />
+      {canEdit && <AddFab label="Add phone" onClick={() => setSheet({ open: true, editing: null })} wide={fabWide} />}
 
       <div style={card}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
@@ -417,19 +455,29 @@ export default function PresencePanel({ people, settings, devices, onChanged, fa
                   <div style={{ fontSize: 14, fontWeight: 600, color: C.text }}>
                     {p.name} <span style={{ fontSize: 12, fontWeight: 600, color: p.is_home ? C.on : C.faint }}>{p.is_home ? 'Home' : 'Away'}</span>
                     {mine === p.id && <span style={{ fontSize: 11, fontWeight: 600, color: C.accent, marginLeft: 6 }}>this {here}</span>}
+                    {p.member_user_id && members.some(m => m.user_id === p.member_user_id) && (
+                      <span style={{ fontSize: 11, fontWeight: 600, color: C.muted, marginLeft: 6 }}>
+                        · {members.find(m => m.user_id === p.member_user_id)!.name}
+                      </span>
+                    )}
                   </div>
                   <div style={{ fontSize: 12, color: C.muted, marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     <span style={{ fontFamily: 'ui-monospace, monospace' }}>{p.mac}</span> · last seen {ago(p.last_seen_at, now)}
                   </div>
                 </div>
-                <IconButton icon={EditIcon} label={`Edit ${p.name}`} onClick={() => setSheet({ open: true, editing: p })} />
-                <IconButton icon={TrashIcon} label={`Remove ${p.name}'s phone`} tone="danger" onClick={() => remove(p)} />
+                {canEdit && (!onlyMine || p.member_user_id === onlyMine) && (
+                  <>
+                    <IconButton icon={EditIcon} label={`Edit ${p.name}`} onClick={() => setSheet({ open: true, editing: p })} />
+                    <IconButton icon={TrashIcon} label={`Remove ${p.name}'s phone`} tone="danger" onClick={() => remove(p)} />
+                  </>
+                )}
               </div>
             ))}
           </div>
         )}
       </div>
 
+      {canConfigure && (<>
       <div style={card}>
         <div style={{ fontSize: 16, fontWeight: 600, color: C.text }}>Wi-Fi watcher</div>
         <div style={{ fontSize: 13, color: C.muted, margin: '3px 0 12px', lineHeight: 1.5 }}>
@@ -501,10 +549,14 @@ export default function PresencePanel({ people, settings, devices, onChanged, fa
         />
       </div>
 
+      </>)}
+
       <PersonSheet
         open={sheet.open}
         editing={sheet.editing}
         people={people}
+        members={members}
+        onlyMine={onlyMine}
         onClose={() => setSheet({ open: false, editing: null })}
         onSaved={({ firstPerson }) => {
           setSheet({ open: false, editing: null });

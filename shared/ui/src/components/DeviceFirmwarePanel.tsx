@@ -12,6 +12,7 @@ import {
 import { activeOta, otaProgress, otaStateTopic } from '@/lib/otaState';
 import { apiErrorMessage } from '../lib/apiError';
 import SketchPanel from './SketchPanel';
+import { homeIdOf } from '../lib/home';
 
 const DEBUG_POLL_MS = 30_000;
 
@@ -39,7 +40,7 @@ export interface DeviceFirmwarePanelProps {
 export default function DeviceFirmwarePanel({
   user, device, online, messages, timestamps, connected, publish, isWide,
 }: DeviceFirmwarePanelProps) {
-  const base = `home/${user.id}/devices/${device.id}`;
+  const base = `home/${homeIdOf(user)}/devices/${device.id}`;
 
   const [boards, setBoards] = useState<BoardInfo[]>([]);
   useEffect(() => { listBoards().then(r => setBoards(r.boards)).catch(() => {}); }, []);
@@ -50,7 +51,7 @@ export default function DeviceFirmwarePanel({
   const [ownRun, setOwnRun] = useState<OtaRun | null>(null);
   // A build/update started elsewhere (another client, or the server's
   // auto-update) shows here too, from the backend's retained ota/state.
-  const server = activeOta(messages[otaStateTopic(user.id, device.id)]);
+  const server = activeOta(messages[otaStateTopic(homeIdOf(user), device.id)]);
   const ownFinished = ownRun?.status === 'done' || ownRun?.status === 'error';
   const run: OtaRun | null = ownRun && !(ownFinished && server) ? ownRun : server ? { status: server.phase } : null;
   const otaBusy = run?.status === 'building' || run?.status === 'deploying';
@@ -83,7 +84,7 @@ export default function DeviceFirmwarePanel({
     }
   };
 
-  const buildMsg = ownRun?.buildId ? messages[`home/${user.id}/builds/${ownRun.buildId}`] : undefined;
+  const buildMsg = ownRun?.buildId ? messages[`home/${homeIdOf(user)}/builds/${ownRun.buildId}`] : undefined;
   useEffect(() => {
     if (!buildMsg || ownRun?.status !== 'building' || !ownRun.buildId) return;
     try {

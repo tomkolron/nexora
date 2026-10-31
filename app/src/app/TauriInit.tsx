@@ -13,6 +13,8 @@ import {
   GOOGLE_LINK_CODE_PREFIX, GOOGLE_LINK_RESULT_EVENT, SIGNED_IN_EVENT, completeGoogleLink, takeReturnPath,
 } from '@nexora/ui/lib/auth';
 import { useMqtt } from '@/hooks/useMqtt';
+import { homeIdOf, rememberHomeId, rememberedHomeId } from '@nexora/ui/lib/home';
+import { currentHomeId } from '@/lib/localMutations';
 
 // Wire up local-first mutation adapter once at module load.
 setupTauriMutations();
@@ -47,7 +49,7 @@ export default function TauriInit() {
       try {
         do {
           syncAgain = false;
-          const status = await invoke<string>('sync_now', { apiBase: base, token });
+          const status = await invoke<string>('sync_now', { apiBase: base, token, homeId: await currentHomeId() });
           if (status !== 'Offline') {
             window.dispatchEvent(new CustomEvent(SYNC_COMPLETE_EVENT));
           }
@@ -165,18 +167,28 @@ export default function TauriInit() {
   // next.config.js sets trailingSlash: true, so pathname can be '/login/' as
   // well as '/login' depending on how the route was reached — compare loosely.
   const normalizedPath = pathname?.replace(/\/+$/, '') || '/';
-  const isPublicRoute = normalizedPath === '/login' || normalizedPath === '/signup' || normalizedPath === '/reset-password';
+  const isPublicRoute = normalizedPath === '/login' || normalizedPath === '/signup' || normalizedPath === '/reset-password' || normalizedPath === '/invite';
   return isPublicRoute ? null : <TauriSyncEventListener runSyncRef={runSyncRef} />;
 }
 
 function TauriSyncEventListener({ runSyncRef }: { runSyncRef: MutableRefObject<((label: string, base?: string) => void) | null> }) {
   const { user } = useGetUser();
-  const { timestamps } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
+  const { timestamps } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url, homeIdOf(user));
   const lastSyncEventRef = useRef(0);
+
+  // Joined or left a shared home: keep the new home's rows locally, starting
+  // from a full snapshot (sync_now keys its cursor by home).
+  useEffect(() => {
+    if (!user) return;
+    const home = homeIdOf(user);
+    if (rememberedHomeId(user.id) === home) return;
+    rememberHomeId(user.id, home);
+    runSyncRef.current?.('home-changed');
+  }, [user, runSyncRef]);
 
   useEffect(() => {
     if (!user) return;
-    const eventTs = timestamps[`home/${user.id}/sync`];
+    const eventTs = timestamps[`home/${homeIdOf(user)}/sync`];
     if (!eventTs || eventTs === lastSyncEventRef.current) return;
     lastSyncEventRef.current = eventTs;
 

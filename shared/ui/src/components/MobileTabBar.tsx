@@ -5,19 +5,25 @@
 import { useState } from 'react';
 import NextLink from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Cpu, House, Menu, Sparkles, Timer } from 'lucide-react';
+import { Cpu, House, Menu, Sparkles, Timer, Users } from 'lucide-react';
 import SideDrawer from '@/components/SideDrawer';
 import { T } from '../tokens';
+import { useGetUser } from '@/lib/api';
+import { canManage } from '../lib/home';
 
-const tabs = [
+const allTabs = [
   { href: '/dashboard', label: 'Home', icon: House },
   { href: '/automations', label: 'Automations', icon: Timer },
   { href: '/commands', label: 'Commands', icon: Sparkles },
   { href: '/devices', label: 'Devices', icon: Cpu },
 ];
+// Members of a shared home don't manage devices; People is their fourth tab.
+const memberTabs = [...allTabs.slice(0, 3), { href: '/people', label: 'People', icon: Users }];
 
 export default function MobileTabBar() {
   const pathname = usePathname();
+  const { user } = useGetUser();
+  const tabs = canManage(user) ? allTabs : memberTabs;
   // A room's page belongs to Home, where rooms are managed.
   const isActive = (href: string) => pathname.startsWith(href) || (href === '/dashboard' && pathname.startsWith('/rooms'));
   const [open, setOpen] = useState(false);

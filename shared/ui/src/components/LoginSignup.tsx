@@ -55,7 +55,11 @@ export default function LoginSignup({ mode = 'login' }: { mode?: AuthMode }) {
 
   useEffect(() => {
     // The web Google callback redirects here with ?auth_error=<code>.
-    const code = new URLSearchParams(window.location.search).get('auth_error');
+    const params = new URLSearchParams(window.location.search);
+    // Invite links send people here with their address filled in.
+    const prefill = params.get('email');
+    if (prefill) setEmail(prefill);
+    const code = params.get('auth_error');
     if (code) setError(OAUTH_ERROR_MESSAGES[code] ?? "Google sign-in didn't finish. Try again.");
   }, []);
 

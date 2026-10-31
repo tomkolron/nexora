@@ -31,6 +31,8 @@ import { useStillConnecting } from '@nexora/ui/lib/connecting';
 import StartupScheduleEditor from '@/components/StartupScheduleEditor';
 import { StartupSchedule, applySchedule, parseSchedule, supportsStartup } from '@/lib/startup';
 import { useIsWide } from '@/hooks/useIsWide';
+import { homeIdOf, lanSecretOf } from '@nexora/ui/lib/home';
+import { useManagersOnly } from '@nexora/ui/lib/homeGuard';
 
 function slugify(s: string) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'component';
@@ -340,8 +342,10 @@ function RoomPageContent() {
   const id = searchParams.get('id') ?? '';
   const router = useRouter();
   const { user } = useGetUser();
-  const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
-  const { localDevices, stateUpdates, sendCommand } = useDeviceTransport(user?.id, user?.mqtt_secret, publish);
+  // Rooms and devices are managed by the home's owner and admins.
+  useManagersOnly();
+  const { connected, messages, timestamps, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url, homeIdOf(user));
+  const { localDevices, stateUpdates, sendCommand } = useDeviceTransport(homeIdOf(user), lanSecretOf(user), publish);
   const [lanMessages, setLanMessages] = useState<Record<string, string>>({});
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -431,7 +435,7 @@ function RoomPageContent() {
   // nothing while the app was building and let a second build race it.
   const runs: Record<string, OtaRun> = {};
   for (const d of roomDevices) {
-    const server = user ? activeOta(messages[otaStateTopic(user.id, d.id)]) : null;
+    const server = user ? activeOta(messages[otaStateTopic(homeIdOf(user), d.id)]) : null;
     if (server) runs[d.id] = { status: server.phase };
   }
   // This client's own run wins (it carries the build id and deploy time), except
@@ -470,7 +474,7 @@ function RoomPageContent() {
     if (!user) return;
     for (const [devId, run] of Object.entries(otaRuns)) {
       if (run.status !== 'building' || !run.buildId) continue;
-      const msg = messages[`home/${user.id}/builds/${run.buildId}`];
+      const msg = messages[`home/${homeIdOf(user)}/builds/${run.buildId}`];
       if (!msg) continue;
       try {
         const result = JSON.parse(msg) as { status: string; build_id?: string; error?: string; log?: string; deployed?: boolean };
@@ -511,7 +515,7 @@ function RoomPageContent() {
     if (!user) return;
     for (const [devId, run] of Object.entries(otaRuns)) {
       if (run.status !== 'deploying' || !run.deployedAt) continue;
-      const pongTs = timestamps[`home/${user.id}/devices/${devId}/pong`];
+      const pongTs = timestamps[`home/${homeIdOf(user)}/devices/${devId}/pong`];
       if (pongTs && pongTs > run.deployedAt) {
         setRun(devId, { status: 'done' });
         setTimeout(() => setOtaRuns(prev => {
@@ -692,7 +696,7 @@ function RoomPageContent() {
   useEffect(() => {
     if (!stateUpdates || !user) return;
     const { deviceId, entries } = stateUpdates;
-    const topicPrefix = `home/${user.id}/devices/${deviceId}`;
+    const topicPrefix = `home/${homeIdOf(user)}/devices/${deviceId}`;
     setLanMessages(prev => ({
       ...prev,
       ...Object.fromEntries(
@@ -714,9 +718,9 @@ function RoomPageContent() {
     const dev = deviceFor(c);
     if (!dev) return undefined;
     // Priority: fresh LAN state > what we just commanded > MQTT (may be stale retained) > seed
-    return lanMessages[`home/${user?.id}/devices/${dev.id}/${topicSuffix}`]
+    return lanMessages[`home/${homeIdOf(user)}/devices/${dev.id}/${topicSuffix}`]
       ?? commandedStates[topicSuffix]
-      ?? messages[`home/${user?.id}/devices/${dev.id}/${topicSuffix}`]
+      ?? messages[`home/${homeIdOf(user)}/devices/${dev.id}/${topicSuffix}`]
       ?? optimisticStates[topicSuffix];
   };
 
@@ -742,7 +746,7 @@ function RoomPageContent() {
     if (FORCE_CONNECTED) return 'online';
     if (!user) return 'offline';
     if (localDevices.has(devId)) return 'online';
-    const pongTs = timestamps[`home/${user.id}/devices/${devId}/pong`];
+    const pongTs = timestamps[`home/${homeIdOf(user)}/devices/${devId}/pong`];
     if (!pongTs) return 'offline';
     return (Date.now() - pongTs < PONG_TIMEOUT_MS) ? 'online' : 'offline';
   };
@@ -758,13 +762,13 @@ function RoomPageContent() {
   const roomDeviceIds = roomDevices.map(d => d.id).join(',');
   useEffect(() => {
     if (!user || !connected || roomDevices.length === 0) return;
-    roomDevices.forEach(d => publish(`home/${user.id}/devices/${d.id}/ping`, '1'));
+    roomDevices.forEach(d => publish(`home/${homeIdOf(user)}/devices/${d.id}/ping`, '1'));
   }, [roomDeviceIds, connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!user || roomDevices.length === 0) return;
     const timer = setInterval(() => {
-      if (connected) roomDevices.forEach(d => publish(`home/${user.id}/devices/${d.id}/ping`, '1'));
+      if (connected) roomDevices.forEach(d => publish(`home/${homeIdOf(user)}/devices/${d.id}/ping`, '1'));
     }, PING_INTERVAL_MS);
     return () => clearInterval(timer);
   }, [roomDeviceIds, user?.id, connected]); // eslint-disable-line react-hooks/exhaustive-deps

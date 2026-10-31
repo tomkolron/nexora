@@ -6,6 +6,7 @@ import { rememberLocalFirstUserId, setupIndexedDbMutations, syncIndexedDbNow } f
 import { isPublicPath, useGetUser } from '@/lib/api';
 import { takeReturnPath } from '@nexora/ui/lib/auth';
 import { useMqtt } from '@/hooks/useMqtt';
+import { homeIdOf, rememberedHomeId } from '@nexora/ui/lib/home';
 
 const SYNC_INTERVAL_MS = 15_000;
 
@@ -18,9 +19,15 @@ export default function WebLocalFirstInit() {
 
   const router = useRouter();
 
+  // The local copy is per account and home: after joining or leaving a shared
+  // home, switch to (and fill) that home's copy.
+  const homeId = homeIdOf(user);
   useEffect(() => {
-    if (user?.id) rememberLocalFirstUserId(user.id);
-  }, [user?.id]);
+    if (!user?.id || !homeId) return;
+    const changed = rememberedHomeId(user.id) !== homeId;
+    rememberLocalFirstUserId(user.id, homeId);
+    if (changed) runSyncRef.current?.();
+  }, [user?.id, homeId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Google sign-in always lands on /dashboard; continue to wherever the
   // sign-in was started from (e.g. Profile → "Sign in again").
@@ -76,12 +83,12 @@ export default function WebLocalFirstInit() {
 
 function WebSyncEventListener({ runSyncRef }: { runSyncRef: MutableRefObject<(() => void) | null> }) {
   const { user } = useGetUser();
-  const { timestamps } = useMqtt(user?.id, user?.mqtt_secret);
+  const { timestamps } = useMqtt(user?.id, user?.mqtt_secret, homeIdOf(user));
   const lastSyncEventRef = useRef(0);
 
   useEffect(() => {
     if (!user) return;
-    const eventTs = timestamps[`home/${user.id}/sync`];
+    const eventTs = timestamps[`home/${homeIdOf(user)}/sync`];
     if (!eventTs || eventTs === lastSyncEventRef.current) return;
     lastSyncEventRef.current = eventTs;
 

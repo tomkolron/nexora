@@ -608,17 +608,20 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
     let conn = &mut db_conn!(pool);
     match crate::homes::require_home(&req, conn) {
         Ok(home) => {
-            let owner_name = if home.is_owner() {
-                home.user.name.clone()
-            } else {
-                match crate::homes::db::get_user(conn, &home.home_id) {
-                    Ok(owner) => owner.map(|o| o.name).unwrap_or_default(),
-                    Err(e) => {
-                        log::error!("[users] home owner lookup failed: {e}");
-                        return HttpResponse::InternalServerError().finish();
-                    }
+            let owner = match home.owner(conn) {
+                Ok(o) => o,
+                Err(e) => {
+                    log::error!("[users] home owner lookup failed: {e}");
+                    return HttpResponse::InternalServerError().finish();
                 }
             };
+            let access = if home.unrestricted() {
+                vec![]
+            } else {
+                crate::homes::db::access_rules(conn, &home.user.id).unwrap_or_default()
+            };
+            // No device login here: devices log in as the owner, and only the
+            // owner's own app (its `mqtt_secret` below) holds that secret.
             let shared = !home.is_owner()
                 || crate::homes::db::has_members(conn, &home.home_id).unwrap_or(false);
             let user = &home.user;
@@ -659,9 +662,10 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
                 "home": {
                     "id": home.home_id,
                     "role": home.role,
-                    "owner_name": owner_name,
+                    "owner_name": owner.name,
                     "shared": shared,
                     "restricted": !home.unrestricted(),
+                    "access": access,
                 },
             }))
         }

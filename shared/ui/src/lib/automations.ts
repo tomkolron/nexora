@@ -58,6 +58,8 @@ export type Person = {
   last_seen_at: string | null;
   changed_at: string | null;
   created_at: string;
+  /** The home member this phone belongs to (shared homes). */
+  member_user_id?: string | null;
 };
 
 export type Neighbor = {
@@ -102,10 +104,10 @@ export const saveAutomationSettings = async (s: Partial<AutomationSettings>): Pr
   (await api.put('/automations/settings', s)).data;
 
 export const listPeople = async (): Promise<Person[]> => (await api.get('/presence/people')).data;
-export const createPerson = async (name: string, mac: string): Promise<Person> =>
-  (await api.post('/presence/people', { name, mac })).data;
-export const updatePerson = async (id: string, name: string, mac: string): Promise<void> => {
-  await api.put(`/presence/people/${id}`, { name, mac });
+export const createPerson = async (name: string, mac: string, memberUserId?: string | null): Promise<Person> =>
+  (await api.post('/presence/people', { name, mac, member_user_id: memberUserId || undefined })).data;
+export const updatePerson = async (id: string, name: string, mac: string, memberUserId?: string | null): Promise<void> => {
+  await api.put(`/presence/people/${id}`, { name, mac, member_user_id: memberUserId || undefined });
 };
 export const deletePerson = async (id: string): Promise<void> => {
   await api.delete(`/presence/people/${id}`);

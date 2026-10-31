@@ -29,9 +29,11 @@ export default function PresenceSync() {
           retry = setTimeout(() => { last = 0; sync(false); }, 10_000);
         }
       } catch (e) {
-        // Removed on another device: stop. Otherwise (signed out, offline)
-        // try again next time.
-        if ((e as { response?: { status?: number } }).response?.status === 404) setThisPhonePerson(null);
+        // Removed on another device, or not this account's phone to follow
+        // (a member only follows their own): stop. Otherwise (signed out,
+        // offline) try again next time.
+        const status = (e as { response?: { status?: number } }).response?.status;
+        if (status === 404 || status === 403) setThisPhonePerson(null);
       }
     };
     const onVisible = () => { if (document.visibilityState === 'visible') sync(); };

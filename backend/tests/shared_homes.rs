@@ -108,7 +108,7 @@ async fn an_invited_account_uses_the_home_it_joined() {
     // The link can be previewed signed out.
     let (status, preview) = send(&app, "GET", &format!("/invites/{token}"), As::Anonymous, None).await;
     assert_eq!(status, 200);
-    assert_eq!(preview["home_name"], "olivia's home");
+    assert_eq!(preview["home_name"], "olivia's Home");
     assert_eq!(preview["role"], "member");
 
     let (status, joined) = send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&dana), None).await;
@@ -303,6 +303,8 @@ async fn hidden_rooms_and_devices_disappear_for_that_member() {
 
     let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&kid), None).await;
     assert_eq!(me["home"]["restricted"], true);
+    assert_eq!(me["home"]["access"].as_array().unwrap().len(), 3, "their own limits");
+    assert!(!me.to_string().contains(&owner.mqtt_secret));
     let (_, rooms) = send(&app, "GET", "/templates", As::Bearer(&kid), None).await;
     assert_eq!(ids(&rooms), vec![living.clone()]);
     assert_eq!(send(&app, "GET", &format!("/templates/{study}"), As::Bearer(&kid), None).await.0, 404);
@@ -707,6 +709,9 @@ async fn sketches_never_show_the_device_secret() {
     let sketch_url = format!("/devices/{esp}/sketch");
     let (status, sketch) = send(&app, "GET", &sketch_url, As::Bearer(&admin), None).await;
     assert_eq!(status, 200, "{sketch}");
+    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&admin), None).await;
+    assert!(me["home"].get("device_login").is_none(), "{me}");
+    assert!(!me.to_string().contains(&owner.mqtt_secret), "an admin's app never gets the device login");
     let source = sketch["source"].as_str().unwrap().to_string();
     assert!(source.contains(&owner.id), "the owner's home");
     assert!(source.contains(".mqttSecret = \"***\""), "{source}");

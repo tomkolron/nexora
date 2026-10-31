@@ -167,6 +167,16 @@ export async function startSignup(email: string): Promise<'email' | 'none'> {
   return res.data.verification === 'none' ? 'none' : 'email';
 }
 
+/** Sign-up from an emailed invite link: the account is created and joins the
+ *  home in one step (the link proves the address, so no code). */
+export async function signupFromInvite(token: string, name: string, password: string): Promise<void> {
+  const res = await api.post<SessionResponse>(`/invites/${encodeURIComponent(token)}/signup`, {
+    name: name.trim() || undefined,
+    password,
+  });
+  await adoptSignIn(res);
+}
+
 export async function signupWithPassword(name: string, email: string, password: string, code?: string): Promise<void> {
   const res = await api.post<SessionResponse>('/auth/signup', {
     name: name.trim() || undefined,

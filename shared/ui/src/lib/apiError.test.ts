@@ -7,6 +7,11 @@ describe('apiErrorMessage', () => {
       .toBe('Invalid API key');
   });
 
+  it('prefers the readable message over a machine code', () => {
+    expect(apiErrorMessage({ response: { status: 403, data: { error: 'forbidden', message: 'Only the owner can do that.' } } }, 'fb'))
+      .toBe('Only the owner can do that.');
+  });
+
   it('explains an expired session', () => {
     expect(apiErrorMessage({ response: { status: 401, data: {} } }, 'fb')).toMatch(/sign in again/);
   });

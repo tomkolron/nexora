@@ -33,12 +33,16 @@ import {
   SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR,
 } from '@/lib/ble';
 import { isNative } from '@/lib/mobileSession';
+import { OWNER_ONLY_SETUP, deviceLoginOf, homeIdOf } from '@nexora/ui/lib/home';
+import { useManagersOnly } from '@nexora/ui/lib/homeGuard';
 
 type ProvPhase = 'idle' | 'scanning' | 'connected' | 'sending' | 'done' | 'error';
 
 export default function DevicesPage() {
   const { user } = useGetUser();
-  const { messages, timestamps, connected, publish } = useMqtt(user?.id, user?.mqtt_secret);
+  // Rooms and devices are managed by the home's owner and admins.
+  useManagersOnly();
+  const { messages, timestamps, connected, publish } = useMqtt(user?.id, user?.mqtt_secret, homeIdOf(user));
 
   const [devices, setDevices] = useState<ManagedDevice[]>([]);
   // Pings start once the broker is up and the list is loaded; silent devices are "connecting" until then.
@@ -104,7 +108,7 @@ export default function DevicesPage() {
     if (!connected || !user || devices.length === 0) return;
     const pingAll = () => {
       for (const d of devices) {
-        publish(`home/${user.id}/devices/${d.id}/ping`, '1');
+        publish(`home/${homeIdOf(user)}/devices/${d.id}/ping`, '1');
       }
     };
     pingAll();
@@ -125,7 +129,7 @@ export default function DevicesPage() {
   // Listen for async firmware build completion after provision.
   useEffect(() => {
     if (!provBuildId || !user || !provDevice) return;
-    const msg = messages[`home/${user.id}/builds/${provBuildId}`];
+    const msg = messages[`home/${homeIdOf(user)}/builds/${provBuildId}`];
     if (!msg) return;
     try {
       const result = JSON.parse(msg) as { status: string; build_id?: string };
@@ -145,7 +149,7 @@ export default function DevicesPage() {
   const isOnline = (deviceId: string) => {
     if (FORCE_CONNECTED) return true;
     if (!user) return false;
-    const pongTs = timestamps[`home/${user.id}/devices/${deviceId}/pong`];
+    const pongTs = timestamps[`home/${homeIdOf(user)}/devices/${deviceId}/pong`];
     if (!pongTs) return false;
     return Date.now() - pongTs < PONG_TIMEOUT_MS;
   };
@@ -198,8 +202,11 @@ export default function DevicesPage() {
       await session.write(SSID_CHAR, ssid, true);
       await session.write(PASS_CHAR, pass);
       await session.write(DID_CHAR, provDevice.id);
-      await session.write(MUSR_CHAR, user.id);
-      await session.write(MPAS_CHAR, user.mqtt_secret);
+      // Devices log in as the home's owner, whoever sets them up.
+      const login = deviceLoginOf(user);
+      if (!login) throw new Error(OWNER_ONLY_SETUP);
+      await session.write(MUSR_CHAR, login.user);
+      await session.write(MPAS_CHAR, login.secret);
       if (user.mqtt_broker) await session.write(BRKR_CHAR, user.mqtt_broker, true);
       if (user.mqtt_port) await session.write(MPRT_CHAR, String(user.mqtt_port), true);
       await session.write(CMIT_CHAR, '1', true);
@@ -298,7 +305,7 @@ export default function DevicesPage() {
             <DevicesList
               rows={devices.map(d => ({
                 device: d,
-                status: deviceStatus(isOnline(d.id), user ? activeOta(messages[otaStateTopic(user.id, d.id)]) : null, stillConnecting),
+                status: deviceStatus(isOnline(d.id), user ? activeOta(messages[otaStateTopic(homeIdOf(user), d.id)]) : null, stillConnecting),
                 health: healthById.get(d.id),
               }))}
               rooms={rooms}

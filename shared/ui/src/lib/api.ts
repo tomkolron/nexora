@@ -4,6 +4,7 @@ import axios from 'axios';
 import useSWR, { mutate as globalMutate } from 'swr';
 import { isNative, getSessionToken } from '@/lib/mobileSession';
 import { mutations } from './localMutations';
+import type { HomeInfo } from './home';
 import { isPublicPath } from './publicPaths';
 
 export { isPublicPath };
@@ -49,6 +50,8 @@ export type User = {
   created_at: string;
   /** How this account can sign in. */
   auth_methods: { google: boolean; password: boolean };
+  /** The home this account uses (missing from older servers: its own). See lib/home. */
+  home?: HomeInfo;
 };
 
 export const useGetUser = () => {

@@ -18,10 +18,11 @@ import {
   applyCommand, buildCatalog, Command, CommandInput, commandDetail,
   createCommand, deleteCommand, flattenCatalog, listCommands, updateCommand,
 } from '@/lib/commands';
+import { canAuthor, homeIdOf } from '@nexora/ui/lib/home';
 
 export default function CommandsPage() {
   const { user, isLoading } = useGetUser();
-  const { messages, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url);
+  const { messages, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url, homeIdOf(user));
 
   const [rooms, setRooms] = useState<Template[]>([]);
   const [dashboards, setDashboards] = useState<Record<string, DeviceDashboard>>({});
@@ -102,12 +103,12 @@ export default function CommandsPage() {
   const flatCatalog = useMemo(() => flattenCatalog(catalog), [catalog]);
 
   const getState = (deviceId: string, topicSuffix: string): string | undefined =>
-    messages[`home/${user?.id}/devices/${deviceId}/${topicSuffix}`]
+    messages[`home/${homeIdOf(user)}/devices/${deviceId}/${topicSuffix}`]
     ?? deviceSeedStates[deviceId]?.[topicSuffix];
 
   const sendCommand = (deviceId: string, cmdSuffix: string, value: string) => {
     if (!user) return;
-    publish(`home/${user.id}/devices/${deviceId}/${cmdSuffix}`, value);
+    publish(`home/${homeIdOf(user)}/devices/${deviceId}/${cmdSuffix}`, value);
   };
 
   const handleRun = (cmd: Command) => {
@@ -118,6 +119,8 @@ export default function CommandsPage() {
     appliedTimer.current = setTimeout(() => setAppliedId(null), 1000);
   };
 
+  // Guests of a shared home run commands but can't change them (lib/home).
+  const author = canAuthor(user);
   const handleNew = () => { setEditing(null); setModalOpen(true); };
   const handleEdit = (cmd: Command) => { setEditing(cmd); setModalOpen(true); };
 
@@ -152,7 +155,9 @@ export default function CommandsPage() {
     <div style={{ border: `1px dashed ${T.borderStrong}`, borderRadius: 16, padding: isWide ? '52px 24px' : '40px 20px', textAlign: 'center' }}>
       <p style={{ fontFamily: FONT.display, color: T.text, margin: '0 0 6px', fontSize: 20, fontWeight: 600, letterSpacing: '-0.02em' }}>No commands yet</p>
       <p style={{ color: T.muted, fontSize: 15, margin: 0 }}>
-        Tap + to make one that sets devices in several rooms at once.
+        {author
+          ? 'Tap + to make one that sets devices in several rooms at once.'
+          : 'The home’s owner or a member can make some.'}
       </p>
     </div>
   );
@@ -172,8 +177,8 @@ export default function CommandsPage() {
             <CommandGlyph icon={cmd.icon} size={22} color={T.text} />
           </span>
           <span style={{ flex: 1 }} />
-          <IconButton icon={EditIcon} label={`Edit ${cmd.name}`} onClick={() => handleEdit(cmd)} />
-          <IconButton icon={TrashIcon} label={`Delete ${cmd.name}`} tone="danger" onClick={() => handleRemove(cmd.id)} />
+          {author && <IconButton icon={EditIcon} label={`Edit ${cmd.name}`} onClick={() => handleEdit(cmd)} />}
+          {author && <IconButton icon={TrashIcon} label={`Delete ${cmd.name}`} tone="danger" onClick={() => handleRemove(cmd.id)} />}
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
           <span style={{
@@ -227,7 +232,7 @@ export default function CommandsPage() {
         </div>
       )}
 
-      {user && !isLoading && !loading && <AddFab label="New command" onClick={handleNew} wide={isWide} />}
+      {user && author && !isLoading && !loading && <AddFab label="New command" onClick={handleNew} wide={isWide} />}
       <CommandModal
         open={modalOpen}
         editing={editing}

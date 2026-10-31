@@ -39,7 +39,8 @@ type Props = {
   lightsOn: number;
   /** The new order: room ids, with 'commands' where the Commands row is. */
   onReorder: (keys: string[]) => void;
-  onAddRoom: () => void;
+  /** Omitted for accounts that can't add rooms (shared-home members). */
+  onAddRoom?: () => void;
   /** Sheets the page owns (new room, delete room). */
   children?: ReactNode;
 };
@@ -173,7 +174,7 @@ export default function HomeScreen({
           <MobileTabBar />
         </div>
       )}
-      {user && !loading && <AddRoomButton wide={isWide} onClick={onAddRoom} />}
+      {user && !loading && onAddRoom && <AddRoomButton wide={isWide} onClick={onAddRoom} />}
       {children}
     </div>
   );

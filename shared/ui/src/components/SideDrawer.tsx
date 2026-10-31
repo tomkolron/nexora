@@ -6,13 +6,15 @@ import { useEffect, useState } from 'react';
 import NextLink from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
-  Blocks, Cpu, Download, House, LogOut, Settings, Sparkles, Timer, User,
+  Blocks, Cpu, Download, House, LogOut, Settings, Sparkles, Timer, User, Users,
   type LucideIcon,
 } from 'lucide-react';
 import { T } from '../tokens';
 import { isNative } from '@/lib/mobileSession';
 import { signOut } from '../lib/auth';
 import { useSwipeToClose } from '../lib/swipeToClose';
+import { useGetUser } from '@/lib/api';
+import { pageAllowed } from '../lib/home';
 
 export type NavItem = { href: string; label: string; icon: LucideIcon };
 
@@ -22,6 +24,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: '/commands', label: 'Commands', icon: Sparkles },
   { href: '/devices', label: 'Devices', icon: Cpu },
   { href: '/integrations', label: 'Integrations', icon: Blocks },
+  { href: '/people', label: 'People', icon: Users },
   { href: '/download', label: 'Download', icon: Download },
   { href: '/profile', label: 'Profile', icon: User },
 ];
@@ -48,6 +51,7 @@ export function HamburgerIcon({ color = '#938f9e' }: { color?: string }) {
 export default function SideDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const pathname = usePathname();
   const router = useRouter();
+  const { user } = useGetUser();
   const [loading, setLoading] = useState(false);
   const swipeRef = useSwipeToClose<HTMLDivElement>(onClose, open);
 
@@ -101,7 +105,7 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
         <div style={{ width: 36, height: 4, borderRadius: 999, background: T.borderStrong, margin: '4px auto 12px' }} />
         <div style={{ fontSize: 13, fontWeight: 500, color: T.muted, padding: '0 4px 6px' }}>All pages</div>
         <nav style={{ display: 'flex', flexDirection: 'column' }}>
-          {navItems().map(({ href, label, icon: Icon }) => {
+          {navItems().filter(({ href }) => pageAllowed(user, href)).map(({ href, label, icon: Icon }) => {
             const active = pathname.startsWith(href);
             return (
               <NextLink

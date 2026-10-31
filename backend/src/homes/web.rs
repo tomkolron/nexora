@@ -58,9 +58,10 @@ macro_rules! home {
     };
 }
 
+/// "Olivia's Home", as the app's sidebar names it (owner's first name).
 fn home_name(owner_name: &str) -> String {
-    let n = owner_name.trim();
-    if n.is_empty() { "Home".into() } else { format!("{n}'s home") }
+    let n = owner_name.split_whitespace().next().unwrap_or_default();
+    if n.is_empty() { "Home".into() } else { format!("{n}'s Home") }
 }
 
 fn hash_token(token: &str) -> String {

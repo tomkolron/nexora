@@ -398,7 +398,15 @@ Attempts are reserved before the Argon2 check, so parallel guesses count.
 | `POST` | `/invites/{token}/signup` | `{name?, password}`: creates the invitee's account and joins in one step, signed in. The emailed link proves the address, so no code. Only for addresses without an account (`409 account_exists`: sign in instead) |
 | `POST` | `/invites/{token}/decline` | The invitee says no; the link stops working |
 
-`GET /users/me` includes `home: {id, role, owner_name, shared, restricted}`.
+`GET /users/me` includes `home: {id, role, owner_name, shared, restricted, access}`: `access` is
+the caller's own limits. Devices log in as the owner, and no one else is ever sent that login, so
+Bluetooth device setup is the owner's alone for now.
+
+App side (`shared/ui/src/lib/home.ts`): MQTT topics use `home.id` while the MQTT login stays the
+account's own; LAN direct control is owner-only; the local-first copies (IndexedDB, SQLite) are kept
+per account *and* home, so joining or leaving starts from a full snapshot. Pages: **People**
+(`/people`: members, roles, limits, invite links) and the invite landing page (`/invite?token=…`,
+public: sign up or in, join, get the app).
 
 ### Users
 
