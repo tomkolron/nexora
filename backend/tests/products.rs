@@ -109,16 +109,24 @@ async fn a_unit_built_with_its_own_pins_is_laid_out_with_them() {
         let (status, body) = factory(&ctx, &app, json!({"model": "smart_socket", "mac": "AABBCCDDEE01", "pins": pins})).await;
         assert_eq!(status, 400, "{why}: {body}");
     }
-    let (status, body) =
-        factory(&ctx, &app, json!({"model": "smart_socket", "mac": "AABBCCDDEE01", "pins": {"power": 5, "led": 3}})).await;
+    let dimmer_low = json!({"model": "smart_dimmer", "mac": "AABBCCDDEE02", "active_low": {"level": true}});
+    assert_eq!(factory(&ctx, &app, dimmer_low).await.0, 400, "a dimmer has no polarity");
+    let (status, body) = factory(
+        &ctx,
+        &app,
+        json!({"model": "smart_socket", "mac": "AABBCCDDEE01", "pins": {"power": 5, "led": 3}, "active_low": {"power": true, "led": false}}),
+    )
+    .await;
     assert_eq!(status, 201, "{body}");
     assert_eq!(body["pins"], json!({"power": 5, "led": 3}));
+    assert_eq!(body["active_low"], json!({"power": true, "led": false}));
     let (status, added) = claim(&app, &ann, json!({"code": body["code"], "room_name": "Hall"})).await;
     assert_eq!(status, 201, "{added}");
     let room = added["room"]["id"].as_str().unwrap();
     let parts = components(&app, &ann, room).await;
     let cfg: Value = serde_json::from_str(parts[0]["config"].as_str().unwrap()).unwrap();
     assert_eq!(cfg["pin"], 5, "{cfg}");
+    assert_eq!(cfg["activeLow"], true, "{cfg}");
 }
 
 #[actix_web::test]

@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import NextLink from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
-  Blocks, Cpu, Download, House, LogOut, Settings, Sparkles, Timer, User, Users,
+  Blocks, Cpu, Download, Factory, House, LogOut, Settings, Sparkles, Timer, User, Users,
   type LucideIcon,
 } from 'lucide-react';
 import { T } from '../tokens';
@@ -105,7 +105,11 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
         <div style={{ width: 36, height: 4, borderRadius: 999, background: T.borderStrong, margin: '4px auto 12px' }} />
         <div style={{ fontSize: 13, fontWeight: 500, color: T.muted, padding: '0 4px 6px' }}>All pages</div>
         <nav style={{ display: 'flex', flexDirection: 'column' }}>
-          {navItems().filter(({ href }) => pageAllowed(user, href)).map(({ href, label, icon: Icon }) => {
+          {[
+            ...navItems(),
+            // Nexora's own admins: the factory panel (website only, like the sidebar's).
+            ...(user?.app_admin && !isNative() ? [{ href: '/admin/factory', label: 'Factory', icon: Factory }] : []),
+          ].filter(({ href }) => pageAllowed(user, href)).map(({ href, label, icon: Icon }) => {
             const active = pathname.startsWith(href);
             return (
               <NextLink

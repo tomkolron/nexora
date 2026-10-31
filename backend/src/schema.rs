@@ -380,6 +380,7 @@ diesel::table! {
         device_id -> Nullable<Text>,
         claimed_at -> Nullable<Timestamp>,
         pins -> Nullable<Text>,
+        active_low -> Nullable<Text>,
     }
 }
 

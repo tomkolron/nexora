@@ -42,6 +42,12 @@ using namespace nexora;
 #ifndef NEXORA_UNIT_LED_PIN
 #define NEXORA_UNIT_LED_PIN NEXORA_PRODUCT_LED_PIN
 #endif
+#ifndef NEXORA_UNIT_ACTIVE_LOW
+#define NEXORA_UNIT_ACTIVE_LOW NEXORA_PRODUCT_ACTIVE_LOW
+#endif
+#ifndef NEXORA_UNIT_LED_ACTIVE_LOW
+#define NEXORA_UNIT_LED_ACTIVE_LOW 1
+#endif
 #ifndef NEXORA_PRODUCT_ACTIVE_LOW
 #define NEXORA_PRODUCT_ACTIVE_LOW 0
 #endif
@@ -54,7 +60,7 @@ static const DeviceOptions OPTS = {
   .caCert     = NEXORA_ROOT_CAS,
   .otaPubKey  = NEXORA_PRODUCT_OTA_KEY,
   .statusLedPin = NEXORA_UNIT_LED_PIN,
-  .statusLedActiveLow = true,
+  .statusLedActiveLow = NEXORA_UNIT_LED_ACTIVE_LOW,
 };
 
 NexoraDevice dev(OPTS);
@@ -63,7 +69,7 @@ void setup() {
   if (strcmp(NEXORA_PRODUCT_TYPE, "dimmer") == 0) {
     dev.addDimmer(NEXORA_PRODUCT_KEY, NEXORA_UNIT_PIN);
   } else {
-    dev.addToggle(NEXORA_PRODUCT_KEY, NEXORA_UNIT_PIN, NEXORA_PRODUCT_ACTIVE_LOW);
+    dev.addToggle(NEXORA_PRODUCT_KEY, NEXORA_UNIT_PIN, NEXORA_UNIT_ACTIVE_LOW);
   }
   dev.begin();
 }

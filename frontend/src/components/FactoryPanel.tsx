@@ -18,6 +18,7 @@ type Model = {
   name: string;
   board: { id: string; label: string; chip: string; flash_baud: number; max_gpio: number; offsets: Record<'bootloader' | 'partitions' | 'app', string> };
   led_pin: number;
+  led_active_low: boolean;
   components: Part[];
 };
 type Unit = { serial: string; model: string; name: string; pins: Record<string, number>; code: string; setup_url: string; ble_name: string };
@@ -38,8 +39,10 @@ type SerialLike = { requestPort: () => Promise<unknown> };
 const serial = (): SerialLike | undefined =>
   typeof navigator !== 'undefined' ? (navigator as unknown as { serial?: SerialLike }).serial : undefined;
 
-async function firmwareFor(model: string, pins: Record<string, number>, onWait: () => void): Promise<Build> {
-  let build = (await api.post<Build>('/admin/firmware', { model, pins })).data;
+async function firmwareFor(
+  model: string, pins: Record<string, number>, activeLow: Record<string, boolean>, onWait: () => void,
+): Promise<Build> {
+  let build = (await api.post<Build>('/admin/firmware', { model, pins, active_low: activeLow })).data;
   while (build.status === 'building') {
     onWait();
     await sleep(3000);
@@ -58,6 +61,8 @@ export default function FactoryPanel() {
   const [missing, setMissing] = useState(false);
   const [modelId, setModelId] = useState('');
   const [pins, setPins] = useState<Record<string, string>>({});
+  // On = pin low, for on/off outputs and the status LED.
+  const [low, setLow] = useState<Record<string, boolean>>({});
   const [force, setForce] = useState(false);
   const [phase, setPhase] = useState<Phase>({ step: 'idle' });
   const [log, setLog] = useState<string[]>([]);
@@ -75,6 +80,9 @@ export default function FactoryPanel() {
     const defaults: Record<string, string> = { led: String(model.led_pin) };
     for (const c of model.components) defaults[c.key] = String(c.pin);
     setPins(defaults);
+    const lows: Record<string, boolean> = { led: model.led_active_low };
+    for (const c of model.components) if (c.type === 'toggle') lows[c.key] = c.active_low;
+    setLow(lows);
   }, [model]);
   useEffect(() => { logRef.current?.scrollTo(0, logRef.current.scrollHeight); }, [log]);
 
@@ -106,9 +114,9 @@ export default function FactoryPanel() {
     }
     try {
       setPhase({ step: 'building' });
-      say(`Firmware: ${model.name} with ${Object.entries(pinNumbers).map(([k, v]) => `${k}=GPIO${v}`).join(', ')}`);
+      say(`Firmware: ${model.name} with ${Object.entries(pinNumbers).map(([k, v]) => `${k}=GPIO${v}${low[k] ? ' (active low)' : ''}`).join(', ')}`);
       let waited = false;
-      const build = await firmwareFor(model.id, pinNumbers, () => {
+      const build = await firmwareFor(model.id, pinNumbers, low, () => {
         if (!waited) say('Building it on the server (a few minutes the first time for these pins)…');
         waited = true;
       });
@@ -153,7 +161,7 @@ export default function FactoryPanel() {
 
       // Registered only once it's flashed: a failed flash costs no code.
       setPhase({ step: 'registering' });
-      const unit = (await api.post<Unit>('/admin/units', { model: model.id, mac, pins: pinNumbers, force })).data;
+      const unit = (await api.post<Unit>('/admin/units', { model: model.id, mac, pins: pinNumbers, active_low: low, force })).data;
       say(`Registered ${unit.serial} as ${unit.ble_name}.`);
       const qr = await QRCode.toString(unit.setup_url, { type: 'svg', margin: 0, errorCorrectionLevel: 'M' });
       setPhase({ step: 'done', unit, qr });
@@ -212,13 +220,25 @@ export default function FactoryPanel() {
           </select>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 12 }}>
-          {[...model.components.map(c => ({ key: c.key, label: `${c.key} (${c.type})` })), { key: 'led', label: 'status LED' }].map(f => (
+          {[
+            ...model.components.map(c => ({ key: c.key, label: `${c.key} (${c.type})`, polarity: c.type === 'toggle' })),
+            { key: 'led', label: 'status LED', polarity: true },
+          ].map(f => (
             <div key={f.key} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <Label>{f.label} GPIO</Label>
               <TextInput
                 type="number" min={0} max={model.board.max_gpio} disabled={busy}
                 value={pins[f.key] ?? ''} onChange={e => setPins(p => ({ ...p, [f.key]: e.target.value }))}
               />
+              {f.polarity && (
+                <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, color: T.muted }}>
+                  <input
+                    type="checkbox" checked={Boolean(low[f.key])} disabled={busy}
+                    onChange={e => setLow(l => ({ ...l, [f.key]: e.target.checked }))}
+                  />
+                  Active low (on = pin low)
+                </label>
+              )}
             </div>
           ))}
         </div>
