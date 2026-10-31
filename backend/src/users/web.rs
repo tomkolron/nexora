@@ -620,13 +620,8 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
             } else {
                 crate::homes::db::access_rules(conn, &home.user.id).unwrap_or_default()
             };
-            // The MQTT login devices use (the owner's), for Bluetooth Wi-Fi
-            // setup. Only for those who may set up devices; admins can read it
-            // in firmware sketches anyway.
-            let device_login = home
-                .role
-                .can_manage()
-                .then(|| json!({ "user": owner.id, "secret": owner.mqtt_secret }));
+            // No device login here: devices log in as the owner, and only the
+            // owner's own app (its `mqtt_secret` below) holds that secret.
             let shared = !home.is_owner()
                 || crate::homes::db::has_members(conn, &home.home_id).unwrap_or(false);
             let user = &home.user;
@@ -671,7 +666,6 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
                     "shared": shared,
                     "restricted": !home.unrestricted(),
                     "access": access,
-                    "device_login": device_login,
                 },
             }))
         }

@@ -9,7 +9,7 @@ import { useRouter } from 'next/navigation';
 import { bleConnect, loadProvWifi, saveProvWifi, isBleAvailable, BleSession, SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR } from '@/lib/ble';
 import { isNative } from '@/lib/mobileSession';
 import { useGetUser, buildFirmware } from '@/lib/api';
-import { deviceLoginOf } from '@nexora/ui/lib/home';
+import { OWNER_ONLY_SETUP, deviceLoginOf } from '@nexora/ui/lib/home';
 import { useManagersOnly } from '@nexora/ui/lib/homeGuard';
 
 type Phase = 'idle' | 'scanning' | 'connected' | 'sending' | 'building' | 'done' | 'error';
@@ -49,6 +49,8 @@ export default function ProvisionPage() {
     const effectiveMqttUser = mqttUser || deviceLoginOf(user)?.user   || '';
     const effectiveMqttPass = mqttPass || deviceLoginOf(user)?.secret || '';
     try {
+      // Without a login the device would join Wi-Fi but never reach the home.
+      if (!effectiveMqttUser || !effectiveMqttPass) throw new Error(OWNER_ONLY_SETUP);
       await saveProvWifi(wifiSsid, wifiPass);
       await s.write(SSID_CHAR, wifiSsid,  true);
       await s.write(PASS_CHAR, wifiPass);

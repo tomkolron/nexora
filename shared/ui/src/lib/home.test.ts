@@ -6,7 +6,7 @@ import {
 
 const me = (home?: Partial<HomeInfo>) => ({
   id: 'kid', mqtt_secret: 'kid-secret',
-  home: home && { id: 'olivia', role: 'guest', owner_name: 'Olivia', shared: true, restricted: true, access: [], device_login: null, ...home } as HomeInfo,
+  home: home && { id: 'olivia', role: 'guest', owner_name: 'Olivia', shared: true, restricted: true, access: [], ...home } as HomeInfo,
 });
 
 describe('shared homes on the client', () => {
@@ -27,7 +27,7 @@ describe('shared homes on the client', () => {
     expect(lanSecretOf(me({ role: 'admin' }))).toBeUndefined();
     expect(lanSecretOf({ id: 'solo', mqtt_secret: 's' })).toBe('s');
     expect(deviceLoginOf(me({ role: 'guest' }))).toBeUndefined();
-    expect(deviceLoginOf(me({ role: 'admin', device_login: { user: 'olivia', secret: 'o' } }))).toEqual({ user: 'olivia', secret: 'o' });
+    expect(deviceLoginOf(me({ role: 'admin' }))).toBeUndefined();
     expect(deviceLoginOf({ id: 'solo', mqtt_secret: 's' })).toEqual({ user: 'solo', secret: 's' });
   });
 

@@ -17,8 +17,6 @@ export type HomeInfo = {
   /** This account has per-room / per-device limits. */
   restricted: boolean;
   access: AccessRule[];
-  /** The MQTT login devices use (the owner's); only for owners and admins. */
-  device_login: { user: string; secret: string } | null;
 };
 
 type WithHome = { id: string; mqtt_secret: string; home?: HomeInfo };
@@ -56,9 +54,13 @@ export const canAuthor = (user: WithHome | null | undefined) => roleOf(user) !==
 export const lanSecretOf = (user: WithHome | null | undefined) =>
   user && roleOf(user) === 'owner' ? user.mqtt_secret : undefined;
 
-/** MQTT login to give a device during Bluetooth setup. */
+/** MQTT login to give a device during Bluetooth setup. Devices log in as the
+ *  home's owner, and only the owner's app holds that secret: admins can't set
+ *  up devices over Bluetooth until each device has a login of its own. */
 export const deviceLoginOf = (user: WithHome | null | undefined) =>
-  !user ? undefined : user.home?.device_login ?? (roleOf(user) === 'owner' ? { user: user.id, secret: user.mqtt_secret } : undefined);
+  user && roleOf(user) === 'owner' ? { user: user.id, secret: user.mqtt_secret } : undefined;
+
+export const OWNER_ONLY_SETUP = 'Only the home’s owner can set up a device over Bluetooth for now.';
 
 function rule(user: WithHome | null | undefined, kind: AccessKind, id: string): AccessLevel | undefined {
   return user?.home?.access?.find(r => r.kind === kind && r.id === id)?.level;

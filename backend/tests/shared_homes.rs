@@ -304,7 +304,6 @@ async fn hidden_rooms_and_devices_disappear_for_that_member() {
     let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&kid), None).await;
     assert_eq!(me["home"]["restricted"], true);
     assert_eq!(me["home"]["access"].as_array().unwrap().len(), 3, "their own limits");
-    assert_eq!(me["home"]["device_login"], Value::Null, "guests can't set up devices");
     assert!(!me.to_string().contains(&owner.mqtt_secret));
     let (_, rooms) = send(&app, "GET", "/templates", As::Bearer(&kid), None).await;
     assert_eq!(ids(&rooms), vec![living.clone()]);
@@ -710,6 +709,9 @@ async fn sketches_never_show_the_device_secret() {
     let sketch_url = format!("/devices/{esp}/sketch");
     let (status, sketch) = send(&app, "GET", &sketch_url, As::Bearer(&admin), None).await;
     assert_eq!(status, 200, "{sketch}");
+    let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&admin), None).await;
+    assert!(me["home"].get("device_login").is_none(), "{me}");
+    assert!(!me.to_string().contains(&owner.mqtt_secret), "an admin's app never gets the device login");
     let source = sketch["source"].as_str().unwrap().to_string();
     assert!(source.contains(&owner.id), "the owner's home");
     assert!(source.contains(".mqttSecret = \"***\""), "{source}");

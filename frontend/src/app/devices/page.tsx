@@ -33,7 +33,7 @@ import {
   SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR,
 } from '@/lib/ble';
 import { isNative } from '@/lib/mobileSession';
-import { deviceLoginOf, homeIdOf } from '@nexora/ui/lib/home';
+import { OWNER_ONLY_SETUP, deviceLoginOf, homeIdOf } from '@nexora/ui/lib/home';
 import { useManagersOnly } from '@nexora/ui/lib/homeGuard';
 
 type ProvPhase = 'idle' | 'scanning' | 'connected' | 'sending' | 'done' | 'error';
@@ -204,7 +204,7 @@ export default function DevicesPage() {
       await session.write(DID_CHAR, provDevice.id);
       // Devices log in as the home's owner, whoever sets them up.
       const login = deviceLoginOf(user);
-      if (!login) throw new Error('Only the home’s owner or an admin can set up devices.');
+      if (!login) throw new Error(OWNER_ONLY_SETUP);
       await session.write(MUSR_CHAR, login.user);
       await session.write(MPAS_CHAR, login.secret);
       if (user.mqtt_broker) await session.write(BRKR_CHAR, user.mqtt_broker, true);
