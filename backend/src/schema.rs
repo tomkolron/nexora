@@ -279,6 +279,7 @@ diesel::table! {
         changed_at -> Nullable<Timestamp>,
         created_at -> Timestamp,
         updated_at -> Timestamp,
+        member_user_id -> Nullable<Text>,
     }
 }
 
@@ -308,6 +309,51 @@ diesel::joinable!(lan_neighbors -> users (user_id));
 diesel::joinable!(presence_scanners -> managed_devices (device_id));
 
 diesel::table! {
+    home_members (user_id) {
+        user_id -> Text,
+        home_id -> Text,
+        role -> Text,
+        invited_by -> Nullable<Text>,
+        created_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    member_access (user_id, subject_kind, subject_id) {
+        user_id -> Text,
+        subject_kind -> Text,
+        subject_id -> Text,
+        level -> Text,
+    }
+}
+
+diesel::table! {
+    invite_emails (id) {
+        id -> Integer,
+        home_id -> Text,
+        sent_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    home_invites (id) {
+        id -> Text,
+        home_id -> Text,
+        email -> Nullable<Text>,
+        role -> Text,
+        access_json -> Text,
+        token_hash -> Text,
+        created_by -> Text,
+        created_at -> Timestamp,
+        expires_at -> Timestamp,
+        accepted_at -> Nullable<Timestamp>,
+        accepted_by -> Nullable<Text>,
+        revoked_at -> Nullable<Timestamp>,
+    }
+}
+
+diesel::table! {
     email_codes (id) {
         id -> Text,
         email -> Text,
@@ -332,10 +378,14 @@ diesel::allow_tables_to_appear_in_same_query!(
     email_codes,
     firmware_builds,
     health_issues,
+    home_invites,
+    home_members,
     integration_devices,
     integrations,
+    invite_emails,
     lan_neighbors,
     managed_devices,
+    member_access,
     ota_events,
     presence_people,
     presence_scanners,

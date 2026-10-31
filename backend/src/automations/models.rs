@@ -62,6 +62,8 @@ pub struct Person {
     pub changed_at: Option<NaiveDateTime>,
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
+    /// The home member this phone belongs to ("when Dana gets home").
+    pub member_user_id: Option<String>,
 }
 
 /// API shape of a [`Person`]: timestamps as explicit UTC, so clients don't
@@ -75,6 +77,7 @@ pub struct PersonOut {
     pub last_seen_at: Option<DateTime<Utc>>,
     pub changed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+    pub member_user_id: Option<String>,
 }
 
 impl From<&Person> for PersonOut {
@@ -87,6 +90,7 @@ impl From<&Person> for PersonOut {
             last_seen_at: p.last_seen_at.map(|t| t.and_utc()),
             changed_at: p.changed_at.map(|t| t.and_utc()),
             created_at: p.created_at.and_utc(),
+            member_user_id: p.member_user_id.clone(),
         }
     }
 }

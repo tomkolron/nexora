@@ -8,16 +8,16 @@ use serde_json::{Value, json};
 use super::db::{self, AutomationFields};
 use super::engine::{publish_scanner_config, request_sweep, reschedule_user};
 use super::execute::{run_actions, target_ok};
-use super::models::{Automation, AutomationInput, AutomationRow, PersonOut, Trigger};
+use super::models::{Action, Automation, AutomationInput, AutomationRow, PersonOut, Target, Trigger};
 use super::presence::{clamp_away_minutes, is_private_mac, normalize_mac};
 use super::schedule::{next_fire, parse_tz};
 use crate::db::{DbPool, db_conn};
-use crate::users::require_auth;
+use crate::homes::{HomeCtx, Level, NOT_ALLOWED_DEVICE, forbidden, require_home};
 
 macro_rules! auth {
     ($req:expr, $conn:expr) => {
-        match require_auth(&$req, $conn) {
-            Ok(u) => u,
+        match require_home(&$req, $conn) {
+            Ok(h) => h,
             Err(r) => return r,
         }
     };
@@ -38,7 +38,8 @@ fn to_json(row: &AutomationRow) -> Option<Value> {
 
 /// Checks an input against the database (people and devices it names) and
 /// turns it into the stored fields.
-fn prepare<'a>(conn: &mut SqliteConnection, user_id: &str, body: &'a AutomationInput) -> Result<AutomationFields<'a>, HttpResponse> {
+fn prepare<'a>(conn: &mut SqliteConnection, home: &HomeCtx, body: &'a AutomationInput) -> Result<AutomationFields<'a>, HttpResponse> {
+    let user_id = home.home_id.as_str();
     let now = Utc::now();
     body.validate(now).map_err(bad)?;
     let people = db::list_people(conn, user_id).map_err(internal)?;
@@ -51,6 +52,9 @@ fn prepare<'a>(conn: &mut SqliteConnection, user_id: &str, body: &'a AutomationI
         if !target_ok(conn, user_id, a).map_err(internal)? {
             return Err(bad("one of the devices can't be found or can't be switched on and off"));
         }
+    }
+    if !controls_all(conn, home, &body.actions).map_err(internal)? {
+        return Err(forbidden(NOT_ALLOWED_DEVICE));
     }
     let tz = parse_tz(&db::user_timezone(conn, user_id).map_err(internal)?);
     let next = match &body.trigger {
@@ -71,12 +75,58 @@ fn prepare<'a>(conn: &mut SqliteConnection, user_id: &str, body: &'a AutomationI
     })
 }
 
+/// Whether `home`'s user may drive every device these actions switch. An
+/// automation runs with the home's rights, so a member must not be able to
+/// create, change, run, pause or delete one that reaches past their limits.
+fn controls_all(conn: &mut SqliteConnection, home: &HomeCtx, actions: &[Action]) -> diesel::QueryResult<bool> {
+    let Some(topo) = home.topology(conn)? else {
+        return Ok(true);
+    };
+    for a in actions {
+        let level = match &a.target {
+            Target::Component { id } => match crate::templates::db::get_component_for_user(conn, id, &home.home_id)? {
+                Some(c) => home.component_level(&topo, &c.template_id, &c.config),
+                None => Level::None,
+            },
+            Target::IntegrationDevice { id } => home.integration_device_level(id, topo.room_of_integration_device(id)),
+        };
+        if level != Level::Control {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// For changes to an existing automation: the caller may author automations
+/// and controls everything it switches.
+fn may_change(conn: &mut SqliteConnection, home: &HomeCtx, id: &str) -> Result<(), HttpResponse> {
+    home.require_author()?;
+    let row = match db::get_automation(conn, id, &home.home_id) {
+        Ok(Some(r)) => r,
+        Ok(None) => return Err(HttpResponse::NotFound().finish()),
+        Err(e) => return Err(internal(e)),
+    };
+    let actions = Automation::from_row(&row).map(|a| a.actions).unwrap_or_default();
+    if !controls_all(conn, home, &actions).map_err(internal)? {
+        return Err(forbidden(NOT_ALLOWED_DEVICE));
+    }
+    Ok(())
+}
+
+macro_rules! check {
+    ($e:expr) => {
+        if let Err(r) = $e {
+            return r;
+        }
+    };
+}
+
 // ── Automations ───────────────────────────────────────────────────────────────
 
 pub async fn list_automations_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = auth!(req, conn);
-    match db::list_automations(conn, &user.id) {
+    let home = auth!(req, conn);
+    match db::list_automations(conn, &home.home_id) {
         Ok(rows) => HttpResponse::Ok().json(rows.iter().filter_map(to_json).collect::<Vec<_>>()),
         Err(e) => internal(e),
     }
@@ -88,12 +138,13 @@ pub async fn create_automation_api(
     body: web::Json<AutomationInput>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = auth!(req, conn);
-    let fields = match prepare(conn, &user.id, &body) {
+    let home = auth!(req, conn);
+    check!(home.require_author());
+    let fields = match prepare(conn, &home, &body) {
         Ok(f) => f,
         Err(r) => return r,
     };
-    match db::create_automation(conn, &user.id, fields) {
+    match db::create_automation(conn, &home.home_id, fields) {
         Ok(row) => HttpResponse::Created().json(to_json(&row)),
         Err(e) => internal(e),
     }
@@ -106,15 +157,16 @@ pub async fn update_automation_api(
     body: web::Json<AutomationInput>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = auth!(req, conn);
+    let home = auth!(req, conn);
     let id = path.into_inner();
-    let fields = match prepare(conn, &user.id, &body) {
+    check!(may_change(conn, &home, &id));
+    let fields = match prepare(conn, &home, &body) {
         Ok(f) => f,
         Err(r) => return r,
     };
-    match db::update_automation(conn, &id, &user.id, fields) {
+    match db::update_automation(conn, &id, &home.home_id, fields) {
         Ok(0) => HttpResponse::NotFound().finish(),
-        Ok(_) => match db::get_automation(conn, &id, &user.id) {
+        Ok(_) => match db::get_automation(conn, &id, &home.home_id) {
             Ok(Some(row)) => HttpResponse::Ok().json(to_json(&row)),
             Ok(None) => HttpResponse::NotFound().finish(),
             Err(e) => internal(e),
@@ -137,9 +189,10 @@ pub async fn set_automation_enabled_api(
     body: web::Json<EnabledBody>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = auth!(req, conn);
+    let home = auth!(req, conn);
     let id = path.into_inner();
-    let row = match db::get_automation(conn, &id, &user.id) {
+    check!(may_change(conn, &home, &id));
+    let row = match db::get_automation(conn, &id, &home.home_id) {
         Ok(Some(r)) => r,
         Ok(None) => return HttpResponse::NotFound().finish(),
         Err(e) => return internal(e),
@@ -148,7 +201,7 @@ pub async fn set_automation_enabled_api(
         return bad("this automation can't be read; delete and recreate it");
     };
     let next = if body.enabled {
-        let tz = match db::user_timezone(conn, &user.id) {
+        let tz = match db::user_timezone(conn, &home.home_id) {
             Ok(t) => parse_tz(&t),
             Err(e) => return internal(e),
         };
@@ -160,8 +213,8 @@ pub async fn set_automation_enabled_api(
     } else {
         None
     };
-    match db::set_enabled(conn, &id, &user.id, body.enabled, next.map(|t| t.naive_utc())) {
-        Ok(_) => match db::get_automation(conn, &id, &user.id) {
+    match db::set_enabled(conn, &id, &home.home_id, body.enabled, next.map(|t| t.naive_utc())) {
+        Ok(_) => match db::get_automation(conn, &id, &home.home_id) {
             Ok(Some(row)) => HttpResponse::Ok().json(to_json(&row)),
             Ok(None) => HttpResponse::NotFound().finish(),
             Err(e) => internal(e),
@@ -179,8 +232,10 @@ pub async fn run_automation_api(
 ) -> HttpResponse {
     let (user_id, actions) = {
         let conn = &mut db_conn!(pool);
-        let user = auth!(req, conn);
-        let row = match db::get_automation(conn, &path.into_inner(), &user.id) {
+        let home = auth!(req, conn);
+        let id = path.into_inner();
+        check!(may_change(conn, &home, &id));
+        let row = match db::get_automation(conn, &id, &home.home_id) {
             Ok(Some(r)) => r,
             Ok(None) => return HttpResponse::NotFound().finish(),
             Err(e) => return internal(e),
@@ -188,7 +243,7 @@ pub async fn run_automation_api(
         let Some(a) = Automation::from_row(&row) else {
             return bad("this automation can't be read");
         };
-        (user.id, a.actions)
+        (home.home_id, a.actions)
     };
     let sent = run_actions(&pool, &mqtt, &user_id, &actions).await;
     HttpResponse::Ok().json(json!({ "sent": sent, "total": actions.len() }))
@@ -196,8 +251,10 @@ pub async fn run_automation_api(
 
 pub async fn delete_automation_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = auth!(req, conn);
-    match db::delete_automation(conn, &path.into_inner(), &user.id) {
+    let home = auth!(req, conn);
+    let id = path.into_inner();
+    check!(may_change(conn, &home, &id));
+    match db::delete_automation(conn, &id, &home.home_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => HttpResponse::NoContent().finish(),
         Err(e) => internal(e),
@@ -212,12 +269,12 @@ fn parse_ids(raw: &str) -> Vec<String> {
 
 pub async fn get_settings_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = auth!(req, conn);
-    let reports = match db::scanner_reports(conn, &user.id) {
+    let home = auth!(req, conn);
+    let reports = match db::scanner_reports(conn, &home.home_id) {
         Ok(r) => r,
         Err(e) => return internal(e),
     };
-    match db::get_settings(conn, &user.id) {
+    match db::get_settings(conn, &home.home_id) {
         Ok(s) => HttpResponse::Ok().json(json!({
             "timezone": s.as_ref().and_then(|s| s.timezone.as_deref()).unwrap_or("UTC"),
             // False until a client has chosen one, so the app knows to send
@@ -249,8 +306,9 @@ pub async fn put_settings_api(
 ) -> HttpResponse {
     let (user_id, started, stopped) = {
         let conn = &mut db_conn!(pool);
-        let user = auth!(req, conn);
-        let current = match db::get_settings(conn, &user.id) {
+        let home = auth!(req, conn);
+        check!(home.require_manage());
+        let current = match db::get_settings(conn, &home.home_id) {
             Ok(s) => s,
             Err(e) => return internal(e),
         };
@@ -270,7 +328,7 @@ pub async fn put_settings_api(
             Some(ids) => {
                 let mut out = Vec::new();
                 for id in ids {
-                    match crate::templates::db::get_managed_device(conn, id, &user.id) {
+                    match crate::templates::db::get_managed_device(conn, id, &home.home_id) {
                         Ok(Some(_)) if !out.contains(id) => out.push(id.clone()),
                         Ok(Some(_)) => {}
                         Ok(None) => return bad("unknown scanner device"),
@@ -281,17 +339,17 @@ pub async fn put_settings_api(
             }
         };
         let tz_changed = current.as_ref().and_then(|s| s.timezone.clone()) != tz;
-        if let Err(e) = db::upsert_settings(conn, &user.id, tz.as_deref(), away, &serde_json::to_string(&new_ids).unwrap_or_default()) {
+        if let Err(e) = db::upsert_settings(conn, &home.home_id, tz.as_deref(), away, &serde_json::to_string(&new_ids).unwrap_or_default()) {
             return internal(e);
         }
         if tz_changed {
-            if let Err(e) = reschedule_user(conn, &user.id, Utc::now()) {
+            if let Err(e) = reschedule_user(conn, &home.home_id, Utc::now()) {
                 return internal(e);
             }
         }
         let started: Vec<String> = new_ids.iter().filter(|i| !old_ids.contains(i)).cloned().collect();
         let stopped: Vec<String> = old_ids.iter().filter(|i| !new_ids.contains(i)).cloned().collect();
-        (user.id, started, stopped)
+        (home.home_id, started, stopped)
     };
     for d in &started {
         publish_scanner_config(&mqtt, &user_id, d, true).await;
@@ -308,6 +366,53 @@ pub async fn put_settings_api(
 pub struct PersonBody {
     pub name: String,
     pub mac: String,
+    /// The home member (or owner) this phone belongs to, if any.
+    #[serde(default)]
+    pub member_user_id: Option<String>,
+}
+
+/// The member a person is linked to, checked to be the owner or a member of
+/// this home.
+fn person_member(conn: &mut SqliteConnection, home: &HomeCtx, body: &PersonBody) -> Result<Option<String>, HttpResponse> {
+    let Some(uid) = body.member_user_id.as_deref().map(str::trim).filter(|u| !u.is_empty()) else {
+        return Ok(None);
+    };
+    let in_home = uid == home.home_id
+        || crate::homes::db::membership(conn, uid).map_err(internal)?.is_some_and(|m| m.home_id == home.home_id);
+    if !in_home {
+        return Err(bad("that person isn't part of this home"));
+    }
+    Ok(Some(uid.to_string()))
+}
+
+/// Members manage only their own phone: someone else's phone is what the
+/// owner's "when Olivia gets home" automations run on, with the home's rights.
+/// `existing` is the person being changed (None when adding one), `member`
+/// who it will be linked to afterwards (None when deleting).
+fn may_edit_person(
+    conn: &mut SqliteConnection,
+    home: &HomeCtx,
+    existing: Option<&str>,
+    member: Option<Option<&str>>,
+) -> Result<(), HttpResponse> {
+    if home.role.can_manage() {
+        return Ok(());
+    }
+    let me = home.user.id.as_str();
+    let forbidden = || crate::homes::forbidden("You can only add or change your own phone. Ask the owner or an admin.");
+    if let Some(id) = existing {
+        let people = db::list_people(conn, &home.home_id).map_err(internal)?;
+        let Some(p) = people.iter().find(|p| p.id == id) else {
+            return Err(HttpResponse::NotFound().finish());
+        };
+        if p.member_user_id.as_deref() != Some(me) {
+            return Err(forbidden());
+        }
+    }
+    match member {
+        Some(m) if m != Some(me) => Err(forbidden()),
+        _ => Ok(()),
+    }
 }
 
 impl PersonBody {
@@ -330,8 +435,8 @@ fn is_unique_violation(e: &diesel::result::Error) -> bool {
 
 pub async fn list_people_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = auth!(req, conn);
-    match db::list_people(conn, &user.id) {
+    let home = auth!(req, conn);
+    match db::list_people(conn, &home.home_id) {
         Ok(people) => HttpResponse::Ok().json(people.iter().map(PersonOut::from).collect::<Vec<_>>()),
         Err(e) => internal(e),
     }
@@ -339,13 +444,29 @@ pub async fn list_people_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpR
 
 pub async fn create_person_api(pool: web::Data<DbPool>, req: HttpRequest, body: web::Json<PersonBody>) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = auth!(req, conn);
+    let home = auth!(req, conn);
+    check!(home.require_author());
     let (name, mac) = match body.checked() {
         Ok(v) => v,
         Err(r) => return r,
     };
-    match db::create_person(conn, &user.id, &name, &mac) {
-        Ok(p) => HttpResponse::Created().json(PersonOut::from(&p)),
+    let member = match person_member(conn, &home, &body) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    if let Err(r) = may_edit_person(conn, &home, None, Some(member.as_deref())) {
+        return r;
+    }
+    match db::create_person(conn, &home.home_id, &name, &mac) {
+        Ok(mut p) => {
+            if member.is_some() {
+                if let Err(e) = db::set_person_member(conn, &p.id, &home.home_id, member.as_deref()) {
+                    return internal(e);
+                }
+                p.member_user_id = member;
+            }
+            HttpResponse::Created().json(PersonOut::from(&p))
+        }
         Err(e) if is_unique_violation(&e) => bad("that phone is already registered"),
         Err(e) => internal(e),
     }
@@ -358,14 +479,26 @@ pub async fn update_person_api(
     body: web::Json<PersonBody>,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = auth!(req, conn);
+    let home = auth!(req, conn);
+    check!(home.require_author());
     let (name, mac) = match body.checked() {
         Ok(v) => v,
         Err(r) => return r,
     };
-    match db::update_person(conn, &path.into_inner(), &user.id, &name, &mac) {
+    let member = match person_member(conn, &home, &body) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    let id = path.into_inner();
+    if let Err(r) = may_edit_person(conn, &home, Some(&id), Some(member.as_deref())) {
+        return r;
+    }
+    match db::update_person(conn, &id, &home.home_id, &name, &mac) {
         Ok(0) => HttpResponse::NotFound().finish(),
-        Ok(_) => HttpResponse::NoContent().finish(),
+        Ok(_) => match db::set_person_member(conn, &id, &home.home_id, member.as_deref()) {
+            Ok(_) => HttpResponse::NoContent().finish(),
+            Err(e) => internal(e),
+        },
         Err(e) if is_unique_violation(&e) => bad("that phone is already registered"),
         Err(e) => internal(e),
     }
@@ -373,8 +506,13 @@ pub async fn update_person_api(
 
 pub async fn delete_person_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = auth!(req, conn);
-    match db::delete_person(conn, &path.into_inner(), &user.id) {
+    let home = auth!(req, conn);
+    check!(home.require_author());
+    let id = path.into_inner();
+    if let Err(r) = may_edit_person(conn, &home, Some(&id), None) {
+        return r;
+    }
+    match db::delete_person(conn, &id, &home.home_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => HttpResponse::NoContent().finish(),
         Err(e) => internal(e),
@@ -385,9 +523,9 @@ pub async fn delete_person_api(pool: web::Data<DbPool>, req: HttpRequest, path: 
 /// list. `private` flags randomised addresses, which is what a phone uses.
 pub async fn list_neighbors_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let user = auth!(req, conn);
+    let home = auth!(req, conn);
     let since = (Utc::now() - Duration::minutes(30)).naive_utc();
-    match db::recent_neighbors(conn, &user.id, since) {
+    match db::recent_neighbors(conn, &home.home_id, since) {
         Ok(rows) => HttpResponse::Ok().json(
             rows.iter()
                 .map(|n| {
@@ -466,9 +604,9 @@ pub async fn locate_api(
     let Some(ip) = lan_ip(&body.ip) else { return bad("not a home-network IPv4 address") };
     let (user_id, found) = {
         let conn = &mut db_conn!(pool);
-        let user = auth!(req, conn);
-        match db::neighbor_at_ip(conn, &user.id, &ip, (Utc::now() - ip_window()).naive_utc()) {
-            Ok(n) => (user.id, n),
+        let home = auth!(req, conn);
+        match db::neighbor_at_ip(conn, &home.home_id, &ip, (Utc::now() - ip_window()).naive_utc()) {
+            Ok(n) => (home.home_id, n),
             Err(e) => return internal(e),
         }
     };
@@ -495,15 +633,20 @@ pub async fn this_phone_api(
     let person_id = path.into_inner();
     let (user_id, out) = {
         let conn = &mut db_conn!(pool);
-        let user = auth!(req, conn);
-        let people = match db::list_people(conn, &user.id) {
+        let home = auth!(req, conn);
+        let people = match db::list_people(conn, &home.home_id) {
             Ok(p) => p,
             Err(e) => return internal(e),
         };
         let Some(me) = people.iter().find(|p| p.id == person_id) else {
             return HttpResponse::NotFound().finish();
         };
-        let found = match db::neighbor_at_ip(conn, &user.id, &ip, (Utc::now() - ip_window()).naive_utc()) {
+        // It can move the person's phone: only for the owner and admins, or
+        // that person themselves.
+        if !home.role.can_manage() && me.member_user_id.as_deref() != Some(home.user.id.as_str()) {
+            return crate::homes::forbidden("You can only update your own phone.");
+        }
+        let found = match db::neighbor_at_ip(conn, &home.home_id, &ip, (Utc::now() - ip_window()).naive_utc()) {
             Ok(n) => n,
             Err(e) => return internal(e),
         };
@@ -518,7 +661,7 @@ pub async fn this_phone_api(
             Some(n) if !looks_like_rotation(me, &n, &people, now) => {
                 json!({ "mac": me.mac, "changed": false, "found": true })
             }
-            Some(n) => match db::update_person(conn, &me.id, &user.id, &me.name, &n.mac) {
+            Some(n) => match db::update_person(conn, &me.id, &home.home_id, &me.name, &n.mac) {
                 Ok(_) => {
                     log::info!("[presence] {} now answers as {} (was {})", me.name, n.mac, me.mac);
                     json!({ "mac": n.mac, "changed": true, "found": true })
@@ -526,7 +669,7 @@ pub async fn this_phone_api(
                 Err(e) => return internal(e),
             },
         };
-        (user.id, out)
+        (home.home_id, out)
     };
     if out["found"] == json!(false) {
         sweep_for(&pool, &mqtt, &user_id).await;

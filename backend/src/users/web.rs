@@ -606,8 +606,22 @@ pub async fn exchange_code(
 
 pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    match require_auth(&req, conn) {
-        Ok(user) => {
+    match crate::homes::require_home(&req, conn) {
+        Ok(home) => {
+            let owner_name = if home.is_owner() {
+                home.user.name.clone()
+            } else {
+                match crate::homes::db::get_user(conn, &home.home_id) {
+                    Ok(owner) => owner.map(|o| o.name).unwrap_or_default(),
+                    Err(e) => {
+                        log::error!("[users] home owner lookup failed: {e}");
+                        return HttpResponse::InternalServerError().finish();
+                    }
+                }
+            };
+            let shared = !home.is_owner()
+                || crate::homes::db::has_members(conn, &home.home_id).unwrap_or(false);
+            let user = &home.user;
             let broker = std::env::var("NEXORA_DEVICE_BROKER")
                 .unwrap_or_else(|_| crate::defaults::DEVICE_BROKER.to_string());
             let port: u16 = std::env::var("NEXORA_DEVICE_MQTT_PORT")
@@ -639,6 +653,16 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
                 "mqtt_port": port,
                 "mqtt_tls": tls,
                 "mqtt_url": mqtt_url,
+                // The home this account uses: its own (role "owner"), or the
+                // one it was invited to. MQTT topics are `home/{home.id}/…`;
+                // the MQTT login stays `id` + `mqtt_secret`.
+                "home": {
+                    "id": home.home_id,
+                    "role": home.role,
+                    "owner_name": owner_name,
+                    "shared": shared,
+                    "restricted": !home.unrestricted(),
+                },
             }))
         }
         Err(r) => r,
