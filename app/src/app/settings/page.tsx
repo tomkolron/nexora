@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
 import { useIsWide } from '@/hooks/useIsWide';
@@ -7,6 +7,14 @@ import {
   checkForUpdates, formatBytes, getAutoCheck, installUpdate, loadCurrentVersion, retryUpdate,
   setAutoCheck, useAppUpdate,
 } from '@/lib/appUpdate';
+import {
+  DeviceDashboard, getDeviceDashboard, listDevices, listTemplates, sortRoomDevices, Template, useGetUser,
+} from '@/lib/api';
+import { buildCatalog } from '@/lib/commands';
+import {
+  WIDGET_MAX_LIGHTS, WidgetLight, isWidgetLight, loadWidgetLights, saveWidgetLights, toWidgetLight,
+  widgetSupported,
+} from '@/lib/homeWidget';
 
 const labelStyle: React.CSSProperties = {
   fontSize: 11, fontWeight: 600, letterSpacing: '0.06em', color: '#6a6775',
@@ -137,8 +145,148 @@ function UpdatesCard() {
   );
 }
 
+/** Android only: which lights the home-screen widget shows, in its order. */
+function WidgetCard() {
+  const { user } = useGetUser();
+  const [rooms, setRooms] = useState<Template[]>([]);
+  const [dashboards, setDashboards] = useState<Record<string, DeviceDashboard>>({});
+  const [roomDevices, setRoomDevices] = useState<Record<string, Awaited<ReturnType<typeof listDevices>>>>({});
+  const [picked, setPicked] = useState<WidgetLight[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!user) return;
+    let live = true;
+    Promise.all([listTemplates(), listDevices(), loadWidgetLights()])
+      .then(async ([tmpls, devices, saved]) => {
+        const sorted = sortRoomDevices(devices);
+        const byRoom: Record<string, typeof sorted> = {};
+        sorted.forEach(d => { if (d.template_id) (byRoom[d.template_id] ??= []).push(d); });
+        const boards: Record<string, DeviceDashboard> = {};
+        const results = await Promise.allSettled(sorted.map(d => getDeviceDashboard(d.id)));
+        results.forEach(r => {
+          const tid = r.status === 'fulfilled' ? r.value.device.template_id : null;
+          if (r.status === 'fulfilled' && tid && !boards[tid]) boards[tid] = r.value;
+        });
+        if (!live) return;
+        setRooms(tmpls);
+        setRoomDevices(byRoom);
+        setDashboards(boards);
+        setPicked(saved);
+      })
+      .catch(() => { if (live) setError("Couldn't load your lights."); })
+      .finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [user]);
+
+  const catalog = useMemo(
+    () => buildCatalog(rooms, dashboards, roomDevices)
+      .map(r => ({ ...r, devices: r.devices.filter(isWidgetLight) }))
+      .filter(r => r.devices.length > 0),
+    [rooms, dashboards, roomDevices],
+  );
+
+  // Names, rooms and devices change in the app; the widget gets the fresh ones.
+  useEffect(() => {
+    if (loading || catalog.length === 0 || picked.length === 0) return;
+    const current = new Map(catalog.flatMap(r => r.devices).map(d => [d.key, toWidgetLight(d)]));
+    const fresh = picked.map(p => current.get(p.id) ?? p);
+    if (JSON.stringify(fresh) !== JSON.stringify(picked)) void update(fresh);
+  }, [loading, catalog]);
+
+  const update = async (next: WidgetLight[]) => {
+    setPicked(next);
+    try {
+      await saveWidgetLights(next);
+      setError('');
+    } catch {
+      setError("Couldn't save. Try again.");
+    }
+  };
+
+  const pickedIds = new Set(picked.map(p => p.id));
+  const full = picked.length >= WIDGET_MAX_LIGHTS;
+  const move = (i: number, by: number) => {
+    const next = [...picked];
+    const [item] = next.splice(i, 1);
+    next.splice(i + by, 0, item);
+    void update(next);
+  };
+
+  const row: React.CSSProperties = {
+    display: 'flex', alignItems: 'center', gap: 10, padding: '9px 0', borderTop: '1px solid #27262d',
+  };
+  const iconBtn: React.CSSProperties = { ...ghostBtn, padding: '4px 9px' };
+
+  return (
+    <div style={card}>
+      <span style={{ fontSize: 14, fontWeight: 600, color: '#fff' }}>Home-screen widget</span>
+      <p style={{ fontSize: 12, margin: '3px 0 12px', color: '#6a6775' }}>
+        Pick up to {WIDGET_MAX_LIGHTS} lights to switch from your home screen. At home they switch over your
+        Wi-Fi; anywhere else, through the cloud. Add the widget by long-pressing your home screen and choosing
+        Widgets → Nexora.
+      </p>
+
+      {loading ? (
+        <p style={{ fontSize: 12, color: '#6a6775', margin: 0 }}>Loading your lights…</p>
+      ) : (
+        <>
+          {picked.map((p, i) => (
+            <div key={p.id} style={row}>
+              <span style={{ width: 18, fontSize: 12, fontWeight: 600, color: '#b197fc' }}>{i + 1}</span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13, color: '#e6e4ec' }}>{p.name}</div>
+                <div style={{ fontSize: 11, color: '#6a6775' }}>{p.room}</div>
+              </div>
+              <button type="button" style={{ ...iconBtn, opacity: i === 0 ? 0.4 : 1 }} disabled={i === 0}
+                aria-label={`Move ${p.name} up`} onClick={() => move(i, -1)}>↑</button>
+              <button type="button" style={iconBtn} aria-label={`Remove ${p.name}`}
+                onClick={() => void update(picked.filter(x => x.id !== p.id))}>✕</button>
+            </div>
+          ))}
+          {picked.length === 0 && (
+            <p style={{ fontSize: 12, color: '#938f9e', margin: '0 0 8px' }}>No lights on the widget yet.</p>
+          )}
+
+          {catalog.length === 0 ? (
+            <p style={{ fontSize: 12, color: '#6a6775', margin: '12px 0 0' }}>
+              No lights yet. Add a light or dimmer to a room first.
+            </p>
+          ) : catalog.map(r => {
+            const left = r.devices.filter(d => !pickedIds.has(d.key));
+            if (left.length === 0) return null;
+            return (
+              <div key={r.roomId} style={{ marginTop: 14 }}>
+                <p style={{ ...labelStyle, marginBottom: 2 }}>{r.roomName.toUpperCase()}</p>
+                {left.map(d => (
+                  <div key={d.key} style={row}>
+                    <span style={{ flex: 1, fontSize: 13, color: '#c4c1cc' }}>{d.name}</span>
+                    <button type="button" style={{ ...ghostBtn, opacity: full ? 0.5 : 1 }} disabled={full}
+                      onClick={() => void update([...picked, toWidgetLight(d)])}>
+                      Add
+                    </button>
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+          {full && (
+            <p style={{ fontSize: 12, color: '#938f9e', margin: '10px 0 0' }}>
+              The widget is full. Remove a light to add another.
+            </p>
+          )}
+        </>
+      )}
+      {error && <p style={{ fontSize: 12, color: '#f08a7a', margin: '10px 0 0' }}>{error}</p>}
+    </div>
+  );
+}
+
 export default function SettingsPage() {
   const isWide = useIsWide();
+  const [showWidget, setShowWidget] = useState(false);
+  useEffect(() => { setShowWidget(widgetSupported()); }, []);
 
   return (
     <div
@@ -162,6 +310,13 @@ export default function SettingsPage() {
           <div style={{ marginBottom: 24 }}>
             <h1 style={{ fontSize: isWide ? 22 : 19, fontWeight: 600, color: '#fff', margin: '0 0 4px' }}>Settings</h1>
           </div>
+
+          {showWidget && (
+            <>
+              <p style={labelStyle}>HOME SCREEN</p>
+              <div style={{ marginBottom: 24 }}><WidgetCard /></div>
+            </>
+          )}
 
           <p style={labelStyle}>APP</p>
           <UpdatesCard />

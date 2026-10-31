@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
+import { setWidgetEndpoint } from '@/lib/homeWidget';
 
 export interface LanDevice {
   deviceId: string;
@@ -35,6 +36,7 @@ export function useLocalDevices(userId: string | undefined, mqttSecret: string |
       unlisteners.push(
         await listen<LanDevice>('lan://device-found', (e) => {
           if (!mounted) return;
+          setWidgetEndpoint(e.payload.deviceId, e.payload.ip, e.payload.port);
           setDevices((prev) => {
             const next = new Map(prev);
             next.set(e.payload.deviceId, e.payload);

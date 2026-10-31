@@ -5,6 +5,7 @@
 
 import { configureSession } from '@nexora/ui';
 import { load } from '@tauri-apps/plugin-store';
+import { clearWidget, setWidgetToken } from '@/lib/homeWidget';
 
 const STORE_FILE = 'nexora-session.json';
 const TOKEN_KEY = 'nexora_session_token';
@@ -32,6 +33,7 @@ export async function storeSessionToken(token: string): Promise<void> {
   const store = await getStore();
   await store.set(TOKEN_KEY, token);
   await store.save();
+  void setWidgetToken(token);
 }
 
 export async function getSessionToken(): Promise<string | null> {
@@ -47,6 +49,7 @@ export async function clearSessionToken(): Promise<void> {
   const store = await getStore();
   await store.delete(TOKEN_KEY);
   await store.save();
+  void clearWidget();
 }
 
 export async function saveProvWifi(ssid: string, pass: string): Promise<void> {

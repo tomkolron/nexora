@@ -13,7 +13,8 @@ import {
   GOOGLE_LINK_CODE_PREFIX, GOOGLE_LINK_RESULT_EVENT, SIGNED_IN_EVENT, completeGoogleLink, takeReturnPath,
 } from '@nexora/ui/lib/auth';
 import { useMqtt } from '@/hooks/useMqtt';
-import { homeIdOf, rememberHomeId, rememberedHomeId } from '@nexora/ui/lib/home';
+import { homeIdOf, lanSecretOf, rememberHomeId, rememberedHomeId } from '@nexora/ui/lib/home';
+import { setWidgetAccount, setWidgetToken } from '@/lib/homeWidget';
 import { currentHomeId } from '@/lib/localMutations';
 
 // Wire up local-first mutation adapter once at module load.
@@ -185,6 +186,18 @@ function TauriSyncEventListener({ runSyncRef }: { runSyncRef: MutableRefObject<(
     rememberHomeId(user.id, home);
     runSyncRef.current?.('home-changed');
   }, [user, runSyncRef]);
+
+  // The home-screen widget acts for whoever is signed in here. The token is
+  // handed over on every sign-in too (mobileSession.ts); this covers sessions
+  // from before the widget existed.
+  const homeId = homeIdOf(user);
+  const lanSecret = lanSecretOf(user) ?? null;
+  useEffect(() => {
+    if (!homeId) return;
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL;
+    if (apiUrl) void setWidgetAccount({ apiUrl, homeId, lanSecret });
+    void getSessionToken().then(token => { if (token) void setWidgetToken(token); });
+  }, [homeId, lanSecret]);
 
   useEffect(() => {
     if (!user) return;
