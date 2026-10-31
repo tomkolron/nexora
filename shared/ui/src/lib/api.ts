@@ -37,6 +37,8 @@ export type User = {
   name: string;
   email: string;
   profile_picture: string | null;
+  /** Runs Nexora itself (NEXORA_APP_ADMINS): sees the factory panel. */
+  app_admin?: boolean;
   mqtt_secret: string;
   /** Index of the "Custom commands" block in the home layout (among rooms). */
   home_commands_position: number;
