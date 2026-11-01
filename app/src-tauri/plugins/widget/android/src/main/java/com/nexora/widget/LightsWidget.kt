@@ -68,6 +68,10 @@ class LightsWidget : AppWidgetProvider() {
             R.id.nexora_widget_name0, R.id.nexora_widget_name1, R.id.nexora_widget_name2,
             R.id.nexora_widget_name3, R.id.nexora_widget_name4, R.id.nexora_widget_name5,
         )
+        private val ICONS = intArrayOf(
+            R.id.nexora_widget_icon0, R.id.nexora_widget_icon1, R.id.nexora_widget_icon2,
+            R.id.nexora_widget_icon3, R.id.nexora_widget_icon4, R.id.nexora_widget_icon5,
+        )
         private val DETAILS = intArrayOf(
             R.id.nexora_widget_detail0, R.id.nexora_widget_detail1, R.id.nexora_widget_detail2,
             R.id.nexora_widget_detail3, R.id.nexora_widget_detail4, R.id.nexora_widget_detail5,
@@ -191,6 +195,8 @@ class LightsWidget : AppWidgetProvider() {
                 v.setViewVisibility(slot, View.VISIBLE)
                 val lit = light.on == true
                 v.setInt(slot, "setBackgroundResource", if (lit) R.drawable.nexora_widget_tile_on else R.drawable.nexora_widget_tile_off)
+                v.setImageViewResource(ICONS[i], icon(light.name))
+                v.setInt(ICONS[i], "setColorFilter", ctx.getColor(if (lit) R.color.nexora_widget_accent else R.color.nexora_widget_muted))
                 v.setTextViewText(NAMES[i], light.name)
                 v.setTextViewText(DETAILS[i], detail(ctx, light))
                 v.setTextColor(DETAILS[i], ctx.getColor(if (lit) R.color.nexora_widget_accent else R.color.nexora_widget_muted))
@@ -199,6 +205,14 @@ class LightsWidget : AppWidgetProvider() {
                 }
             }
             return v
+        }
+
+        /** The app's tile icon for a switch with this name (DeviceWidget.tsx toggleIcon). */
+        private fun icon(name: String): Int = when {
+            Regex("fan", RegexOption.IGNORE_CASE).containsMatchIn(name) -> R.drawable.nexora_widget_icon_fan
+            Regex("plug|socket|outlet", RegexOption.IGNORE_CASE).containsMatchIn(name) -> R.drawable.nexora_widget_icon_plug
+            Regex("heat|boiler", RegexOption.IGNORE_CASE).containsMatchIn(name) -> R.drawable.nexora_widget_icon_flame
+            else -> R.drawable.nexora_widget_icon_lightbulb
         }
 
         private fun detail(ctx: Context, light: Light): String {
