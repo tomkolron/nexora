@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
 import { useIsWide } from '@/hooks/useIsWide';
@@ -7,15 +7,9 @@ import {
   checkForUpdates, formatBytes, getAutoCheck, installUpdate, loadCurrentVersion, retryUpdate,
   setAutoCheck, useAppUpdate,
 } from '@/lib/appUpdate';
+import { WidgetPicker, WidgetSetupSheet, freshTiles, useWidgetCatalog } from '@/components/WidgetPicker';
 import {
-  DeviceDashboard, getDeviceDashboard, listDevices, listTemplates, sortRoomDevices, Template, useGetUser,
-} from '@/lib/api';
-import { buildCatalog, Command, flattenCatalog, listCommands } from '@/lib/commands';
-import { CommandGlyph } from '@/components/CommandIcons';
-import {
-  WIDGET_MAX_LIGHTS, WidgetLight, WidgetStatus, isWidgetLight, isWidgetReading, loadWidgetLights,
-  requestWidgetPin, saveWidgetLights, toWidgetCommand, toWidgetLight, toWidgetReading, widgetStatus,
-  widgetSupported,
+  WIDGET_MAX_LIGHTS, WidgetLight, WidgetStatus, loadWidgetLights, saveWidgetLights, widgetStatus, widgetSupported,
 } from '@/lib/homeWidget';
 
 const labelStyle: React.CSSProperties = {
@@ -147,50 +141,12 @@ function UpdatesCard() {
   );
 }
 
-/** A foldable list in the widget card: commands, or one room's lights. */
-function Group({ id, title, count, open, onToggle, children }: {
-  id: string;
-  title: string;
-  count: number;
-  open: Set<string>;
-  onToggle: (id: string) => void;
-  children: React.ReactNode;
-}) {
-  const isOpen = open.has(id);
-  return (
-    <div style={{ marginTop: 10 }}>
-      <button
-        type="button"
-        aria-expanded={isOpen}
-        onClick={() => onToggle(id)}
-        style={{
-          ...labelStyle, marginBottom: 0, width: '100%', display: 'flex', alignItems: 'center', gap: 8,
-          background: 'none', border: 'none', padding: '6px 0', cursor: 'pointer', fontFamily: 'inherit',
-          textAlign: 'left',
-        }}
-      >
-        <span style={{
-          display: 'inline-block', width: 10, color: '#938f9e',
-          transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s ease',
-        }}>›</span>
-        <span style={{ flex: 1 }}>{title.toUpperCase()}</span>
-        <span style={{ color: '#6a6775', fontWeight: 500 }}>{count}</span>
-      </button>
-      {isOpen && children}
-    </div>
-  );
-}
-
-/** Android only: which lights and commands the home-screen widget shows, in its order. */
+/** Android only: which lights, commands and gauges the home-screen widget shows, in its order. */
 function WidgetCard() {
-  const { user } = useGetUser();
-  const [rooms, setRooms] = useState<Template[]>([]);
-  const [dashboards, setDashboards] = useState<Record<string, DeviceDashboard>>({});
-  const [roomDevices, setRoomDevices] = useState<Record<string, Awaited<ReturnType<typeof listDevices>>>>({});
-  const [commands, setCommands] = useState<Command[]>([]);
+  const catalog = useWidgetCatalog();
   const [picked, setPicked] = useState<WidgetLight[]>([]);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [setupOpen, setSetupOpen] = useState(false);
   const [status, setStatus] = useState<WidgetStatus>({ placed: false, canPin: false });
   // The launcher's dialog is outside the app: look again when the app comes back.
   useEffect(() => {
@@ -199,64 +155,6 @@ function WidgetCard() {
     window.addEventListener('focus', check);
     return () => window.removeEventListener('focus', check);
   }, []);
-  // Groups start folded, so the picked tiles stay in view above them.
-  const [open, setOpen] = useState<Set<string>>(new Set());
-  const toggle = (id: string) => setOpen(prev => {
-    const next = new Set(prev);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    return next;
-  });
-
-  useEffect(() => {
-    if (!user) return;
-    let live = true;
-    Promise.all([listTemplates(), listDevices(), loadWidgetLights(), listCommands().catch(() => [] as Command[])])
-      .then(async ([tmpls, devices, saved, cmds]) => {
-        const sorted = sortRoomDevices(devices);
-        const byRoom: Record<string, typeof sorted> = {};
-        sorted.forEach(d => { if (d.template_id) (byRoom[d.template_id] ??= []).push(d); });
-        const boards: Record<string, DeviceDashboard> = {};
-        const results = await Promise.allSettled(sorted.map(d => getDeviceDashboard(d.id)));
-        results.forEach(r => {
-          const tid = r.status === 'fulfilled' ? r.value.device.template_id : null;
-          if (r.status === 'fulfilled' && tid && !boards[tid]) boards[tid] = r.value;
-        });
-        if (!live) return;
-        setRooms(tmpls);
-        setRoomDevices(byRoom);
-        setDashboards(boards);
-        setCommands(cmds);
-        setPicked(saved);
-      })
-      .catch(() => { if (live) setError("Couldn't load your lights."); })
-      .finally(() => { if (live) setLoading(false); });
-    return () => { live = false; };
-  }, [user]);
-
-  const fullCatalog = useMemo(() => buildCatalog(rooms, dashboards, roomDevices), [rooms, dashboards, roomDevices]);
-  // Each room's tiles: its lights, then its gauges and sensors.
-  const roomTiles = useMemo(() => rooms
-    .map(room => {
-      const lights = fullCatalog.find(r => r.roomId === room.id)?.devices.filter(isWidgetLight).map(toWidgetLight) ?? [];
-      const readings = (dashboards[room.id]?.components ?? [])
-        .filter(isWidgetReading)
-        .sort((a, b) => (a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x))
-        .map(c => toWidgetReading(c, room.name));
-      return { roomId: room.id, roomName: room.name, tiles: [...lights, ...readings] };
-    })
-    .filter(r => r.tiles.length > 0), [rooms, dashboards, fullCatalog]);
-  const devicesByKey = useMemo(() => flattenCatalog(fullCatalog), [fullCatalog]);
-
-  // Names, rooms, devices and commands change in the app; the widget gets the fresh ones.
-  useEffect(() => {
-    if (loading || picked.length === 0) return;
-    const current = new Map<string, WidgetLight>([
-      ...roomTiles.flatMap(r => r.tiles).map(t => [t.id, t] as const),
-      ...commands.map(c => [c.id, toWidgetCommand(c, devicesByKey)] as const),
-    ]);
-    const fresh = picked.map(p => current.get(p.id) ?? p);
-    if (JSON.stringify(fresh) !== JSON.stringify(picked)) void update(fresh);
-  }, [loading, roomTiles, commands, devicesByKey]);
 
   const update = async (next: WidgetLight[]) => {
     setPicked(next);
@@ -268,19 +166,13 @@ function WidgetCard() {
     }
   };
 
-  const pickedIds = new Set(picked.map(p => p.id));
-  const full = picked.length >= WIDGET_MAX_LIGHTS;
-  const move = (i: number, by: number) => {
-    const next = [...picked];
-    const [item] = next.splice(i, 1);
-    next.splice(i + by, 0, item);
-    void update(next);
-  };
-
-  const row: React.CSSProperties = {
-    display: 'flex', alignItems: 'center', gap: 10, padding: '9px 0', borderTop: '1px solid #27262d',
-  };
-  const iconBtn: React.CSSProperties = { ...ghostBtn, padding: '4px 9px' };
+  // Names, rooms, devices and commands change in the app; the widget gets the fresh ones.
+  useEffect(() => {
+    if (catalog.loading) return;
+    const fresh = freshTiles(catalog.saved, catalog);
+    setPicked(fresh);
+    if (JSON.stringify(fresh) !== JSON.stringify(catalog.saved)) void update(fresh);
+  }, [catalog.loading]);
 
   return (
     <div style={card}>
@@ -291,81 +183,27 @@ function WidgetCard() {
         {!status.canPin && ' Add the widget by long-pressing your home screen and choosing Widgets → Nexora.'}
       </p>
       {status.canPin && !status.placed && (
-        <button type="button" style={{ ...primaryBtn, marginBottom: 12 }} onClick={() => void requestWidgetPin()}>
+        <button type="button" style={{ ...primaryBtn, marginBottom: 12 }} onClick={() => setSetupOpen(true)}>
           Add to home screen
         </button>
       )}
 
-      {loading ? (
+      {catalog.loading ? (
         <p style={{ fontSize: 12, color: '#6a6775', margin: 0 }}>Loading your lights…</p>
       ) : (
-        <>
-          {picked.map((p, i) => (
-            <div key={p.id} style={row}>
-              <span style={{ width: 18, fontSize: 12, fontWeight: 600, color: '#b197fc' }}>{i + 1}</span>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 13, color: '#e6e4ec' }}>{p.name}</div>
-                <div style={{ fontSize: 11, color: '#6a6775' }}>{p.type === 'command' ? 'Command' : p.room}</div>
-              </div>
-              <button type="button" style={{ ...iconBtn, opacity: i === 0 ? 0.4 : 1 }} disabled={i === 0}
-                aria-label={`Move ${p.name} up`} onClick={() => move(i, -1)}>↑</button>
-              <button type="button" style={iconBtn} aria-label={`Remove ${p.name}`}
-                onClick={() => void update(picked.filter(x => x.id !== p.id))}>✕</button>
-            </div>
-          ))}
-          {picked.length === 0 && (
-            <p style={{ fontSize: 12, color: '#938f9e', margin: '0 0 8px' }}>No lights on the widget yet.</p>
-          )}
-
-          {(() => {
-            const leftCommands = commands.filter(c => !pickedIds.has(c.id));
-            return leftCommands.length > 0 && (
-              <Group id="commands" title="Commands" count={leftCommands.length} open={open} onToggle={toggle}>
-                {leftCommands.map(c => (
-                  <div key={c.id} style={row}>
-                    <CommandGlyph icon={c.icon} size={16} color={c.color} />
-                    <span style={{ flex: 1, fontSize: 13, color: '#c4c1cc' }}>{c.name}</span>
-                    <button type="button" style={{ ...ghostBtn, opacity: full ? 0.5 : 1 }} disabled={full}
-                      onClick={() => void update([...picked, toWidgetCommand(c, devicesByKey)])}>
-                      Add
-                    </button>
-                  </div>
-                ))}
-              </Group>
-            );
-          })()}
-          {roomTiles.length === 0 ? (
-            <p style={{ fontSize: 12, color: '#6a6775', margin: '12px 0 0' }}>
-              No lights or gauges yet. Add one to a room first.
-            </p>
-          ) : roomTiles.map(r => {
-            const left = r.tiles.filter(t => !pickedIds.has(t.id));
-            if (left.length === 0) return null;
-            return (
-              <Group key={r.roomId} id={r.roomId} title={r.roomName} count={left.length} open={open} onToggle={toggle}>
-                {left.map(t => (
-                  <div key={t.id} style={row}>
-                    <span style={{ flex: 1, fontSize: 13, color: '#c4c1cc' }}>{t.name}</span>
-                    {(t.kind === 'gauge' || t.kind === 'sensor') && (
-                      <span style={{ fontSize: 11, color: '#6a6775' }}>Gauge</span>
-                    )}
-                    <button type="button" style={{ ...ghostBtn, opacity: full ? 0.5 : 1 }} disabled={full}
-                      onClick={() => void update([...picked, t])}>
-                      Add
-                    </button>
-                  </div>
-                ))}
-              </Group>
-            );
-          })}
-          {full && (
-            <p style={{ fontSize: 12, color: '#938f9e', margin: '10px 0 0' }}>
-              The widget is full. Remove one to add another.
-            </p>
-          )}
-        </>
+        <WidgetPicker catalog={catalog} value={picked} onChange={next => void update(next)} />
       )}
-      {error && <p style={{ fontSize: 12, color: '#f08a7a', margin: '10px 0 0' }}>{error}</p>}
+      {(error || catalog.error) && (
+        <p style={{ fontSize: 12, color: '#f08a7a', margin: '10px 0 0' }}>{error || catalog.error}</p>
+      )}
+      <WidgetSetupSheet
+        open={setupOpen}
+        onClose={() => {
+          setSetupOpen(false);
+          // The sheet saves its own picks: show them here too.
+          void loadWidgetLights().then(setPicked);
+        }}
+      />
     </div>
   );
 }

@@ -371,7 +371,7 @@ export default function DashboardPage() {
       lightsOn={lightsOn}
       onReorder={handleReorder}
       onAddRoom={manager ? () => setNewRoomOpen(true) : undefined}
-      notice={<WidgetSuggestion commands={commands} catalog={catalog} />}
+      notice={<WidgetSuggestion />}
     >
       <NewRoomSheet
         open={newRoomOpen}
