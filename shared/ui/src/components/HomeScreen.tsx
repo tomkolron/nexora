@@ -43,6 +43,8 @@ type Props = {
   onAddRoom?: () => void;
   /** Sheets the page owns (new room, delete room). */
   children?: ReactNode;
+  /** A suggestion under the health notice (the app's home-screen widget card). */
+  notice?: ReactNode;
 };
 
 function greeting(d: Date): string {
@@ -62,7 +64,7 @@ function presenceLine(people: { name: string; is_home: boolean }[]): string | nu
 
 export default function HomeScreen({
   user, isWide, loading, rooms, renderRoom, emptyState, commands, appliedCommandId, onRunCommand,
-  commandsPosition, hiddenRoomNames, showHidden, onToggleShowHidden, lightsOn, onReorder, onAddRoom, children,
+  commandsPosition, hiddenRoomNames, showHidden, onToggleShowHidden, lightsOn, onReorder, onAddRoom, children, notice,
 }: Props) {
   const [filter, setFilter] = useState<string>('all');
   const [now, setNow] = useState(() => new Date());
@@ -129,6 +131,7 @@ export default function HomeScreen({
     <>
       {header}
       <HealthNotice />
+      {notice}
       {rooms.length > 1 && (
         <div style={{ display: 'flex', gap: 8, overflowX: 'auto', margin: isWide ? 0 : '0 -16px', padding: isWide ? '0 0 2px' : '0 16px 2px', scrollbarWidth: 'none' }}>
           {chip('all', 'All rooms')}

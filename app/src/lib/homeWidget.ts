@@ -120,6 +120,43 @@ export function setWidgetAccount(account: { apiUrl: string; homeId: string; lanS
   return configure(account);
 }
 
+export type WidgetStatus = { placed: boolean; canPin: boolean };
+
+/** Whether the widget is on the home screen, and whether the launcher can place it when asked. */
+export async function widgetStatus(): Promise<WidgetStatus> {
+  if (!widgetSupported()) return { placed: false, canPin: false };
+  try {
+    return await invoke<WidgetStatus>('plugin:nexora-widget|status');
+  } catch (e) {
+    console.warn('[widget] status failed', e);
+    return { placed: false, canPin: false };
+  }
+}
+
+/** Opens the launcher's "add to home screen" dialog for the widget. False when it can't. */
+export async function requestWidgetPin(): Promise<boolean> {
+  if (!widgetSupported()) return false;
+  try {
+    return (await invoke<{ requested: boolean }>('plugin:nexora-widget|request_pin')).requested;
+  } catch (e) {
+    console.warn('[widget] pin request failed', e);
+    return false;
+  }
+}
+
+/**
+ * Something to show on a widget that has nothing picked yet: the commands on
+ * the home screen, then lights, up to the widget's six tiles.
+ */
+export function starterTiles(
+  commands: Command[],
+  catalog: Record<string, CatalogDevice>,
+): WidgetLight[] {
+  const tiles = commands.filter(c => c.show_on_home).map(c => toWidgetCommand(c, catalog));
+  Object.values(catalog).filter(isWidgetLight).forEach(d => tiles.push(toWidgetLight(d)));
+  return tiles.slice(0, WIDGET_MAX_LIGHTS);
+}
+
 /** Sign-out: the widget forgets the session and its lights. */
 export async function clearWidget(): Promise<void> {
   if (!widgetSupported()) return;

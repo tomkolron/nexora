@@ -1,5 +1,5 @@
 "$schema" = "schemas/schema.json"
 
 [default]
-description = "Lets the app hand the home-screen widget its lights and sign-in, and clear them on sign-out."
-permissions = ["allow-configure", "allow-clear"]
+description = "Lets the app hand the home-screen widget its lights and sign-in, clear them on sign-out, and offer to place the widget."
+permissions = ["allow-configure", "allow-clear", "allow-status", "allow-request-pin"]

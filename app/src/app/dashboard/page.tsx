@@ -23,6 +23,7 @@ import { useMqtt } from '@/hooks/useMqtt';
 import { activeOta, otaStateTopic } from '@/lib/otaState';
 import { useIsWide } from '@/hooks/useIsWide';
 import { useDeviceTransport } from '@/lib/transport';
+import WidgetSuggestion from '@/components/WidgetSuggestion';
 import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } from '@/lib/deviceConstants';
 import { canAuthor, canManage, deviceLevel, integrationDeviceLevel, homeIdOf, roomLevel, lanSecretOf } from '@nexora/ui/lib/home';
 
@@ -370,6 +371,7 @@ export default function DashboardPage() {
       lightsOn={lightsOn}
       onReorder={handleReorder}
       onAddRoom={manager ? () => setNewRoomOpen(true) : undefined}
+      notice={<WidgetSuggestion commands={commands} catalog={catalog} />}
     >
       <NewRoomSheet
         open={newRoomOpen}

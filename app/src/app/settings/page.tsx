@@ -13,8 +13,8 @@ import {
 import { buildCatalog, Command, flattenCatalog, listCommands } from '@/lib/commands';
 import { CommandGlyph } from '@/components/CommandIcons';
 import {
-  WIDGET_MAX_LIGHTS, WidgetLight, isWidgetLight, loadWidgetLights, saveWidgetLights, toWidgetCommand,
-  toWidgetLight, widgetSupported,
+  WIDGET_MAX_LIGHTS, WidgetLight, WidgetStatus, isWidgetLight, loadWidgetLights, requestWidgetPin,
+  saveWidgetLights, toWidgetCommand, toWidgetLight, widgetStatus, widgetSupported,
 } from '@/lib/homeWidget';
 
 const labelStyle: React.CSSProperties = {
@@ -190,6 +190,14 @@ function WidgetCard() {
   const [picked, setPicked] = useState<WidgetLight[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [status, setStatus] = useState<WidgetStatus>({ placed: false, canPin: false });
+  // The launcher's dialog is outside the app: look again when the app comes back.
+  useEffect(() => {
+    const check = () => { void widgetStatus().then(setStatus); };
+    check();
+    window.addEventListener('focus', check);
+    return () => window.removeEventListener('focus', check);
+  }, []);
   // Groups start folded, so the picked tiles stay in view above them.
   const [open, setOpen] = useState<Set<string>>(new Set());
   const toggle = (id: string) => setOpen(prev => {
@@ -273,9 +281,14 @@ function WidgetCard() {
       <span style={{ fontSize: 14, fontWeight: 600, color: '#fff' }}>Home-screen widget</span>
       <p style={{ fontSize: 12, margin: '3px 0 12px', color: '#6a6775' }}>
         Pick up to {WIDGET_MAX_LIGHTS} lights and commands to use from your home screen. At home they switch over your
-        Wi-Fi; anywhere else, through the cloud. Add the widget by long-pressing your home screen and choosing
-        Widgets → Nexora.
+        Wi-Fi; anywhere else, through the cloud.
+        {!status.canPin && ' Add the widget by long-pressing your home screen and choosing Widgets → Nexora.'}
       </p>
+      {status.canPin && !status.placed && (
+        <button type="button" style={{ ...primaryBtn, marginBottom: 12 }} onClick={() => void requestWidgetPin()}>
+          Add to home screen
+        </button>
+      )}
 
       {loading ? (
         <p style={{ fontSize: 12, color: '#6a6775', margin: 0 }}>Loading your lights…</p>

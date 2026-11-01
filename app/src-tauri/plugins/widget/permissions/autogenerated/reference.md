@@ -1,11 +1,13 @@
 ## Default Permission
 
-Lets the app hand the home-screen widget its lights and sign-in, and clear them on sign-out.
+Lets the app hand the home-screen widget its lights and sign-in, clear them on sign-out, and offer to place the widget.
 
 #### This default permission set includes the following:
 
 - `allow-configure`
 - `allow-clear`
+- `allow-status`
+- `allow-request-pin`
 
 ## Permission Table
 
@@ -64,6 +66,58 @@ Enables the configure command without any pre-configured scope.
 <td>
 
 Denies the configure command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`nexora-widget:allow-request-pin`
+
+</td>
+<td>
+
+Enables the request_pin command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`nexora-widget:deny-request-pin`
+
+</td>
+<td>
+
+Denies the request_pin command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`nexora-widget:allow-status`
+
+</td>
+<td>
+
+Enables the status command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`nexora-widget:deny-status`
+
+</td>
+<td>
+
+Denies the status command without any pre-configured scope.
 
 </td>
 </tr>

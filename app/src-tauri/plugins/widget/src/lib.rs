@@ -14,17 +14,23 @@ use tauri::Manager;
 struct Widget<R: Runtime>(tauri::plugin::PluginHandle<R>);
 
 #[cfg(target_os = "android")]
-fn run<R: Runtime>(app: &AppHandle<R>, command: &str, args: serde_json::Value) -> Result<(), String> {
+fn call<R: Runtime>(app: &AppHandle<R>, command: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
     app.state::<Widget<R>>()
         .0
         .run_mobile_plugin::<serde_json::Value>(command, args)
-        .map(|_| ())
         .map_err(|e| e.to_string())
 }
 
 #[cfg(not(target_os = "android"))]
-fn run<R: Runtime>(_app: &AppHandle<R>, _command: &str, _args: serde_json::Value) -> Result<(), String> {
-    Ok(())
+fn call<R: Runtime>(_app: &AppHandle<R>, command: &str, _args: serde_json::Value) -> Result<serde_json::Value, String> {
+    Ok(match command {
+        "status" => serde_json::json!({ "placed": false, "canPin": false }),
+        _ => serde_json::Value::Null,
+    })
+}
+
+fn run<R: Runtime>(app: &AppHandle<R>, command: &str, args: serde_json::Value) -> Result<(), String> {
+    call(app, command, args).map(|_| ())
 }
 
 /// Replaces what the widget knows: `{ apiUrl, token, homeId, lanSecret,
@@ -42,9 +48,23 @@ async fn clear<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     run(&app, "clear", serde_json::json!({}))
 }
 
+/// `{ placed, canPin }`: whether a widget is on the home screen already, and
+/// whether the launcher can place one when asked (Android 8+, most launchers).
+#[tauri::command]
+async fn status<R: Runtime>(app: AppHandle<R>) -> Result<serde_json::Value, String> {
+    call(&app, "status", serde_json::json!({}))
+}
+
+/// Shows the launcher's "add to home screen" dialog for the widget.
+/// `{ requested }` is false when the launcher can't.
+#[tauri::command]
+async fn request_pin<R: Runtime>(app: AppHandle<R>) -> Result<serde_json::Value, String> {
+    call(&app, "requestPin", serde_json::json!({}))
+}
+
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("nexora-widget")
-        .invoke_handler(tauri::generate_handler![configure, clear])
+        .invoke_handler(tauri::generate_handler![configure, clear, status, request_pin])
         .setup(|_app, _api| {
             #[cfg(target_os = "android")]
             {
