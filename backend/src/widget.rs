@@ -24,7 +24,7 @@ use crate::templates::models::TemplateComponent;
 pub const LIGHT_TYPES: [&str; 2] = ["toggle", "dimmer"];
 /// Component types the widget shows a reading for.
 pub const READING_TYPES: [&str; 2] = ["gauge", "sensor"];
-/// Most lights one request may ask about (the widget shows six).
+/// Most tiles one request may ask about (the widget shows four).
 const MAX_IDS: usize = 12;
 
 #[derive(Deserialize)]

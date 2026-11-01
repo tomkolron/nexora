@@ -9,8 +9,8 @@ import { load } from '@tauri-apps/plugin-store';
 import type { CatalogDevice, Command } from '@/lib/commands';
 import type { TemplateComponent } from '@/lib/api';
 
-/** Tiles the widget can hold; it lays them out two by three. */
-export const WIDGET_MAX_LIGHTS = 6;
+/** Tiles the widget can hold; it lays them out two by two. */
+export const WIDGET_MAX_LIGHTS = 4;
 
 /** One switch of a command, as the widget sends it over the home Wi-Fi. */
 export type WidgetAction = {
@@ -110,7 +110,7 @@ async function configure(config: Record<string, unknown>): Promise<void> {
 export async function loadWidgetLights(): Promise<WidgetLight[]> {
   if (!widgetSupported()) return [];
   const store = await load(STORE_FILE);
-  return (await store.get<WidgetLight[]>(LIGHTS_KEY)) ?? [];
+  return ((await store.get<WidgetLight[]>(LIGHTS_KEY)) ?? []).slice(0, WIDGET_MAX_LIGHTS);
 }
 
 export async function saveWidgetLights(lights: WidgetLight[]): Promise<void> {
@@ -161,7 +161,7 @@ export async function requestWidgetPin(): Promise<boolean> {
 
 /**
  * Something to show on a widget that has nothing picked yet: the commands on
- * the home screen, then lights, up to the widget's six tiles.
+ * the home screen, then lights, up to the widget's four tiles.
  */
 export function starterTiles(
   commands: Command[],

@@ -12,7 +12,7 @@ import java.util.Collections
 import java.util.concurrent.Executors
 
 /**
- * The home-screen widget: up to six lights the user picked in the app, each a
+ * The home-screen widget: up to four lights the user picked in the app, each a
  * tap to switch. A tap goes over the home Wi-Fi when the phone is on it and
  * knows where the device is, and through the cloud otherwise or when that
  * fails. Gauges and sensors show their last reading; tapping one reads again.
@@ -64,22 +64,22 @@ class LightsWidget : AppWidgetProvider() {
         @Volatile private var notice: String? = null
 
         private val SLOTS = intArrayOf(
-            R.id.nexora_widget_slot0, R.id.nexora_widget_slot1, R.id.nexora_widget_slot2,
-            R.id.nexora_widget_slot3, R.id.nexora_widget_slot4, R.id.nexora_widget_slot5,
+            R.id.nexora_widget_slot0, R.id.nexora_widget_slot1,
+            R.id.nexora_widget_slot2, R.id.nexora_widget_slot3,
         )
         private val NAMES = intArrayOf(
-            R.id.nexora_widget_name0, R.id.nexora_widget_name1, R.id.nexora_widget_name2,
-            R.id.nexora_widget_name3, R.id.nexora_widget_name4, R.id.nexora_widget_name5,
+            R.id.nexora_widget_name0, R.id.nexora_widget_name1,
+            R.id.nexora_widget_name2, R.id.nexora_widget_name3,
         )
         private val ICONS = intArrayOf(
-            R.id.nexora_widget_icon0, R.id.nexora_widget_icon1, R.id.nexora_widget_icon2,
-            R.id.nexora_widget_icon3, R.id.nexora_widget_icon4, R.id.nexora_widget_icon5,
+            R.id.nexora_widget_icon0, R.id.nexora_widget_icon1,
+            R.id.nexora_widget_icon2, R.id.nexora_widget_icon3,
         )
         private val DETAILS = intArrayOf(
-            R.id.nexora_widget_detail0, R.id.nexora_widget_detail1, R.id.nexora_widget_detail2,
-            R.id.nexora_widget_detail3, R.id.nexora_widget_detail4, R.id.nexora_widget_detail5,
+            R.id.nexora_widget_detail0, R.id.nexora_widget_detail1,
+            R.id.nexora_widget_detail2, R.id.nexora_widget_detail3,
         )
-        private val ROWS = intArrayOf(R.id.nexora_widget_row0, R.id.nexora_widget_row1, R.id.nexora_widget_row2)
+        private val ROWS = intArrayOf(R.id.nexora_widget_row0, R.id.nexora_widget_row1)
 
         /** Re-reads the cloud in the background (the plugin calls this after a change). */
         fun refresh(ctx: Context) {

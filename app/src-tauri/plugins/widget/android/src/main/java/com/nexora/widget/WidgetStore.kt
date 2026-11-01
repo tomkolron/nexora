@@ -214,7 +214,7 @@ data class WidgetState(
         copy(lights = lights.map { if (it.id == id) change(it) else it })
 
     companion object {
-        const val MAX_LIGHTS = 6
+        const val MAX_LIGHTS = 4
         val EMPTY = WidgetState(null, null, null, null, emptyList(), emptyMap(), false)
 
         fun fromJson(o: JSONObject): WidgetState {
