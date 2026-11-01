@@ -12,6 +12,14 @@
     <string name="nexora_widget_sending">…</string>
     <string name="nexora_widget_view_only">view only</string>
     <string name="nexora_widget_command">Command</string>
+    <!-- Sample tiles for the widget's preview (layout/nexora_widget_preview.xml). -->
+    <string name="nexora_widget_sample_light1">Ceiling light</string>
+    <string name="nexora_widget_sample_light1_detail">Living room · On</string>
+    <string name="nexora_widget_sample_light2">Desk lamp</string>
+    <string name="nexora_widget_sample_light2_detail">Office · Off</string>
+    <string name="nexora_widget_sample_command">Movie night</string>
+    <string name="nexora_widget_sample_gauge">Temperature</string>
+    <string name="nexora_widget_sample_gauge_detail">Bedroom · 22.5°C</string>
 
     <!-- shared/ui/src/tokens.ts -->
     <color name="nexora_widget_bg">#151419</color>

@@ -2,7 +2,7 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/nexora_widget_description"
     android:initialLayout="@layout/nexora_widget"
-    android:previewLayout="@layout/nexora_widget"
+    android:previewLayout="@layout/nexora_widget_preview"
     android:minWidth="250dp"
     android:minHeight="110dp"
     android:minResizeWidth="180dp"
