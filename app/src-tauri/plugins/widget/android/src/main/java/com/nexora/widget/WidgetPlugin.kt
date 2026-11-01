@@ -30,7 +30,7 @@ class WidgetPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun clear(invoke: Invoke) {
         val ctx = activity.applicationContext
-        WidgetStore.update(ctx) { it.copy(token = null, lanSecret = null, homeId = null, signedOut = false, lights = emptyList()) }
+        WidgetStore.update(ctx) { it.copy(token = null, lanSecret = null, lanKeys = emptyMap(), homeId = null, signedOut = false, lights = emptyList()) }
         LightsWidget.render(ctx)
         invoke.resolve()
     }

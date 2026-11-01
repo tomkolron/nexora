@@ -620,8 +620,19 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
             } else {
                 crate::homes::db::access_rules(conn, &home.user.id).unwrap_or_default()
             };
-            // No device login here: devices log in as the owner, and only the
-            // owner's own app (its `mqtt_secret` below) holds that secret.
+            // The keys that sign direct LAN control, one per device
+            // (devices/login.rs): the owner's apps only, like LAN control itself.
+            let lan_keys = if home.is_owner() {
+                match crate::devices::login::lan_keys(conn, &home.home_id) {
+                    Ok(k) => Some(k),
+                    Err(e) => {
+                        log::error!("[users] lan keys: {e}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             let shared = !home.is_owner()
                 || crate::homes::db::has_members(conn, &home.home_id).unwrap_or(false);
             let user = &home.user;
@@ -644,6 +655,7 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
                 "name": user.name,
                 "email": user.email,
                 "profile_picture": user.profile_picture,
+                "app_admin": crate::admin::is_app_admin(&user.email),
                 "mqtt_secret": user.mqtt_secret,
                 "home_commands_position": user.home_commands_position,
                 "hidden_room_ids": user.hidden_rooms(),
@@ -666,6 +678,7 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
                     "shared": shared,
                     "restricted": !home.unrestricted(),
                     "access": access,
+                    "lan_keys": lan_keys,
                 },
             }))
         }

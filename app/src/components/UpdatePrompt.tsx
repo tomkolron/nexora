@@ -8,7 +8,7 @@ import {
 import { useIsWide } from '@/hooks/useIsWide';
 
 // Pages without the tab bar, where the card can sit at the very bottom.
-const NO_TAB_BAR = ['/login', '/signup', '/reset-password', '/invite', '/auth', '/provision'];
+const NO_TAB_BAR = ['/login', '/signup', '/reset-password', '/invite', '/setup', '/auth', '/provision'];
 
 const btn: React.CSSProperties = {
   borderRadius: 8, padding: '7px 14px', fontSize: 12, fontWeight: 600,

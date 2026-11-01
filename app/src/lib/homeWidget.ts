@@ -128,10 +128,17 @@ export function setWidgetToken(token: string | null): Promise<void> {
 }
 
 /**
- * Who the widget acts for. `lanSecret` is only the owner's (see lanSecretOf);
- * other members' widgets go through the cloud, as their app does.
+ * Who the widget acts for, and the LAN keys only the owner's app has (see
+ * lanKeysOf): each device's own key, and `lanSecret` for devices set up
+ * before device logins. Other members' widgets go through the cloud, as
+ * their app does.
  */
-export function setWidgetAccount(account: { apiUrl: string; homeId: string; lanSecret: string | null }): Promise<void> {
+export function setWidgetAccount(account: {
+  apiUrl: string;
+  homeId: string;
+  lanSecret: string | null;
+  lanKeys: Record<string, string>;
+}): Promise<void> {
   return configure(account);
 }
 

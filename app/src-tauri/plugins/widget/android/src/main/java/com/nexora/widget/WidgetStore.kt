@@ -119,8 +119,10 @@ data class WidgetState(
     val token: String?,
     /** The home the lights belong to: the LAN `uid`. */
     val homeId: String?,
-    /** The home's LAN secret, which signs commands sent over the home Wi-Fi. */
+    /** The owner's MQTT password: signs LAN commands to devices set up before device logins. */
     val lanSecret: String?,
+    /** Each device's own LAN key, which signs commands sent to it over the home Wi-Fi. */
+    val lanKeys: Map<String, String>,
     val lights: List<Light>,
     /** Last-known LAN address of each device, by device id. */
     val endpoints: Map<String, Endpoint>,
@@ -128,7 +130,10 @@ data class WidgetState(
     val signedOut: Boolean,
 ) {
     val canReachCloud get() = apiUrl != null && token != null && !signedOut
-    val canReachLan get() = homeId != null && lanSecret != null
+    val canReachLan get() = homeId != null && (lanSecret != null || lanKeys.isNotEmpty())
+
+    /** The key `deviceId` signs with, as the app's LAN transport picks it (lan.rs secret_for). */
+    fun keyFor(deviceId: String): String? = lanKeys[deviceId] ?: lanSecret
 
     fun toJson(): JSONObject {
         val eps = JSONObject()
@@ -138,6 +143,7 @@ data class WidgetState(
             .put("token", token ?: JSONObject.NULL)
             .put("homeId", homeId ?: JSONObject.NULL)
             .put("lanSecret", lanSecret ?: JSONObject.NULL)
+            .put("lanKeys", JSONObject(lanKeys))
             .put("lights", JSONArray(lights.map { it.toJson() }))
             .put("endpoints", eps)
             .put("signedOut", signedOut)
@@ -157,6 +163,7 @@ data class WidgetState(
         }
         if (update.has("homeId")) next = next.copy(homeId = update.optStringOrNull("homeId"))
         if (update.has("lanSecret")) next = next.copy(lanSecret = update.optStringOrNull("lanSecret"))
+        update.optJSONObject("lanKeys")?.let { next = next.copy(lanKeys = it.toStringMap()) }
         update.optJSONArray("lights")?.let { arr ->
             val known = lights.associateBy { it.id }
             val picked = (0 until arr.length()).mapNotNull { i ->
@@ -215,7 +222,7 @@ data class WidgetState(
 
     companion object {
         const val MAX_LIGHTS = 4
-        val EMPTY = WidgetState(null, null, null, null, emptyList(), emptyMap(), false)
+        val EMPTY = WidgetState(null, null, null, null, emptyMap(), emptyList(), emptyMap(), false)
 
         fun fromJson(o: JSONObject): WidgetState {
             val arr = o.optJSONArray("lights") ?: JSONArray()
@@ -229,6 +236,7 @@ data class WidgetState(
                 token = o.optStringOrNull("token"),
                 homeId = o.optStringOrNull("homeId"),
                 lanSecret = o.optStringOrNull("lanSecret"),
+                lanKeys = o.optJSONObject("lanKeys")?.toStringMap() ?: emptyMap(),
                 lights = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(Light::fromJson) },
                 endpoints = endpoints,
                 signedOut = o.optBoolean("signedOut", false),
@@ -261,6 +269,12 @@ object WidgetStore {
             .apply()
         next
     }
+}
+
+internal fun JSONObject.toStringMap(): Map<String, String> {
+    val out = mutableMapOf<String, String>()
+    keys().forEach { k -> optStringOrNull(k)?.let { out[k] = it } }
+    return out
 }
 
 internal fun JSONObject.optStringOrNull(key: String): String? =

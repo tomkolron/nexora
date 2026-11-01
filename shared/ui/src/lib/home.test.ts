@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
-  canAuthor, canManage, deviceLevel, deviceLoginOf, homeIdOf, integrationDeviceLevel, lanSecretOf, roomLevel,
+  canAuthor, canManage, deviceLevel, homeIdOf, integrationDeviceLevel, lanKeysOf, roomLevel,
   type HomeInfo,
 } from './home';
 
 const me = (home?: Partial<HomeInfo>) => ({
   id: 'kid', mqtt_secret: 'kid-secret',
-  home: home && { id: 'olivia', role: 'guest', owner_name: 'Olivia', shared: true, restricted: true, access: [], ...home } as HomeInfo,
+  home: home && { id: 'olivia', role: 'guest', owner_name: 'Olivia', shared: true, restricted: true, access: [], lan_keys: null, ...home } as HomeInfo,
 });
 
 describe('shared homes on the client', () => {
@@ -23,12 +23,11 @@ describe('shared homes on the client', () => {
     expect(canManage({ id: 'solo', mqtt_secret: 's' })).toBe(true);
   });
 
-  it('keeps LAN control and device logins away from non-owners', () => {
-    expect(lanSecretOf(me({ role: 'admin' }))).toBeUndefined();
-    expect(lanSecretOf({ id: 'solo', mqtt_secret: 's' })).toBe('s');
-    expect(deviceLoginOf(me({ role: 'guest' }))).toBeUndefined();
-    expect(deviceLoginOf(me({ role: 'admin' }))).toBeUndefined();
-    expect(deviceLoginOf({ id: 'solo', mqtt_secret: 's' })).toEqual({ user: 'solo', secret: 's' });
+  it('signs LAN control with each device\'s own key, for the owner only', () => {
+    expect(lanKeysOf(me({ role: 'admin', lan_keys: { lamp: 'k' } }))).toBeUndefined();
+    expect(lanKeysOf(me({ role: 'owner', lan_keys: { lamp: 'k' } }))).toEqual({ fallback: 'kid-secret', devices: { lamp: 'k' } });
+    expect(lanKeysOf(me({ role: 'owner', lan_keys: null }))).toEqual({ fallback: 'kid-secret', devices: {} });
+    expect(lanKeysOf({ id: 'solo', mqtt_secret: 's' })).toEqual({ fallback: 's', devices: {} });
   });
 
   it('resolves limits like the server: a device beats its room', () => {

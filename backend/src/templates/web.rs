@@ -620,6 +620,16 @@ pub async fn decommission_device_api(
     match decommission_managed_device(conn, &device_id_str, &home.home_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {
+            // Its login ends with it (the wipe may not reach an offline device).
+            if let Err(e) = crate::devices::login::revoke(conn, &device_id_str) {
+                log::error!("{e}");
+                return HttpResponse::InternalServerError().finish();
+            }
+            // A unit we sold is free for its next owner once decommissioned.
+            if let Err(e) = crate::products::db::release_device(conn, &home.home_id, &device_id_str) {
+                log::error!("{e}");
+                return HttpResponse::InternalServerError().finish();
+            }
             publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::NoContent().finish()
         }
@@ -650,6 +660,27 @@ pub async fn delete_device_api(
             publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::NoContent().finish()
         }
+        Err(e) => {
+            log::error!("{e}");
+            HttpResponse::InternalServerError().finish()
+        }
+    }
+}
+
+/// The device's own MQTT login and the home's LAN key, for setting it up over
+/// Bluetooth or USB. Owner and admins (they set devices up).
+pub async fn device_login_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+    let conn = &mut db_conn!(pool);
+    let home = match require_home(&req, conn) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    if let Err(r) = home.require_manage() {
+        return r;
+    }
+    match crate::devices::login::for_device(conn, &home.home_id, &path.into_inner()) {
+        Ok(Some(l)) => HttpResponse::Ok().json(serde_json::json!({ "user": l.user, "secret": l.secret, "lan_key": l.lan_key })),
+        Ok(None) => HttpResponse::NotFound().finish(),
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()

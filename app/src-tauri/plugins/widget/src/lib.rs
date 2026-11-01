@@ -33,7 +33,7 @@ fn run<R: Runtime>(app: &AppHandle<R>, command: &str, args: serde_json::Value) -
     call(app, command, args).map(|_| ())
 }
 
-/// Replaces what the widget knows: `{ apiUrl, token, homeId, lanSecret,
+/// Replaces what the widget knows: `{ apiUrl, token, homeId, lanSecret, lanKeys,
 /// lights: [{ id, name, room }], endpoints: { deviceId: { ip, port } } }`.
 /// Fields left out keep their stored value, so the app can send just the
 /// part that changed.

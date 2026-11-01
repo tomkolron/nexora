@@ -172,6 +172,7 @@ module/
 | `users` | Google OAuth flow, email + password sign-up/sign-in (`account.rs`, `password.rs`), user creation/lookup, profile |
 | `devices` | MQTT broker auth (Mosquitto go-auth callbacks), device state persistence, sensor reading storage with auto-pruning (5000 rows per topic) |
 | `templates` | Room and component CRUD, managed device assignment, grid layout persistence |
+| `products` | Products we sell (`products.json`) and their units: factory registration, QR setup codes, adding a unit to a home |
 | `commands` | Scene commands -- named sets of component-to-state mappings |
 | `automations` | Server-side timers (one-shot / weekly) and presence rules (arrive / leave via LAN scans); background runner. See `docs/automations.md` |
 | `health` | Home health: per-device connectivity/vitals (`device_health`), connection history (`device_events`, 30-day / 1000-per-device retention), diagnosed issues (`health_issues`). A monitor thread pings quiet devices, marks unresponsive ones offline and re-evaluates every home each minute |
@@ -265,6 +266,11 @@ The `library/NexoraDevice/` package provides the full device runtime:
 
 The backend dynamically generates Arduino sketches (`sketch.rs`) based on a room's component configuration. Each component type (toggle, gauge, sensor, AC, TV) maps to specific Arduino code (GPIO setup, MQTT topic subscriptions, sensor reading loops, IR protocol handling).
 
+### Products
+
+Units we sell run a fixed factory image per model (`sketch/product.cpp`, built by the `product_*`
+envs); see "Products we sell" under API Endpoints.
+
 ### Supported Hardware
 
 - **Boards**: ESP32-DevKit, ESP32-C3 SuperMini
@@ -335,6 +341,7 @@ users
 | `templates` | Rooms | id, user_id, name, position |
 | `template_components` | Room components | id, template_id, component_type, topic_suffix, config (JSON), grid layout |
 | `managed_devices` | ESP32 devices | id, user_id, template_id (nullable), name |
+| `device_units` | Units we sold, registered at the factory | serial (chip MAC) PK, model, code_hash (sha256 of the setup code), home_id/device_id once added (cleared by decommissioning) |
 | `device_states` | Last-known device state | (user_id, device_id) PK, state |
 | `sensor_readings` | Time-series sensor data | device_id, topic, value, recorded_at |
 | `commands` | Scene definitions | id, user_id, actions (JSON), show_on_home |
@@ -398,15 +405,46 @@ Attempts are reserved before the Argon2 check, so parallel guesses count.
 | `POST` | `/invites/{token}/signup` | `{name?, password}`: creates the invitee's account and joins in one step, signed in. The emailed link proves the address, so no code. Only for addresses without an account (`409 account_exists`: sign in instead) |
 | `POST` | `/invites/{token}/decline` | The invitee says no; the link stops working |
 
-`GET /users/me` includes `home: {id, role, owner_name, shared, restricted, access}`: `access` is
-the caller's own limits. Devices log in as the owner, and no one else is ever sent that login, so
-Bluetooth device setup is the owner's alone for now.
+`GET /users/me` includes `home: {id, role, owner_name, shared, restricted, access, lan_keys}`:
+`access` is the caller's own limits; `lan_keys` (device id → key) signs direct LAN control, sent
+to the owner only.
+Devices get their own login for setup from `POST /devices/{id}/login` (owner and admins; see
+Device logins below).
 
 App side (`shared/ui/src/lib/home.ts`): MQTT topics use `home.id` while the MQTT login stays the
 account's own; LAN direct control is owner-only; the local-first copies (IndexedDB, SQLite) are kept
 per account *and* home, so joining or leaving starts from a full snapshot. Pages: **People**
 (`/people`: members, roles, limits, invite links) and the invite landing page (`/invite?token=…`,
 public: sign up or in, join, get the app).
+
+### Products we sell (QR setup)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/units/lookup` | Public. `{code}` → `{model, name, ble_name, claimed}`. Wrong codes count against the caller's network (10 per 15 minutes) |
+| `POST` | `/units/claim` | Owner/admin. `{code, room_id \| room_name, name?}` → adds the unit as a device in that room, with its components tied to it (`201`); again from the same home returns the same device (`200`), with no room needed; `409 claimed_elsewhere` while it's in another home. Only decommissioning the device (`POST /devices/{id}/decommission`, which also wipes its Wi-Fi and login) frees the unit; a deleted device can be added again to the same home only |
+| `GET` | `/admin/products` | App admin. Models with their board (chip, flash offsets) and default pins |
+| `POST` | `/admin/firmware` | App admin. `{model, pins}` → `{id, status}`: builds that model's factory images with those pins (cached per model and pins until the server restarts); poll `GET /admin/firmware/{id}`, then fetch `/admin/firmware/{id}/{bootloader\|partitions\|firmware}` |
+| `POST` | `/admin/units` | App admin. `{model, mac, pins, force?}` → `{serial, pins, code, setup_url, ble_name}`; registering a chip again issues a new code (the old label stops working); a unit in someone's home needs `force` |
+
+App admins are the emails in `NEXORA_APP_ADMINS`; every `/admin/*` route is a 404 for anyone else,
+and `/users/me` says `app_admin: true` for them.
+
+A unit's serial is its chip MAC. The factory panel (`/admin/factory`, Chrome on a desktop) builds the
+model's firmware (`firmware/sketch/product.cpp`, `product_*` envs in `platformio.ini`, matching
+`backend/src/products/products.json`) with the unit's pins, flashes it over USB (Web Serial), reads the
+MAC, registers the unit and shows its QR label (`{FRONTEND_URL}/setup?c=<code>`) to print. The code
+is shown once and stored only as a hash; a lost label means registering the unit again. Units boot
+into Bluetooth setup as `Nexora DDEEFF` (last 3 MAC bytes), and their firmware only trusts the
+pinned root certificates in `firmware/sketch/nexora_roots.h` and only installs signed updates.
+
+App side: `/setup` (`shared/ui/src/screens/SetupScreen.tsx`, public) reads the code from the link, or
+from the camera (BarcodeDetector) or typing when opened from **Devices → Add device**. It gets the
+person signed up or in, adds the unit to a room, connects over Bluetooth to that unit's name only,
+sends Wi-Fi plus the device id and the unit's own login (returned by the claim), then waits for it on
+`/home-health`.
+Bluetooth works in Chrome (Android, desktop) and the desktop app; the phone apps have no Bluetooth
+plugin yet, so the page says to use one of those.
 
 ### Users
 
@@ -673,13 +711,13 @@ Every 30 seconds (background Tokio task):
   (lists, room components, sync snapshots, health, readings).
 - Automations run with the home's rights, so a member can only create, change,
   run, pause or delete one whose every target they control.
-- Firmware always carries the **owner's** MQTT login, whoever builds it. The
-  secret is never shown: sketches carry `.mqttSecret = "***"` (stored and
-  returned masked) and the build fills in the real one only for the copy it
-  compiles. Update manifests (with the image's download link) go to the
+- Firmware carries the **device's own** MQTT login (Device logins below),
+  whoever builds it. Its secrets are never shown: sketches carry
+  `.mqttSecret = "***"` and `.lanKey = "***"` (stored and returned masked) and
+  the build fills in the real ones only for the copy it compiles. Update manifests (with the image's download link) go to the
   device alone, never back to the client that triggered the update.
-- MQTT ACL: a user may use `home/{their_user_id}/#` (devices log in as the
-  owner). A member of another home may subscribe within it; the broker
+- MQTT ACL: a user may use `home/{their_user_id}/#` (devices set up before
+  device logins still log in as the owner). A member of another home may subscribe within it; the broker
   re-checks read access per delivered message, so hidden devices' topics never
   reach them. Everyone in another home, admins included, may publish only
   `…_cmd` to devices they control, `ping` to devices they can see, and
@@ -691,6 +729,26 @@ Every 30 seconds (background Tokio task):
 
 - Mosquitto delegates auth to backend via `mosquitto-go-auth` HTTP plugin
 - Users authenticate with `user_id` (username) and `mqtt_secret` (password)
+- Devices authenticate as themselves: `<home id>.<device id>` with their own secret and
+  their device id as client id (`backend/src/devices/login.rs`, table `device_logins`), and
+  may only use `home/<home id>/devices/<device id>/…`. Their secret goes into their build
+  and over Bluetooth setup, never the owner's password; decommissioning ends it. Direct LAN
+  control is signed with each device's own LAN key.
+- Rotation: only the owner and admins are ever given a device's login. When an admin is
+  removed, leaves or is demoted, every device in the home gets a new secret and LAN key.
+  Each is sealed (AES-256-GCM, bound to the device id) with a key the device made itself
+  and sends on `…/keys` (only the device may publish it, only the server may read it; the
+  first one counts), and kept retained on `…/keys/new`. A device that was offline logs in
+  with an older secret as `<home id>.<device id>~rekey` (client id `<device id>~rekey`),
+  which may only read `keys/new`; its first login with the new secret ends the old ones.
+  No person's login may touch `keys` topics. The device key lives in its own NVS namespace
+  (`nexora_k`), so a Wi-Fi reset keeps it; erasing the whole flash makes a new one, and such
+  a device must be set up again after the next rotation.
+- Devices still logging in as the owner (its account, their device id as client id) are
+  rebuilt with their own login and updated automatically (`devices/migrate.rs`; up to 3
+  tries, 6 hours apart, only for devices whose firmware this server built or holds a
+  sketch for). The firmware takes a device login built into it over an owner's login that
+  setup stored.
 - Only the backend's internal MQTT user has superuser privileges
 
 ### Credential Protection

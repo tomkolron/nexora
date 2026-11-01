@@ -1,3 +1,4 @@
+pub mod admin;
 pub mod auth_codes;
 pub mod automations;
 pub mod backup;
@@ -12,6 +13,7 @@ pub mod devices;
 pub mod integrations;
 pub mod login_throttle;
 pub mod ota;
+pub mod products;
 pub mod rate_limit;
 pub mod schema;
 pub mod sync;

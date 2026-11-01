@@ -33,6 +33,8 @@ services:
       MQTT_USER: ${MQTT_USER}
       MQTT_PASSWORD: ${MQTT_PASSWORD}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      # App admins (emails): the factory panel for units we sell.
+      NEXORA_APP_ADMINS: ${NEXORA_APP_ADMINS:-}
       SESSION_SECRET_KEY: ${SESSION_SECRET_KEY}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}

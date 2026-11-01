@@ -6,10 +6,10 @@ import {
   Spinner, Badge,
 } from '@chakra-ui/react';
 import { useRouter } from 'next/navigation';
-import { bleConnect, loadProvWifi, saveProvWifi, isBleAvailable, BleSession, SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR } from '@/lib/ble';
+import { bleConnect, loadProvWifi, saveProvWifi, isBleAvailable, BleSession, SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR, LANK_CHAR } from '@/lib/ble';
 import { isNative } from '@/lib/mobileSession';
 import { useGetUser, buildFirmware } from '@/lib/api';
-import { OWNER_ONLY_SETUP, deviceLoginOf } from '@nexora/ui/lib/home';
+import { fetchDeviceLogin } from '@nexora/ui/lib/deviceLogin';
 import { useManagersOnly } from '@nexora/ui/lib/homeGuard';
 
 type Phase = 'idle' | 'scanning' | 'connected' | 'sending' | 'building' | 'done' | 'error';
@@ -35,10 +35,6 @@ export default function ProvisionPage() {
     if (!user) return;
     setBroker(b => b || user.mqtt_broker);
     setMqttPort(p => p || String(user.mqtt_port));
-    // Devices log in as the home's owner, whoever sets them up.
-    const login = deviceLoginOf(user);
-    setMqttUser(u => u || (login?.user ?? ''));
-    setMqttPass(p => p || (login?.secret ?? ''));
   }, [user]);
 
   async function doSend(s: BleSession, wifiSsid: string, wifiPass: string) {
@@ -46,17 +42,19 @@ export default function ProvisionPage() {
     // (race: user data may not have loaded before doSend is called on native).
     const effectiveBroker   = broker   || user?.mqtt_broker             || '';
     const effectivePort     = mqttPort || (user?.mqtt_port ? String(user.mqtt_port) : '');
-    const effectiveMqttUser = mqttUser || deviceLoginOf(user)?.user   || '';
-    const effectiveMqttPass = mqttPass || deviceLoginOf(user)?.secret || '';
     try {
-      // Without a login the device would join Wi-Fi but never reach the home.
-      if (!effectiveMqttUser || !effectiveMqttPass) throw new Error(OWNER_ONLY_SETUP);
+      // The device's own login (it reaches only its own topics), unless one
+      // was typed in by hand.
+      const login = !mqttUser && deviceId ? await fetchDeviceLogin(deviceId) : null;
+      const effectiveMqttUser = mqttUser || login?.user || '';
+      const effectiveMqttPass = mqttPass || login?.secret || '';
       await saveProvWifi(wifiSsid, wifiPass);
       await s.write(SSID_CHAR, wifiSsid,  true);
       await s.write(PASS_CHAR, wifiPass);
       if (deviceId)           await s.write(DID_CHAR,  deviceId);
       if (effectiveMqttUser)  await s.write(MUSR_CHAR, effectiveMqttUser);
       if (effectiveMqttPass)  await s.write(MPAS_CHAR, effectiveMqttPass);
+      if (login)              await s.write(LANK_CHAR, login.lan_key);
       if (effectiveBroker)    await s.write(BRKR_CHAR, effectiveBroker, true);
       if (effectivePort)      await s.write(MPRT_CHAR, effectivePort,   true);
       await s.write(CMIT_CHAR, '1', true);
@@ -317,7 +315,7 @@ export default function ProvisionPage() {
                     Go to Home
                   </Button>
                   <Button variant="ghost" size="sm" color="#938f9e"
-                    onClick={() => { setPhase('idle'); setSsid(''); setPass(''); setDeviceId(''); setMqttUser(deviceLoginOf(user)?.user ?? ''); setMqttPass(deviceLoginOf(user)?.secret ?? ''); setBroker(user?.mqtt_broker ?? process.env.NEXT_PUBLIC_DEVICE_MQTT_BROKER ?? ''); setMqttPort(user ? String(user.mqtt_port) : (process.env.NEXT_PUBLIC_DEVICE_MQTT_PORT ?? '8883')); setDeviceName(''); setSession(null); }}>
+                    onClick={() => { setPhase('idle'); setSsid(''); setPass(''); setDeviceId(''); setMqttUser(''); setMqttPass(''); setBroker(user?.mqtt_broker ?? process.env.NEXT_PUBLIC_DEVICE_MQTT_BROKER ?? ''); setMqttPort(user ? String(user.mqtt_port) : (process.env.NEXT_PUBLIC_DEVICE_MQTT_PORT ?? '8883')); setDeviceName(''); setSession(null); }}>
                     Sync another
                   </Button>
                 </HStack>

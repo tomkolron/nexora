@@ -3,13 +3,14 @@
 // signed-in person at the bottom. It's fixed to the left edge and pushes the
 // page over, so every page that renders it gets the same frame.
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import NextLink from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import useSWR from 'swr';
-import { Blocks, Cpu, Download, House, Settings, Sparkles, Timer, Users, type LucideIcon } from 'lucide-react';
+import { Blocks, Cpu, Download, Factory, House, Settings, Sparkles, Timer, Users, type LucideIcon } from 'lucide-react';
 import NexoraLogo from '@/components/NexoraLogo';
 import { listTemplates, useGetUser } from '@/lib/api';
+import { isNative } from '@/lib/mobileSession';
 import { signOut } from '../lib/auth';
 import { pageAllowed } from '../lib/home';
 import { FONT, T } from '../tokens';
@@ -33,7 +34,21 @@ function cityOf(timeZone: string): string {
   return (timeZone.split('/').pop() ?? timeZone).replace(/_/g, ' ');
 }
 
-export function Avatar({ name, size = 34 }: { name?: string; size?: number }) {
+/** The signed-in person: their Google picture when they have one (as on the
+ *  profile page), otherwise their initial. */
+export function Avatar({ name, picture, size = 34 }: { name?: string; picture?: string | null; size?: number }) {
+  // Remember which picture failed, so a new one gets its own try.
+  const [broken, setBroken] = useState<string | null>(null);
+  if (picture && broken !== picture) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element -- remote avatar; the app is a static export
+      <img
+        src={picture} alt="" aria-hidden width={size} height={size}
+        referrerPolicy="no-referrer" onError={() => setBroken(picture)}
+        style={{ width: size, height: size, borderRadius: '50%', objectFit: 'cover', flexShrink: 0, display: 'block' }}
+      />
+    );
+  }
   return (
     <span aria-hidden style={{
       width: size, height: size, borderRadius: '50%', background: T.border, flexShrink: 0,
@@ -61,6 +76,9 @@ export default function NavBar({ hideDownload = false, extraLinks = [] }: {
   const links = [
     ...(hideDownload ? allLinks.filter(l => l.href !== '/download') : allLinks),
     ...extraLinks,
+    // Nexora's own admins: making the units we sell. Flashing needs Chrome's
+    // Web Serial, so the website only.
+    ...(user?.app_admin && !isNative() ? [{ href: '/admin/factory', label: 'Factory', icon: Factory }] : []),
   ].filter(l => pageAllowed(user, l.href));
   // A room's page belongs to Home, where rooms are managed.
   const isActive = (href: string) => pathname.startsWith(href) || (href === '/dashboard' && pathname.startsWith('/rooms'));
@@ -122,7 +140,7 @@ export default function NavBar({ hideDownload = false, extraLinks = [] }: {
           display: 'flex', alignItems: 'center', gap: 10,
         }}>
           <NextLink href="/profile" style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0, textDecoration: 'none' }}>
-            <Avatar name={user?.name} />
+            <Avatar name={user?.name} picture={user?.profile_picture} />
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 14, fontWeight: 500, color: T.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{firstName || 'Profile'}</div>
               <div style={{ fontSize: 12, color: T.muted }}>Profile</div>

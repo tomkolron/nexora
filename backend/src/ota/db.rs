@@ -323,6 +323,26 @@ pub fn upsert_sketch(
     device_sketch::table.find(device_id).first(conn)
 }
 
+/// The stored sketch's region baseline (`regions::Baseline`); None for a
+/// sketch saved before baselines.
+pub fn sketch_base(sketch: &DeviceSketch) -> Option<super::regions::Baseline> {
+    sketch.base_hash.as_deref().and_then(|b| serde_json::from_str(b).ok())
+}
+
+/// [`upsert_sketch`] with its region baseline (the upsert alone clears it).
+pub fn save_sketch(
+    conn: &mut SqliteConnection,
+    device_id: &str,
+    board: &str,
+    source: &str,
+    mode: &str,
+    base: &super::regions::Baseline,
+) -> QueryResult<DeviceSketch> {
+    upsert_sketch(conn, device_id, board, source, mode)?;
+    set_sketch_base_hash(conn, device_id, &serde_json::to_string(base).unwrap_or_default())?;
+    device_sketch::table.find(device_id).first(conn)
+}
+
 /// Update only the source (used when merging component regions / saving edits).
 pub fn set_sketch_source(
     conn: &mut SqliteConnection,

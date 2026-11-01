@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
+import type { LanKeys } from '@nexora/ui/lib/home';
 import { setWidgetEndpoint } from '@/lib/homeWidget';
 
 export interface LanDevice {
@@ -17,7 +18,7 @@ export interface StateUpdate {
   entries: Record<string, string>;
 }
 
-export function useLocalDevices(userId: string | undefined, mqttSecret: string | undefined) {
+export function useLocalDevices(userId: string | undefined, lan: LanKeys | undefined) {
   const [devices, setDevices] = useState<Map<string, LanDevice>>(new Map());
   const [stateUpdates, setStateUpdates] = useState<StateUpdate | null>(null);
 
@@ -26,8 +27,11 @@ export function useLocalDevices(userId: string | undefined, mqttSecret: string |
     [devices],
   );
 
+  // By value: a fresh object on every render mustn't restart discovery.
+  const fallback = lan?.fallback;
+  const devicesKey = JSON.stringify(lan?.devices ?? {});
   useEffect(() => {
-    if (!userId || !mqttSecret) return;
+    if (!userId || !fallback) return;
 
     let mounted = true;
     const unlisteners: UnlistenFn[] = [];
@@ -58,7 +62,7 @@ export function useLocalDevices(userId: string | undefined, mqttSecret: string |
       );
 
       try {
-        await invoke('lan_start_discovery', { userId, mqttSecret });
+        await invoke('lan_start_discovery', { userId, mqttSecret: fallback, lanKeys: JSON.parse(devicesKey) });
       } catch (e) {
         console.warn('[useLocalDevices] startDiscovery failed:', e);
       }
@@ -69,7 +73,7 @@ export function useLocalDevices(userId: string | undefined, mqttSecret: string |
       unlisteners.forEach((fn) => fn());
       invoke('lan_stop_discovery').catch(() => {});
     };
-  }, [userId, mqttSecret]);
+  }, [userId, fallback, devicesKey]);
 
   return { localDevices: devices, isLocalAvailable, stateUpdates };
 }

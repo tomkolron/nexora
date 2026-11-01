@@ -4,8 +4,9 @@ import { useRouter } from 'next/navigation';
 import {
   Box, Button, FormControl, FormLabel, Input, Modal, ModalBody,
   ModalCloseButton, ModalFooter, ModalHeader,
-  ModalOverlay, Select, useDisclosure,
+  ModalOverlay, Select, Text, useDisclosure,
 } from '@chakra-ui/react';
+import NextLink from 'next/link';
 import SheetModalContent from '@nexora/ui/components/SheetModalContent';
 import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
@@ -30,11 +31,12 @@ import { useLocalDevices } from '@/hooks/useLocalDevices';
 import { PONG_TIMEOUT_MS, PING_INTERVAL_MS, FORCE_CONNECTED } from '@/lib/deviceConstants';
 import {
   bleConnect, loadProvWifi, saveProvWifi, isBleAvailable, BleSession,
-  SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR,
+  SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR, LANK_CHAR,
 } from '@/lib/ble';
 import { isNative } from '@/lib/mobileSession';
 import { useIsWide } from '@/hooks/useIsWide';
-import { OWNER_ONLY_SETUP, deviceLoginOf, homeIdOf, lanSecretOf } from '@nexora/ui/lib/home';
+import { homeIdOf, lanKeysOf } from '@nexora/ui/lib/home';
+import { fetchDeviceLogin } from '@nexora/ui/lib/deviceLogin';
 import { useManagersOnly } from '@nexora/ui/lib/homeGuard';
 
 type ProvPhase = 'idle' | 'scanning' | 'connected' | 'sending' | 'done' | 'error';
@@ -44,7 +46,7 @@ export default function DevicesPage() {
   // Rooms and devices are managed by the home's owner and admins.
   useManagersOnly();
   const { messages, timestamps, connected, publish } = useMqtt(user?.id, user?.mqtt_secret, user?.mqtt_broker, user?.mqtt_port, user?.mqtt_tls, user?.mqtt_url, homeIdOf(user));
-  const { localDevices } = useLocalDevices(homeIdOf(user), lanSecretOf(user));
+  const { localDevices } = useLocalDevices(homeIdOf(user), lanKeysOf(user));
 
   const [devices, setDevices] = useState<ManagedDevice[]>([]);
   // Pings start once the broker is up and the list is loaded; silent devices are "connecting" until then.
@@ -205,11 +207,11 @@ export default function DevicesPage() {
       await session.write(SSID_CHAR, ssid, true);
       await session.write(PASS_CHAR, pass);
       await session.write(DID_CHAR, provDevice.id);
-      // Devices log in as the home's owner, whoever sets them up.
-      const login = deviceLoginOf(user);
-      if (!login) throw new Error(OWNER_ONLY_SETUP);
+      // Its own login, not the owner's: it reaches only its own topics.
+      const login = await fetchDeviceLogin(provDevice.id);
       await session.write(MUSR_CHAR, login.user);
       await session.write(MPAS_CHAR, login.secret);
+      await session.write(LANK_CHAR, login.lan_key);
       if (user.mqtt_broker) await session.write(BRKR_CHAR, user.mqtt_broker, true);
       if (user.mqtt_port) await session.write(MPRT_CHAR, String(user.mqtt_port), true);
       await session.write(CMIT_CHAR, '1', true);
@@ -404,6 +406,14 @@ export default function DevicesPage() {
           <ModalHeader>Add device</ModalHeader>
           <ModalCloseButton />
           <ModalBody>
+            <Box
+              as={NextLink} href="/setup" display="block" mb={5} p={4} borderRadius="12px"
+              border="1px solid #3a2f63" bg="#1c1828" _hover={{ borderColor: '#b197fc' }}
+            >
+              <Text fontWeight={700} color="#f4f2f8">Bought a Nexora product?</Text>
+              <Text fontSize="sm" color="#938f9e" mt={1}>Scan its QR code or enter its setup code. It sets itself up →</Text>
+            </Box>
+            <Text fontSize="xs" color="#6a6775" fontWeight={700} letterSpacing="0.06em" mb={3}>OR ADD A DEVICE YOU BUILT</Text>
             <FormControl mb={4} isRequired>
               <FormLabel>Device name</FormLabel>
               <Input placeholder="e.g. Living Room ESP32" value={newName} onChange={e => setNewName(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleCreate()} autoFocus />
@@ -465,7 +475,8 @@ export default function DevicesPage() {
               <>
                 <span style={{ color: '#f4f2f8', fontWeight: 600 }}>{confirmAction.device.name}</span> will be
                 detached from its room and its stored WiFi + MQTT credentials erased. The device will restart
-                into BLE provisioning mode.
+                into BLE provisioning mode. If it&apos;s a Nexora product, it&apos;s released from your home so
+                someone else can set it up with its QR code.
               </>
             ) : (
               <>

@@ -159,7 +159,6 @@ class LightsWidget : AppWidgetProvider() {
         private fun runOverLan(ctx: Context, state: WidgetState, command: Light): Boolean {
             if (!command.allLan || command.actions.isEmpty()) return false
             val homeId = state.homeId ?: return false
-            val secret = state.lanSecret ?: return false
             if (!LanClient.onWifi(ctx)) return false
             val wanted = command.actions.map { it.deviceId }.toSet()
             var endpoints = state.endpoints
@@ -170,6 +169,7 @@ class LightsWidget : AppWidgetProvider() {
             }
             return command.actions.all { a ->
                 val ep = endpoints[a.deviceId] ?: return@all false
+                val secret = state.keyFor(a.deviceId) ?: return@all false
                 LanClient.send(homeId, secret, a.deviceId, ep, a.key, a.payload)
             }
         }
@@ -178,7 +178,7 @@ class LightsWidget : AppWidgetProvider() {
             val deviceId = light.deviceId ?: return false
             val key = light.cmdKey ?: return false
             val homeId = state.homeId ?: return false
-            val secret = state.lanSecret ?: return false
+            val secret = state.keyFor(deviceId) ?: return false
             if (!LanClient.onWifi(ctx)) return false
             val known = state.endpoints[deviceId]
             if (known != null && LanClient.send(homeId, secret, deviceId, known, key, light.payload(on))) return true

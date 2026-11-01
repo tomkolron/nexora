@@ -14,6 +14,8 @@ export const MUSR_CHAR = '4e585205-4f54-4120-8000-00805f9b34fb';
 export const MPAS_CHAR = '4e585206-4f54-4120-8000-00805f9b34fb';
 export const BRKR_CHAR = '4e585207-4f54-4120-8000-00805f9b34fb';
 export const MPRT_CHAR = '4e585208-4f54-4120-8000-00805f9b34fb';
+/** The home's LAN key (signs direct LAN control). */
+export const LANK_CHAR = '4e585209-4f54-4120-8000-00805f9b34fb';
 
 // Re-export for convenience
 export { saveProvWifi, loadProvWifi };
@@ -38,14 +40,17 @@ export async function bleScan(): Promise<BleDevice[]> {
 }
 
 /**
- * Scan for nearby devices and connect to the first one found.
- * Compatible with the 0-arg API used by provision/page.tsx.
+ * Scan for nearby devices and connect to the first one found, or to the one
+ * named `name` ("Nexora DDEEFF", from a unit's QR label).
  * For a device-picker UI, call bleScan() + bleConnectById() directly.
  */
-export async function bleConnect(): Promise<BleSession> {
+export async function bleConnect(name?: string): Promise<BleSession> {
   const devices = await bleScan();
-  if (devices.length === 0) throw new Error('No Nexora device found nearby');
-  return bleConnectById(devices[0].deviceId);
+  const device = name ? devices.find(d => d.name === name) : devices[0];
+  if (!device) {
+    throw new Error(name ? `Couldn’t find ${name} nearby` : 'No Nexora device found nearby');
+  }
+  return bleConnectById(device.deviceId);
 }
 
 export async function bleConnectById(deviceId: string): Promise<BleSession> {
@@ -66,4 +71,15 @@ export async function bleConnectById(deviceId: string): Promise<BleSession> {
 export function isBleAvailable(): boolean {
   // btleplug is compiled in on desktop; always available in the Tauri context.
   return true;
+}
+
+/** Why Bluetooth setup can't run here, or null if it can. The phone apps
+ *  don't have a Bluetooth plugin yet (src-tauri/src/plugins/ble.rs is
+ *  desktop-only). */
+export function bleUnavailableReason(): string | null {
+  // UA, not plugin-os: see isMobilePlatform in googleAuth.ts.
+  const mobile = typeof navigator !== 'undefined' && /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+  return mobile
+    ? 'Setting up over Bluetooth isn’t in the phone app yet. Open this page in Chrome on an Android phone or a computer, or use the Nexora desktop app.'
+    : null;
 }

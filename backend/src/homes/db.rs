@@ -3,8 +3,8 @@ use diesel::prelude::*;
 
 use super::{AccessRule, Level, Role, Subject};
 use crate::schema::{
-    commands, home_invites, invite_emails, home_members, integration_devices, integrations, managed_devices,
-    member_access, presence_people, templates, users,
+    commands, device_units, home_invites, home_members, integration_devices, integrations, invite_emails,
+    managed_devices, member_access, presence_people, templates, users,
 };
 use crate::users::models::User;
 
@@ -150,7 +150,11 @@ pub fn has_own_home_data(conn: &mut SqliteConnection, user_id: &str) -> QueryRes
     let cmds: bool = diesel::select(exists(commands::table.filter(commands::user_id.eq(user_id)))).get_result(conn)?;
     let ints: bool =
         diesel::select(exists(integrations::table.filter(integrations::user_id.eq(user_id)))).get_result(conn)?;
-    Ok(rooms || devices || cmds || ints)
+    // A unit they bought stays theirs until decommissioned, even with its
+    // device deleted; in another home they couldn't add it back or release it.
+    let units: bool =
+        diesel::select(exists(device_units::table.filter(device_units::home_id.eq(user_id)))).get_result(conn)?;
+    Ok(rooms || devices || cmds || ints || units)
 }
 
 pub fn has_members(conn: &mut SqliteConnection, home_id: &str) -> QueryResult<bool> {

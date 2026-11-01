@@ -459,6 +459,7 @@ static ROUTES: &[Route] = &[
         || json!({"name": "renamed", "template_id": "{room}"})
     ),
     r!("DELETE", "/devices/{id}", "/devices/{device}", Authed),
+    r!("POST", "/devices/{id}/login", "/devices/{device}/login", Authed),
     r!(
         "POST",
         "/devices/{id}/decommission",
@@ -640,6 +641,25 @@ static ROUTES: &[Route] = &[
         "/invites/x/accept",
         Unauthed("holding the link is the invitation (tests/shared_homes.rs)")
     ),
+    r!(
+        "POST",
+        "/units/lookup",
+        "/units/lookup",
+        Unauthed("public: the setup code on the label is the secret (tests/products.rs)"),
+        || json!({"code": "0000-0000-0000"})
+    ),
+    r!(
+        "POST",
+        "/units/claim",
+        "/units/claim",
+        AuthedOwnerSkipped("needs a unit registered at the factory (tests/products.rs)"),
+        || json!({"code": "0000-0000-0000", "room_id": "{room}"})
+    ),
+    r!("GET", "/admin/products", "/admin/products", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
+    r!("POST", "/admin/units", "/admin/units", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
+    r!("POST", "/admin/firmware", "/admin/firmware", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
+    r!("GET", "/admin/firmware/{id}", "/admin/firmware/x", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
+    r!("GET", "/admin/firmware/{id}/{part}", "/admin/firmware/x/firmware", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
     r!(
         "POST",
         "/invites/{token}/signup",

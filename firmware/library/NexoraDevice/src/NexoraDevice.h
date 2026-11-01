@@ -169,6 +169,13 @@ private:
   void setLed(bool on);
   void updateStatusLed();
   void startBleFallback();
+  static String bleName();
+  // Device logins (backend devices/login.rs): this device's own key, which it
+  // sends the server on every connect and with which the server seals new
+  // logins on keys/new; and fetching them with an older secret.
+  void loadDeviceKey();
+  bool applyNewLogin(const String& sealed);
+  void fetchNewLogin();
   void pollButtons();
 
   DeviceOptions    _opts;
@@ -217,8 +224,12 @@ private:
   String           _wifiSsid;
   String           _wifiPass;
   String           _deviceId;
-  String           _userId;
+  String           _userId;      // MQTT username
+  String           _homeId;      // topics' home id (see DeviceOptions::userId)
   String           _mqttSecret;
+  String           _lanKey;
+  uint8_t          _devKey[32] = {};
+  String           _devKeyHex;
   String           _broker;
   uint16_t         _mqttPort = 0;
 };

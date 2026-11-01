@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { DeviceTransport, type TransportDeps } from '@nexora/ui/lib/deviceTransport';
 import type { MqttPublish } from '@/hooks/useMqtt';
 import { useLocalDevices } from '@/hooks/useLocalDevices';
+import type { LanKeys } from '@nexora/ui/lib/home';
 
 /**
  * Per-device sticky transport (LAN or MQTT). The failover and retry rules live
@@ -11,10 +12,10 @@ import { useLocalDevices } from '@/hooks/useLocalDevices';
  */
 export function useDeviceTransport(
   userId: string | undefined,
-  mqttSecret: string | undefined,
+  lan: LanKeys | undefined,
   publish: MqttPublish,
 ) {
-  const { localDevices, stateUpdates } = useLocalDevices(userId, mqttSecret);
+  const { localDevices, stateUpdates } = useLocalDevices(userId, lan);
 
   const deps = useCallback(
     (): TransportDeps => ({

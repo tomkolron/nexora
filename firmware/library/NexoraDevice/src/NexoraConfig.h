@@ -101,9 +101,15 @@ struct DeviceOptions {
   const char* wifiPass   = nullptr;
   const char* broker     = nullptr;  // e.g. "iot.trackbudget.app"
   uint16_t    mqttPort   = 8883;     // MQTTS
+  // MQTT login. A device's own login is "<home id>.<device id>"; the home id
+  // (topics are home/<home id>/devices/<device id>/…) is the part before the
+  // dot. A bare home id is the older shared login and still works.
   const char* userId     = nullptr;  // MQTT username
   const char* mqttSecret = nullptr;  // MQTT password
   const char* deviceId   = nullptr;
+  // Signs direct LAN control from the owner's app. Unset: the MQTT password
+  // (older devices).
+  const char* lanKey     = nullptr;
   const char* fwVersion  = "0.0.0";  // reported on connect / used by OTA
   bool        mqttTls    = true;     // false → plain MQTT (e.g. local dev broker on :1883)
 

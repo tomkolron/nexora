@@ -13,7 +13,7 @@ import {
   GOOGLE_LINK_CODE_PREFIX, GOOGLE_LINK_RESULT_EVENT, SIGNED_IN_EVENT, completeGoogleLink, takeReturnPath,
 } from '@nexora/ui/lib/auth';
 import { useMqtt } from '@/hooks/useMqtt';
-import { homeIdOf, lanSecretOf, rememberHomeId, rememberedHomeId } from '@nexora/ui/lib/home';
+import { homeIdOf, lanKeysOf, rememberHomeId, rememberedHomeId } from '@nexora/ui/lib/home';
 import { setWidgetAccount, setWidgetToken } from '@/lib/homeWidget';
 import { currentHomeId } from '@/lib/localMutations';
 
@@ -168,7 +168,7 @@ export default function TauriInit() {
   // next.config.js sets trailingSlash: true, so pathname can be '/login/' as
   // well as '/login' depending on how the route was reached — compare loosely.
   const normalizedPath = pathname?.replace(/\/+$/, '') || '/';
-  const isPublicRoute = normalizedPath === '/login' || normalizedPath === '/signup' || normalizedPath === '/reset-password' || normalizedPath === '/invite';
+  const isPublicRoute = normalizedPath === '/login' || normalizedPath === '/signup' || normalizedPath === '/reset-password' || normalizedPath === '/invite' || normalizedPath === '/setup';
   return isPublicRoute ? null : <TauriSyncEventListener runSyncRef={runSyncRef} />;
 }
 
@@ -191,13 +191,16 @@ function TauriSyncEventListener({ runSyncRef }: { runSyncRef: MutableRefObject<(
   // handed over on every sign-in too (mobileSession.ts); this covers sessions
   // from before the widget existed.
   const homeId = homeIdOf(user);
-  const lanSecret = lanSecretOf(user) ?? null;
+  const lan = lanKeysOf(user);
+  const lanSecret = lan?.fallback ?? null;
+  // By value: a fresh object on every render mustn't resend it.
+  const lanKeysJson = JSON.stringify(lan?.devices ?? {});
   useEffect(() => {
     if (!homeId) return;
     const apiUrl = process.env.NEXT_PUBLIC_API_URL;
-    if (apiUrl) void setWidgetAccount({ apiUrl, homeId, lanSecret });
+    if (apiUrl) void setWidgetAccount({ apiUrl, homeId, lanSecret, lanKeys: JSON.parse(lanKeysJson) });
     void getSessionToken().then(token => { if (token) void setWidgetToken(token); });
-  }, [homeId, lanSecret]);
+  }, [homeId, lanSecret, lanKeysJson]);
 
   useEffect(() => {
     if (!user) return;
