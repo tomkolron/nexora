@@ -833,3 +833,25 @@ async fn the_widget_runs_commands_and_drops_deleted_ones() {
     let (status, _) = send(&app, "POST", "/widget/commands/gone", As::Bearer(&owner), None).await;
     assert_eq!(status, 404);
 }
+
+#[actix_web::test]
+async fn the_widget_shows_gauge_readings_and_cannot_switch_them() {
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let living = room(&app, &owner, "Living").await;
+    let esp = device(&app, &owner, &living, "Living ESP").await;
+    let body = json!({"component_type": "gauge", "label": "Temp", "topic_suffix": "temp", "config": "{\"preset\":\"temperature\"}"});
+    let (status, c) = send(&app, "POST", &format!("/templates/{living}/components"), As::Bearer(&owner), Some(&body)).await;
+    assert_eq!(status, 201, "{c}");
+    let temp = c["id"].as_str().unwrap().to_string();
+    nexora::devices::upsert_device_state(&mut ctx.conn(), &owner.id, &format!("{esp}/temp"), "21.04").unwrap();
+
+    let (status, r) = send(&app, "GET", &format!("/widget/lights?ids={temp}"), As::Bearer(&owner), None).await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(r["lights"][0]["value"], "21.0°C");
+    assert_eq!(r["lights"][0]["can_control"], false);
+    let (status, _) =
+        send(&app, "POST", &format!("/widget/lights/{temp}"), As::Bearer(&owner), Some(&json!({"on": true}))).await;
+    assert_eq!(status, 404, "a gauge isn't a switch");
+}

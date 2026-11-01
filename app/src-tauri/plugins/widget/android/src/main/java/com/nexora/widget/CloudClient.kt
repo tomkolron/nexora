@@ -35,6 +35,7 @@ object CloudClient {
                     cmdKey = o.optStringOrNull("cmd_key"),
                     on = if (o.isNull("on")) null else o.optBoolean("on"),
                     canControl = o.optBoolean("can_control", true),
+                    value = o.optStringOrNull("value"),
                 )
             }
             val carr = obj.optJSONArray("commands") ?: org.json.JSONArray()

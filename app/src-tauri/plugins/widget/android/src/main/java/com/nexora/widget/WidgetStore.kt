@@ -33,7 +33,8 @@ data class LanAction(
 
 /**
  * One tile on the widget: a light (`type` "light", `on` null until a state is
- * known) or a command (`type` "command", run with each tap).
+ * known; gauges and sensors are lights with a `value` instead) or a command
+ * (`type` "command", run with each tap).
  */
 data class Light(
     val id: String,
@@ -52,8 +53,11 @@ data class Light(
     val actions: List<LanAction> = emptyList(),
     /** Commands: every switch is in `actions`, so the LAN alone can run it. */
     val allLan: Boolean = false,
+    /** Gauges and sensors: the last reading, labelled as the app shows it. */
+    val value: String? = null,
 ) {
     val isCommand get() = type == TYPE_COMMAND
+    val isReading get() = !isCommand && (kind == "gauge" || kind == "sensor")
 
     /** The command payload that switches this light, as the dashboard sends it. */
     fun payload(on: Boolean): String = when (kind) {
@@ -75,6 +79,7 @@ data class Light(
         .put("color", color ?: JSONObject.NULL)
         .put("actions", JSONArray(actions.map { it.toJson() }))
         .put("allLan", allLan)
+        .put("value", value ?: JSONObject.NULL)
 
     companion object {
         const val TYPE_LIGHT = "light"
@@ -98,6 +103,7 @@ data class Light(
                     arr.optJSONObject(i)?.let { runCatching { LanAction.fromJson(it) }.getOrNull() }
                 },
                 allLan = o.optBoolean("allLan", false),
+                value = o.optStringOrNull("value"),
             )
         }
     }
@@ -162,6 +168,7 @@ data class WidgetState(
                     deviceId = fresh.deviceId ?: old?.deviceId,
                     cmdKey = fresh.cmdKey ?: old?.cmdKey,
                     on = if (o.has("on")) fresh.on else old?.on,
+                    value = if (o.has("value")) fresh.value else old?.value,
                     canControl = if (o.has("canControl")) fresh.canControl else old?.canControl ?: true,
                 )
             }

@@ -15,8 +15,9 @@ import java.util.concurrent.Executors
  * The home-screen widget: up to six lights the user picked in the app, each a
  * tap to switch. A tap goes over the home Wi-Fi when the phone is on it and
  * knows where the device is, and through the cloud otherwise or when that
- * fails. States come from the cloud (on placement, every 30 minutes, and when
- * the app hands over new settings).
+ * fails. Gauges and sensors show their last reading; tapping one reads again.
+ * States come from the cloud (on placement, every 30 minutes, when the app
+ * hands over new settings, and on a tap on a reading).
  */
 class LightsWidget : AppWidgetProvider() {
 
@@ -32,6 +33,7 @@ class LightsWidget : AppWidgetProvider() {
                 val id = intent.getStringExtra(EXTRA_LIGHT) ?: return
                 inBackground { toggleNow(ctx.applicationContext, id) }
             }
+            ACTION_REFRESH -> inBackground { refreshNow(ctx.applicationContext) }
         }
     }
 
@@ -49,6 +51,7 @@ class LightsWidget : AppWidgetProvider() {
 
     companion object {
         private const val ACTION_TOGGLE = "com.nexora.widget.TOGGLE"
+        private const val ACTION_REFRESH = "com.nexora.widget.REFRESH"
         private const val EXTRA_LIGHT = "light"
 
         /** One thread: taps and refreshes never interleave their state writes. */
@@ -253,6 +256,16 @@ class LightsWidget : AppWidgetProvider() {
                     v.setOnClickPendingIntent(slot, broadcast(ctx, ACTION_TOGGLE, light.id, i + 1))
                     return@forEachIndexed
                 }
+                if (light.isReading) {
+                    v.setInt(slot, "setBackgroundResource", R.drawable.nexora_widget_tile_off)
+                    v.setImageViewResource(ICONS[i], readingIcon(light.value))
+                    v.setInt(ICONS[i], "setColorFilter", ctx.getColor(R.color.nexora_widget_accent))
+                    v.setTextViewText(NAMES[i], light.name)
+                    v.setTextViewText(DETAILS[i], listOfNotNull(light.room.takeIf { it.isNotEmpty() }, light.value ?: "–").joinToString(" · "))
+                    v.setTextColor(DETAILS[i], ctx.getColor(R.color.nexora_widget_text))
+                    v.setOnClickPendingIntent(slot, broadcast(ctx, ACTION_REFRESH, null, i + 1))
+                    return@forEachIndexed
+                }
                 val lit = light.on == true
                 v.setInt(slot, "setBackgroundResource", if (lit) R.drawable.nexora_widget_tile_on else R.drawable.nexora_widget_tile_off)
                 v.setImageViewResource(ICONS[i], icon(light.name))
@@ -265,6 +278,14 @@ class LightsWidget : AppWidgetProvider() {
                 }
             }
             return v
+        }
+
+        /** A reading's icon, by its unit: temperature, humidity, else a gauge. */
+        private fun readingIcon(value: String?): Int = when {
+            value == null -> R.drawable.nexora_widget_icon_gauge
+            value.endsWith("°C") || value.endsWith("°F") -> R.drawable.nexora_widget_icon_thermometer
+            value.endsWith("%") -> R.drawable.nexora_widget_icon_droplets
+            else -> R.drawable.nexora_widget_icon_gauge
         }
 
         /** A command's icon (shared/ui CommandIcons.tsx). */

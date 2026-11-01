@@ -20,8 +20,10 @@ use crate::homes::{HomeCtx, Level, NOT_ALLOWED_DEVICE, forbidden, require_home};
 use crate::schema::{commands, device_states, template_components, templates};
 use crate::templates::models::TemplateComponent;
 
-/// Component types the widget offers: the ones with a plain on/off.
+/// Component types the widget switches: the ones with a plain on/off.
 pub const LIGHT_TYPES: [&str; 2] = ["toggle", "dimmer"];
+/// Component types the widget shows a reading for.
+pub const READING_TYPES: [&str; 2] = ["gauge", "sensor"];
 /// Most lights one request may ask about (the widget shows six).
 const MAX_IDS: usize = 12;
 
@@ -53,8 +55,10 @@ pub struct WidgetLight {
     device_id: Option<String>,
     /// The command key the device listens on (LAN `key`, MQTT topic suffix).
     cmd_key: String,
-    /// None when the device hasn't reported a state yet.
+    /// Lights: None when the device hasn't reported a state yet.
     on: Option<bool>,
+    /// Gauges and sensors: the last reading as the app's tile shows it.
+    value: Option<String>,
     can_control: bool,
 }
 
@@ -68,6 +72,30 @@ fn is_on(kind: &str, state: &str) -> bool {
     match kind {
         "dimmer" => state.trim().parse::<i64>().map(|v| v > 0).unwrap_or(false),
         _ => state == "ON",
+    }
+}
+
+/// A gauge's reading with its unit, exactly as the dashboard labels it
+/// (DeviceWidget.tsx resolveGauge): one decimal, "°C" and "%" stuck to the
+/// number, any other unit after a space.
+fn gauge_label(config: &str, state: &str) -> Option<String> {
+    let value = state.trim().parse::<f64>().ok().filter(|v| v.is_finite())?;
+    let cfg = serde_json::from_str::<serde_json::Value>(config).unwrap_or_default();
+    let unit = match cfg.get("preset").and_then(|p| p.as_str()).unwrap_or("percentage") {
+        "temperature" if cfg.get("scale").and_then(|s| s.as_str()) == Some("F") => "°F".to_string(),
+        "temperature" => "°C".to_string(),
+        "range" => cfg.get("unit").and_then(|u| u.as_str()).unwrap_or("").to_string(),
+        _ => "%".to_string(),
+    };
+    let sep = if unit.is_empty() || unit == "%" || unit.starts_with('°') { "" } else { " " };
+    Some(format!("{value:.1}{sep}{unit}"))
+}
+
+/// What a reading tile shows for a reported state.
+fn reading(kind: &str, config: &str, state: &str) -> Option<String> {
+    match kind {
+        "gauge" => gauge_label(config, state),
+        _ => Some(state.to_string()).filter(|s| !s.is_empty()),
     }
 }
 
@@ -86,8 +114,9 @@ fn level(home: &HomeCtx, topo: &Topology, c: &TemplateComponent) -> Level {
     if home.unrestricted() { Level::Control } else { home.component_level(topo, &c.template_id, &c.config) }
 }
 
-/// GET /api/widget/lights?ids=a,b,c — the asked-for lights this member can
-/// see, in the order asked, with their last reported state. Ids that are gone
+/// GET /api/widget/lights?ids=a,b,c — the asked-for lights, gauges and
+/// sensors this member can see, in the order asked, with their last reported
+/// state. Ids that are gone
 /// or hidden are left out, which is how the widget learns to drop them.
 pub async fn widget_lights_api(pool: web::Data<DbPool>, req: HttpRequest, query: web::Query<LightsQuery>) -> HttpResponse {
     let conn = &mut db_conn!(pool);
@@ -187,13 +216,14 @@ fn load_lights(conn: &mut SqliteConnection, home: &HomeCtx, ids: &[String]) -> Q
         .inner_join(templates::table)
         .filter(templates::user_id.eq(&home.home_id))
         .filter(template_components::id.eq_any(ids))
-        .filter(template_components::component_type.eq_any(LIGHT_TYPES))
+        .filter(template_components::component_type.eq_any(LIGHT_TYPES.iter().chain(READING_TYPES.iter())))
         .select((TemplateComponent::as_select(), templates::name))
         .load(conn)?;
     let topo = Topology::load(conn, &home.home_id)?;
 
-    // Each visible light, with the device_states key its state is kept under.
-    let mut found: Vec<(WidgetLight, Option<String>)> = Vec::new();
+    // Each visible tile, with the device_states key its state is kept under
+    // (and, for gauges, the config that says how to label it).
+    let mut found: Vec<(WidgetLight, Option<String>, String)> = Vec::new();
     for (c, room) in rows {
         let lvl = level(home, &topo, &c);
         if !lvl.visible() {
@@ -201,6 +231,7 @@ fn load_lights(conn: &mut SqliteConnection, home: &HomeCtx, ids: &[String]) -> Q
         }
         let device_id = topo.component_device(&c.template_id, &c.config).map(str::to_string);
         let state_key = device_id.as_ref().map(|d| format!("{d}/{}", c.topic_suffix));
+        let switchable = lvl == Level::Control && LIGHT_TYPES.contains(&c.component_type.as_str());
         let light = WidgetLight {
             id: c.id,
             name: c.label,
@@ -209,12 +240,13 @@ fn load_lights(conn: &mut SqliteConnection, home: &HomeCtx, ids: &[String]) -> Q
             device_id,
             cmd_key: c.cmd_suffix.unwrap_or_else(|| "cmd".to_string()),
             on: None,
-            can_control: lvl == Level::Control,
+            value: None,
+            can_control: switchable,
         };
-        found.push((light, state_key));
+        found.push((light, state_key, c.config));
     }
 
-    let keys: Vec<&String> = found.iter().filter_map(|(_, k)| k.as_ref()).collect();
+    let keys: Vec<&String> = found.iter().filter_map(|(_, k, _)| k.as_ref()).collect();
     let states: HashMap<String, String> = device_states::table
         .filter(device_states::user_id.eq(&home.home_id))
         .filter(device_states::device_id.eq_any(keys))
@@ -225,8 +257,14 @@ fn load_lights(conn: &mut SqliteConnection, home: &HomeCtx, ids: &[String]) -> Q
 
     let mut lights: Vec<WidgetLight> = found
         .into_iter()
-        .map(|(mut light, key)| {
-            light.on = key.and_then(|k| states.get(&k)).map(|s| is_on(&light.kind, s));
+        .map(|(mut light, key, config)| {
+            if let Some(state) = key.and_then(|k| states.get(&k)) {
+                if READING_TYPES.contains(&light.kind.as_str()) {
+                    light.value = reading(&light.kind, &config, state);
+                } else {
+                    light.on = Some(is_on(&light.kind, state));
+                }
+            }
             light
         })
         .collect();
@@ -313,6 +351,16 @@ mod tests {
         assert!(is_on("dimmer", "40"));
         assert!(!is_on("dimmer", "0"));
         assert!(!is_on("dimmer", "garbage"));
+    }
+
+    #[test]
+    fn gauges_read_like_the_dashboard() {
+        assert_eq!(gauge_label("{}", "48").as_deref(), Some("48.0%"));
+        assert_eq!(gauge_label(r#"{"preset":"temperature"}"#, "23.46").as_deref(), Some("23.5°C"));
+        assert_eq!(gauge_label(r#"{"preset":"temperature","scale":"F"}"#, "71").as_deref(), Some("71.0°F"));
+        assert_eq!(gauge_label(r#"{"preset":"range","unit":"kPa"}"#, "101.3").as_deref(), Some("101.3 kPa"));
+        assert_eq!(gauge_label("{}", "nan?"), None);
+        assert_eq!(reading("sensor", "{}", "open").as_deref(), Some("open"));
     }
 
     #[test]

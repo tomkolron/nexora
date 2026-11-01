@@ -7,6 +7,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { load } from '@tauri-apps/plugin-store';
 import type { CatalogDevice, Command } from '@/lib/commands';
+import type { TemplateComponent } from '@/lib/api';
 
 /** Tiles the widget can hold; it lays them out two by three. */
 export const WIDGET_MAX_LIGHTS = 6;
@@ -47,6 +48,20 @@ export const widgetSupported = (): boolean =>
 /** Room components the widget can switch: the plain on/off ones. */
 export const isWidgetLight = (d: Pick<CatalogDevice, 'componentType'>): boolean =>
   d.componentType === 'toggle' || d.componentType === 'dimmer';
+
+/** Room components the widget shows a reading for. */
+export const isWidgetReading = (c: Pick<TemplateComponent, 'component_type'>): boolean =>
+  c.component_type === 'gauge' || c.component_type === 'sensor';
+
+/** A gauge or sensor as a widget tile: read from the cloud, never switched. */
+export const toWidgetReading = (c: TemplateComponent, roomName: string): WidgetLight => ({
+  id: c.id,
+  name: c.label,
+  room: roomName,
+  kind: c.component_type,
+  deviceId: '',
+  cmdKey: '',
+});
 
 export const toWidgetLight = (d: CatalogDevice): WidgetLight => ({
   id: d.key,

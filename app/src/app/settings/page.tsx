@@ -13,8 +13,9 @@ import {
 import { buildCatalog, Command, flattenCatalog, listCommands } from '@/lib/commands';
 import { CommandGlyph } from '@/components/CommandIcons';
 import {
-  WIDGET_MAX_LIGHTS, WidgetLight, WidgetStatus, isWidgetLight, loadWidgetLights, requestWidgetPin,
-  saveWidgetLights, toWidgetCommand, toWidgetLight, widgetStatus, widgetSupported,
+  WIDGET_MAX_LIGHTS, WidgetLight, WidgetStatus, isWidgetLight, isWidgetReading, loadWidgetLights,
+  requestWidgetPin, saveWidgetLights, toWidgetCommand, toWidgetLight, toWidgetReading, widgetStatus,
+  widgetSupported,
 } from '@/lib/homeWidget';
 
 const labelStyle: React.CSSProperties = {
@@ -233,24 +234,29 @@ function WidgetCard() {
   }, [user]);
 
   const fullCatalog = useMemo(() => buildCatalog(rooms, dashboards, roomDevices), [rooms, dashboards, roomDevices]);
-  const catalog = useMemo(
-    () => fullCatalog
-      .map(r => ({ ...r, devices: r.devices.filter(isWidgetLight) }))
-      .filter(r => r.devices.length > 0),
-    [fullCatalog],
-  );
+  // Each room's tiles: its lights, then its gauges and sensors.
+  const roomTiles = useMemo(() => rooms
+    .map(room => {
+      const lights = fullCatalog.find(r => r.roomId === room.id)?.devices.filter(isWidgetLight).map(toWidgetLight) ?? [];
+      const readings = (dashboards[room.id]?.components ?? [])
+        .filter(isWidgetReading)
+        .sort((a, b) => (a.grid_y !== b.grid_y ? a.grid_y - b.grid_y : a.grid_x - b.grid_x))
+        .map(c => toWidgetReading(c, room.name));
+      return { roomId: room.id, roomName: room.name, tiles: [...lights, ...readings] };
+    })
+    .filter(r => r.tiles.length > 0), [rooms, dashboards, fullCatalog]);
   const devicesByKey = useMemo(() => flattenCatalog(fullCatalog), [fullCatalog]);
 
   // Names, rooms, devices and commands change in the app; the widget gets the fresh ones.
   useEffect(() => {
     if (loading || picked.length === 0) return;
     const current = new Map<string, WidgetLight>([
-      ...catalog.flatMap(r => r.devices).map(d => [d.key, toWidgetLight(d)] as const),
+      ...roomTiles.flatMap(r => r.tiles).map(t => [t.id, t] as const),
       ...commands.map(c => [c.id, toWidgetCommand(c, devicesByKey)] as const),
     ]);
     const fresh = picked.map(p => current.get(p.id) ?? p);
     if (JSON.stringify(fresh) !== JSON.stringify(picked)) void update(fresh);
-  }, [loading, catalog, commands, devicesByKey]);
+  }, [loading, roomTiles, commands, devicesByKey]);
 
   const update = async (next: WidgetLight[]) => {
     setPicked(next);
@@ -280,8 +286,8 @@ function WidgetCard() {
     <div style={card}>
       <span style={{ fontSize: 14, fontWeight: 600, color: '#fff' }}>Home-screen widget</span>
       <p style={{ fontSize: 12, margin: '3px 0 12px', color: '#6a6775' }}>
-        Pick up to {WIDGET_MAX_LIGHTS} lights and commands to use from your home screen. At home they switch over your
-        Wi-Fi; anywhere else, through the cloud.
+        Pick up to {WIDGET_MAX_LIGHTS} lights, commands and gauges to use from your home screen. At home lights switch
+        over your Wi-Fi; anywhere else, through the cloud. Gauges update about every 30 minutes, or when you tap them.
         {!status.canPin && ' Add the widget by long-pressing your home screen and choosing Widgets → Nexora.'}
       </p>
       {status.canPin && !status.placed && (
@@ -328,20 +334,23 @@ function WidgetCard() {
               </Group>
             );
           })()}
-          {catalog.length === 0 ? (
+          {roomTiles.length === 0 ? (
             <p style={{ fontSize: 12, color: '#6a6775', margin: '12px 0 0' }}>
-              No lights yet. Add a light or dimmer to a room first.
+              No lights or gauges yet. Add one to a room first.
             </p>
-          ) : catalog.map(r => {
-            const left = r.devices.filter(d => !pickedIds.has(d.key));
+          ) : roomTiles.map(r => {
+            const left = r.tiles.filter(t => !pickedIds.has(t.id));
             if (left.length === 0) return null;
             return (
               <Group key={r.roomId} id={r.roomId} title={r.roomName} count={left.length} open={open} onToggle={toggle}>
-                {left.map(d => (
-                  <div key={d.key} style={row}>
-                    <span style={{ flex: 1, fontSize: 13, color: '#c4c1cc' }}>{d.name}</span>
+                {left.map(t => (
+                  <div key={t.id} style={row}>
+                    <span style={{ flex: 1, fontSize: 13, color: '#c4c1cc' }}>{t.name}</span>
+                    {(t.kind === 'gauge' || t.kind === 'sensor') && (
+                      <span style={{ fontSize: 11, color: '#6a6775' }}>Gauge</span>
+                    )}
                     <button type="button" style={{ ...ghostBtn, opacity: full ? 0.5 : 1 }} disabled={full}
-                      onClick={() => void update([...picked, toWidgetLight(d)])}>
+                      onClick={() => void update([...picked, t])}>
                       Add
                     </button>
                   </div>
