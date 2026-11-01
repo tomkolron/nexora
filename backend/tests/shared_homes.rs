@@ -808,3 +808,28 @@ async fn the_widget_shows_and_switches_only_what_a_member_may() {
     let (status, _) = send(&app, "POST", &format!("/widget/lights/{desk}"), As::Bearer(&kid), Some(&off)).await;
     assert_eq!(status, 404, "a hidden light doesn't exist for them");
 }
+
+#[actix_web::test]
+async fn the_widget_runs_commands_and_drops_deleted_ones() {
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let living = room(&app, &owner, "Living").await;
+    device(&app, &owner, &living, "Living ESP").await;
+    let lamp = component(&app, &owner, &living, "lamp").await;
+    let body = json!({"name": "Movie", "icon": "film", "color": "#b197fc", "actions": {lamp.clone(): "off"}});
+    let (status, cmd) = send(&app, "POST", "/commands", As::Bearer(&owner), Some(&body)).await;
+    assert_eq!(status, 201, "{cmd}");
+    let cmd = cmd["id"].as_str().unwrap().to_string();
+
+    let (status, r) = send(&app, "GET", &format!("/widget/lights?commands={cmd},gone"), As::Bearer(&owner), None).await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(ids(&r["commands"]), vec![cmd.clone()]);
+    assert_eq!(r["commands"][0]["icon"], "film");
+
+    let (status, r) = send(&app, "POST", &format!("/widget/commands/{cmd}"), As::Bearer(&owner), None).await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(r["sent"], 1);
+    let (status, _) = send(&app, "POST", "/widget/commands/gone", As::Bearer(&owner), None).await;
+    assert_eq!(status, 404);
+}

@@ -16,11 +16,15 @@ object CloudClient {
         object Failed : Result<Nothing>()
     }
 
-    fun lights(state: WidgetState): Result<List<Light>> {
-        val ids = URLEncoder.encode(state.lights.joinToString(",") { it.id }, "UTF-8")
-        return request(state, "GET", "/widget/lights?ids=$ids", null) { body ->
-            val arr = JSONObject(body).getJSONArray("lights")
-            (0 until arr.length()).map { i ->
+    /** The picked lights and commands as the server has them now. */
+    fun lights(state: WidgetState): Result<Pair<List<Light>, List<Light>>> {
+        val (cmds, lights) = state.lights.partition { it.isCommand }
+        val ids = URLEncoder.encode(lights.joinToString(",") { it.id }, "UTF-8")
+        val commands = URLEncoder.encode(cmds.joinToString(",") { it.id }, "UTF-8")
+        return request(state, "GET", "/widget/lights?ids=$ids&commands=$commands", null) { body ->
+            val obj = JSONObject(body)
+            val arr = obj.getJSONArray("lights")
+            val serverLights = (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
                 Light(
                     id = o.getString("id"),
@@ -33,8 +37,21 @@ object CloudClient {
                     canControl = o.optBoolean("can_control", true),
                 )
             }
+            val carr = obj.optJSONArray("commands") ?: org.json.JSONArray()
+            val serverCommands = (0 until carr.length()).map { i ->
+                val o = carr.getJSONObject(i)
+                Light(
+                    id = o.getString("id"), name = o.optString("name"), room = "", kind = "command",
+                    deviceId = null, cmdKey = null, on = null, canControl = true, type = Light.TYPE_COMMAND,
+                    icon = o.optStringOrNull("icon"), color = o.optStringOrNull("color"),
+                )
+            }
+            serverLights to serverCommands
         }
     }
+
+    fun runCommand(state: WidgetState, id: String): Result<Unit> =
+        request(state, "POST", "/widget/commands/${URLEncoder.encode(id, "UTF-8")}", "{}") {}
 
     fun setLight(state: WidgetState, id: String, on: Boolean): Result<Unit> =
         request(state, "POST", "/widget/lights/${URLEncoder.encode(id, "UTF-8")}", JSONObject().put("on", on).toString()) {}

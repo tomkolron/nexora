@@ -601,7 +601,8 @@ static ROUTES: &[Route] = &[
         "/automations/{automation}/run",
         Authed
     ),
-    r!("GET", "/widget/lights", "/widget/lights?ids={component}", Authed),
+    r!("GET", "/widget/lights", "/widget/lights?ids={component}&commands={command}", Authed),
+    r!("POST", "/widget/commands/{id}", "/widget/commands/{command}", Authed),
     r!(
         "POST",
         "/widget/lights/{id}",

@@ -10,10 +10,11 @@ import {
 import {
   DeviceDashboard, getDeviceDashboard, listDevices, listTemplates, sortRoomDevices, Template, useGetUser,
 } from '@/lib/api';
-import { buildCatalog } from '@/lib/commands';
+import { buildCatalog, Command, flattenCatalog, listCommands } from '@/lib/commands';
+import { CommandGlyph } from '@/components/CommandIcons';
 import {
-  WIDGET_MAX_LIGHTS, WidgetLight, isWidgetLight, loadWidgetLights, saveWidgetLights, toWidgetLight,
-  widgetSupported,
+  WIDGET_MAX_LIGHTS, WidgetLight, isWidgetLight, loadWidgetLights, saveWidgetLights, toWidgetCommand,
+  toWidgetLight, widgetSupported,
 } from '@/lib/homeWidget';
 
 const labelStyle: React.CSSProperties = {
@@ -145,21 +146,63 @@ function UpdatesCard() {
   );
 }
 
-/** Android only: which lights the home-screen widget shows, in its order. */
+/** A foldable list in the widget card: commands, or one room's lights. */
+function Group({ id, title, count, open, onToggle, children }: {
+  id: string;
+  title: string;
+  count: number;
+  open: Set<string>;
+  onToggle: (id: string) => void;
+  children: React.ReactNode;
+}) {
+  const isOpen = open.has(id);
+  return (
+    <div style={{ marginTop: 10 }}>
+      <button
+        type="button"
+        aria-expanded={isOpen}
+        onClick={() => onToggle(id)}
+        style={{
+          ...labelStyle, marginBottom: 0, width: '100%', display: 'flex', alignItems: 'center', gap: 8,
+          background: 'none', border: 'none', padding: '6px 0', cursor: 'pointer', fontFamily: 'inherit',
+          textAlign: 'left',
+        }}
+      >
+        <span style={{
+          display: 'inline-block', width: 10, color: '#938f9e',
+          transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s ease',
+        }}>›</span>
+        <span style={{ flex: 1 }}>{title.toUpperCase()}</span>
+        <span style={{ color: '#6a6775', fontWeight: 500 }}>{count}</span>
+      </button>
+      {isOpen && children}
+    </div>
+  );
+}
+
+/** Android only: which lights and commands the home-screen widget shows, in its order. */
 function WidgetCard() {
   const { user } = useGetUser();
   const [rooms, setRooms] = useState<Template[]>([]);
   const [dashboards, setDashboards] = useState<Record<string, DeviceDashboard>>({});
   const [roomDevices, setRoomDevices] = useState<Record<string, Awaited<ReturnType<typeof listDevices>>>>({});
+  const [commands, setCommands] = useState<Command[]>([]);
   const [picked, setPicked] = useState<WidgetLight[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  // Groups start folded, so the picked tiles stay in view above them.
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const toggle = (id: string) => setOpen(prev => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
 
   useEffect(() => {
     if (!user) return;
     let live = true;
-    Promise.all([listTemplates(), listDevices(), loadWidgetLights()])
-      .then(async ([tmpls, devices, saved]) => {
+    Promise.all([listTemplates(), listDevices(), loadWidgetLights(), listCommands().catch(() => [] as Command[])])
+      .then(async ([tmpls, devices, saved, cmds]) => {
         const sorted = sortRoomDevices(devices);
         const byRoom: Record<string, typeof sorted> = {};
         sorted.forEach(d => { if (d.template_id) (byRoom[d.template_id] ??= []).push(d); });
@@ -173,6 +216,7 @@ function WidgetCard() {
         setRooms(tmpls);
         setRoomDevices(byRoom);
         setDashboards(boards);
+        setCommands(cmds);
         setPicked(saved);
       })
       .catch(() => { if (live) setError("Couldn't load your lights."); })
@@ -180,20 +224,25 @@ function WidgetCard() {
     return () => { live = false; };
   }, [user]);
 
+  const fullCatalog = useMemo(() => buildCatalog(rooms, dashboards, roomDevices), [rooms, dashboards, roomDevices]);
   const catalog = useMemo(
-    () => buildCatalog(rooms, dashboards, roomDevices)
+    () => fullCatalog
       .map(r => ({ ...r, devices: r.devices.filter(isWidgetLight) }))
       .filter(r => r.devices.length > 0),
-    [rooms, dashboards, roomDevices],
+    [fullCatalog],
   );
+  const devicesByKey = useMemo(() => flattenCatalog(fullCatalog), [fullCatalog]);
 
-  // Names, rooms and devices change in the app; the widget gets the fresh ones.
+  // Names, rooms, devices and commands change in the app; the widget gets the fresh ones.
   useEffect(() => {
-    if (loading || catalog.length === 0 || picked.length === 0) return;
-    const current = new Map(catalog.flatMap(r => r.devices).map(d => [d.key, toWidgetLight(d)]));
+    if (loading || picked.length === 0) return;
+    const current = new Map<string, WidgetLight>([
+      ...catalog.flatMap(r => r.devices).map(d => [d.key, toWidgetLight(d)] as const),
+      ...commands.map(c => [c.id, toWidgetCommand(c, devicesByKey)] as const),
+    ]);
     const fresh = picked.map(p => current.get(p.id) ?? p);
     if (JSON.stringify(fresh) !== JSON.stringify(picked)) void update(fresh);
-  }, [loading, catalog]);
+  }, [loading, catalog, commands, devicesByKey]);
 
   const update = async (next: WidgetLight[]) => {
     setPicked(next);
@@ -223,7 +272,7 @@ function WidgetCard() {
     <div style={card}>
       <span style={{ fontSize: 14, fontWeight: 600, color: '#fff' }}>Home-screen widget</span>
       <p style={{ fontSize: 12, margin: '3px 0 12px', color: '#6a6775' }}>
-        Pick up to {WIDGET_MAX_LIGHTS} lights to switch from your home screen. At home they switch over your
+        Pick up to {WIDGET_MAX_LIGHTS} lights and commands to use from your home screen. At home they switch over your
         Wi-Fi; anywhere else, through the cloud. Add the widget by long-pressing your home screen and choosing
         Widgets → Nexora.
       </p>
@@ -237,7 +286,7 @@ function WidgetCard() {
               <span style={{ width: 18, fontSize: 12, fontWeight: 600, color: '#b197fc' }}>{i + 1}</span>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 13, color: '#e6e4ec' }}>{p.name}</div>
-                <div style={{ fontSize: 11, color: '#6a6775' }}>{p.room}</div>
+                <div style={{ fontSize: 11, color: '#6a6775' }}>{p.type === 'command' ? 'Command' : p.room}</div>
               </div>
               <button type="button" style={{ ...iconBtn, opacity: i === 0 ? 0.4 : 1 }} disabled={i === 0}
                 aria-label={`Move ${p.name} up`} onClick={() => move(i, -1)}>↑</button>
@@ -249,6 +298,23 @@ function WidgetCard() {
             <p style={{ fontSize: 12, color: '#938f9e', margin: '0 0 8px' }}>No lights on the widget yet.</p>
           )}
 
+          {(() => {
+            const leftCommands = commands.filter(c => !pickedIds.has(c.id));
+            return leftCommands.length > 0 && (
+              <Group id="commands" title="Commands" count={leftCommands.length} open={open} onToggle={toggle}>
+                {leftCommands.map(c => (
+                  <div key={c.id} style={row}>
+                    <CommandGlyph icon={c.icon} size={16} color={c.color} />
+                    <span style={{ flex: 1, fontSize: 13, color: '#c4c1cc' }}>{c.name}</span>
+                    <button type="button" style={{ ...ghostBtn, opacity: full ? 0.5 : 1 }} disabled={full}
+                      onClick={() => void update([...picked, toWidgetCommand(c, devicesByKey)])}>
+                      Add
+                    </button>
+                  </div>
+                ))}
+              </Group>
+            );
+          })()}
           {catalog.length === 0 ? (
             <p style={{ fontSize: 12, color: '#6a6775', margin: '12px 0 0' }}>
               No lights yet. Add a light or dimmer to a room first.
@@ -257,8 +323,7 @@ function WidgetCard() {
             const left = r.devices.filter(d => !pickedIds.has(d.key));
             if (left.length === 0) return null;
             return (
-              <div key={r.roomId} style={{ marginTop: 14 }}>
-                <p style={{ ...labelStyle, marginBottom: 2 }}>{r.roomName.toUpperCase()}</p>
+              <Group key={r.roomId} id={r.roomId} title={r.roomName} count={left.length} open={open} onToggle={toggle}>
                 {left.map(d => (
                   <div key={d.key} style={row}>
                     <span style={{ flex: 1, fontSize: 13, color: '#c4c1cc' }}>{d.name}</span>
@@ -268,12 +333,12 @@ function WidgetCard() {
                     </button>
                   </div>
                 ))}
-              </div>
+              </Group>
             );
           })}
           {full && (
             <p style={{ fontSize: 12, color: '#938f9e', margin: '10px 0 0' }}>
-              The widget is full. Remove a light to add another.
+              The widget is full. Remove one to add another.
             </p>
           )}
         </>

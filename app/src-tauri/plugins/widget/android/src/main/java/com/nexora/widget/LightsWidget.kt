@@ -88,12 +88,13 @@ class LightsWidget : AppWidgetProvider() {
             val state = WidgetStore.load(ctx)
             val homeId = state.homeId
             if (state.canReachLan && homeId != null && LanClient.onWifi(ctx)) {
-                rememberEndpoints(ctx, LanClient.discover(homeId, state.lights.mapNotNull { it.deviceId }.toSet()))
+                val devices = state.lights.flatMap { t -> t.actions.map { it.deviceId } + listOfNotNull(t.deviceId) }.toSet()
+                rememberEndpoints(ctx, LanClient.discover(homeId, devices))
             }
             if (state.canReachCloud && state.lights.isNotEmpty()) {
                 when (val r = CloudClient.lights(state)) {
                     is CloudClient.Result.Ok -> {
-                        WidgetStore.update(ctx) { it.withServerLights(r.value) }
+                        WidgetStore.update(ctx) { it.withServer(r.value.first, r.value.second) }
                         notice = null
                     }
                     CloudClient.Result.SignedOut -> WidgetStore.update(ctx) { it.copy(signedOut = true) }
@@ -106,6 +107,7 @@ class LightsWidget : AppWidgetProvider() {
         private fun toggleNow(ctx: Context, id: String) {
             val state = WidgetStore.load(ctx)
             val light = state.lights.firstOrNull { it.id == id } ?: return
+            if (light.isCommand) return runCommandNow(ctx, state, light)
             if (!light.canControl || !sending.add(id)) return
             val target = light.on != true
             notice = null
@@ -122,6 +124,51 @@ class LightsWidget : AppWidgetProvider() {
                 if (notice == null) notice = ctx.getString(R.string.nexora_widget_failed, light.name)
             }
             render(ctx)
+        }
+
+        private fun runCommandNow(ctx: Context, state: WidgetState, command: Light) {
+            if (!sending.add(command.id)) return
+            notice = null
+            render(ctx)
+            val ran = try {
+                // Every switch over the home Wi-Fi when it can; else (or when
+                // one doesn't answer) the whole command through the cloud,
+                // where sending a switch again just keeps it where it is.
+                runOverLan(ctx, state, command) || when (CloudClient.runCommand(state, command.id)) {
+                    is CloudClient.Result.Ok -> true
+                    CloudClient.Result.SignedOut -> {
+                        WidgetStore.update(ctx) { it.copy(signedOut = true) }
+                        false
+                    }
+                    CloudClient.Result.Failed -> false
+                }
+            } finally {
+                sending.remove(command.id)
+            }
+            if (ran) {
+                WidgetStore.update(ctx) { it.withCommandRun(command.actions) }
+            } else {
+                notice = ctx.getString(R.string.nexora_widget_failed, command.name)
+            }
+            render(ctx)
+        }
+
+        private fun runOverLan(ctx: Context, state: WidgetState, command: Light): Boolean {
+            if (!command.allLan || command.actions.isEmpty()) return false
+            val homeId = state.homeId ?: return false
+            val secret = state.lanSecret ?: return false
+            if (!LanClient.onWifi(ctx)) return false
+            val wanted = command.actions.map { it.deviceId }.toSet()
+            var endpoints = state.endpoints
+            if (!endpoints.keys.containsAll(wanted)) {
+                val found = LanClient.discover(homeId, wanted - endpoints.keys)
+                rememberEndpoints(ctx, found)
+                endpoints = endpoints + found
+            }
+            return command.actions.all { a ->
+                val ep = endpoints[a.deviceId] ?: return@all false
+                LanClient.send(homeId, secret, a.deviceId, ep, a.key, a.payload)
+            }
         }
 
         private fun sendOverLan(ctx: Context, state: WidgetState, light: Light, on: Boolean): Boolean {
@@ -193,6 +240,19 @@ class LightsWidget : AppWidgetProvider() {
                     return@forEachIndexed
                 }
                 v.setViewVisibility(slot, View.VISIBLE)
+                if (light.isCommand) {
+                    v.setInt(slot, "setBackgroundResource", R.drawable.nexora_widget_tile_off)
+                    v.setImageViewResource(ICONS[i], commandIcon(light.icon))
+                    v.setInt(ICONS[i], "setColorFilter", commandColor(ctx, light.color))
+                    v.setTextViewText(NAMES[i], light.name)
+                    v.setTextViewText(
+                        DETAILS[i],
+                        ctx.getString(if (light.id in sending) R.string.nexora_widget_sending else R.string.nexora_widget_command),
+                    )
+                    v.setTextColor(DETAILS[i], ctx.getColor(R.color.nexora_widget_muted))
+                    v.setOnClickPendingIntent(slot, broadcast(ctx, ACTION_TOGGLE, light.id, i + 1))
+                    return@forEachIndexed
+                }
                 val lit = light.on == true
                 v.setInt(slot, "setBackgroundResource", if (lit) R.drawable.nexora_widget_tile_on else R.drawable.nexora_widget_tile_off)
                 v.setImageViewResource(ICONS[i], icon(light.name))
@@ -206,6 +266,23 @@ class LightsWidget : AppWidgetProvider() {
             }
             return v
         }
+
+        /** A command's icon (shared/ui CommandIcons.tsx). */
+        private fun commandIcon(name: String?): Int = when (name) {
+            "power" -> R.drawable.nexora_widget_cmd_power
+            "bolt" -> R.drawable.nexora_widget_cmd_bolt
+            "home" -> R.drawable.nexora_widget_cmd_home
+            "sun" -> R.drawable.nexora_widget_cmd_sun
+            "film" -> R.drawable.nexora_widget_cmd_film
+            else -> R.drawable.nexora_widget_cmd_moon
+        }
+
+        private fun commandColor(ctx: Context, color: String?): Int =
+            try {
+                android.graphics.Color.parseColor(color ?: "")
+            } catch (e: IllegalArgumentException) {
+                ctx.getColor(R.color.nexora_widget_accent)
+            }
 
         /** The app's tile icon for a switch with this name (DeviceWidget.tsx toggleIcon). */
         private fun icon(name: String): Int = when {

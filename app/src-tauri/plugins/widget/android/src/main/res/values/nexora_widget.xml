@@ -3,7 +3,7 @@
     <string name="nexora_widget_label">Nexora lights</string>
     <string name="nexora_widget_description">Switch your favourite lights from the home screen.</string>
     <string name="nexora_widget_sign_in">Sign in to Nexora to use this widget.</string>
-    <string name="nexora_widget_pick">Choose lights in Nexora → Settings → Home-screen widget.</string>
+    <string name="nexora_widget_pick">Choose lights and commands in Nexora → Settings → Home screen.</string>
     <string name="nexora_widget_signed_out">Open Nexora to sign in again</string>
     <string name="nexora_widget_offline">Couldn\'t refresh. Showing the last known state</string>
     <string name="nexora_widget_failed">Couldn\'t reach %1$s</string>
@@ -11,6 +11,7 @@
     <string name="nexora_widget_off">Off</string>
     <string name="nexora_widget_sending">…</string>
     <string name="nexora_widget_view_only">view only</string>
+    <string name="nexora_widget_command">Command</string>
 
     <!-- shared/ui/src/tokens.ts -->
     <color name="nexora_widget_bg">#151419</color>

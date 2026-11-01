@@ -1,17 +1,26 @@
 // The Android home-screen widget (app/src-tauri/plugins/widget). It runs
 // while the app is closed, so the app hands it what it needs up front: the
-// lights picked in Settings, the session for the cloud path, and the home's
-// LAN secret and device addresses for switching over the home Wi-Fi. On other
-// platforms every call here does nothing.
+// lights and commands picked in Settings, the session for the cloud path, and
+// the home's LAN secret and device addresses for switching over the home
+// Wi-Fi. On other platforms every call here does nothing.
 
 import { invoke } from '@tauri-apps/api/core';
 import { load } from '@tauri-apps/plugin-store';
-import type { CatalogDevice } from '@/lib/commands';
+import type { CatalogDevice, Command } from '@/lib/commands';
 
-/** Lights the widget can hold; it lays them out two by three. */
+/** Tiles the widget can hold; it lays them out two by three. */
 export const WIDGET_MAX_LIGHTS = 6;
 
-/** A light the user picked, as the widget needs it before its first refresh. */
+/** One switch of a command, as the widget sends it over the home Wi-Fi. */
+export type WidgetAction = {
+  componentId: string;
+  deviceId: string;
+  key: string;
+  payload: string;
+  on: boolean;
+};
+
+/** A light or command the user picked, as the widget needs it before its first refresh. */
 export type WidgetLight = {
   id: string;
   name: string;
@@ -19,6 +28,13 @@ export type WidgetLight = {
   kind: string;
   deviceId: string;
   cmdKey: string;
+  /** Absent on picks saved before commands could be added: a light. */
+  type?: 'light' | 'command';
+  icon?: string;
+  color?: string;
+  actions?: WidgetAction[];
+  /** Every switch of the command is in `actions` (ACs aren't: see below). */
+  allLan?: boolean;
 };
 
 const STORE_FILE = 'nexora-widget.json';
@@ -40,6 +56,31 @@ export const toWidgetLight = (d: CatalogDevice): WidgetLight => ({
   deviceId: d.deviceId,
   cmdKey: d.cmdSuffix ?? 'cmd',
 });
+
+/**
+ * A command as a widget tile. Lights, dimmers and TV power go in `actions` the
+ * way applyCommand sends them, so the widget can send them over the LAN
+ * itself. An AC needs its whole IR state, which only the app tracks; neither
+ * the widget nor the server's command run can switch one.
+ */
+export function toWidgetCommand(cmd: Command, catalog: Record<string, CatalogDevice>): WidgetLight {
+  const actions: WidgetAction[] = [];
+  let allLan = true;
+  Object.entries(cmd.actions).forEach(([key, target]) => {
+    const dev = catalog[key];
+    if (!dev) return; // Gone: it switches nothing anywhere.
+    const on = target === 'on';
+    const base = { componentId: key, deviceId: dev.deviceId, on };
+    if (dev.componentType === 'toggle') actions.push({ ...base, key: dev.cmdSuffix ?? 'cmd', payload: on ? 'ON' : 'OFF' });
+    else if (dev.componentType === 'dimmer') actions.push({ ...base, key: dev.cmdSuffix ?? 'cmd', payload: on ? '100' : '0' });
+    else if (dev.componentType === 'tv') actions.push({ ...base, key: `${dev.topicSuffix}/power_cmd`, payload: on ? 'ON' : 'OFF' });
+    else allLan = false;
+  });
+  return {
+    id: cmd.id, name: cmd.name, room: '', kind: 'command', deviceId: '', cmdKey: '',
+    type: 'command', icon: cmd.icon, color: cmd.color, actions, allLan,
+  };
+}
 
 async function configure(config: Record<string, unknown>): Promise<void> {
   if (!widgetSupported()) return;

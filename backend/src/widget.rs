@@ -1,7 +1,7 @@
-//! The Android home-screen widget's cloud path. The widget shows the lights a
-//! member picked in the app and switches them straight over the home Wi-Fi
-//! when it can; these endpoints are what it falls back to anywhere else, and
-//! where it reads the lights' current state from.
+//! The Android home-screen widget's cloud path. The widget shows the lights
+//! and commands a member picked in the app and sends them straight over the
+//! home Wi-Fi when it can; these endpoints are what it falls back to anywhere
+//! else, and where it reads the lights' current state from.
 
 use std::collections::HashMap;
 
@@ -12,12 +12,12 @@ use rumqttc::{AsyncClient, QoS};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::automations::execute::plan_component;
-use crate::automations::models::Power;
+use crate::automations::execute::{plan_component, run_actions};
+use crate::automations::models::{Action, Power, Target};
 use crate::db::{DbPool, db_conn};
 use crate::homes::db::Topology;
 use crate::homes::{HomeCtx, Level, NOT_ALLOWED_DEVICE, forbidden, require_home};
-use crate::schema::{device_states, template_components, templates};
+use crate::schema::{commands, device_states, template_components, templates};
 use crate::templates::models::TemplateComponent;
 
 /// Component types the widget offers: the ones with a plain on/off.
@@ -28,7 +28,19 @@ const MAX_IDS: usize = 12;
 #[derive(Deserialize)]
 pub struct LightsQuery {
     /// Comma-separated component ids, in the order the widget shows them.
+    #[serde(default)]
     ids: String,
+    /// Comma-separated command ids the widget shows.
+    #[serde(default)]
+    commands: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct WidgetCommand {
+    id: String,
+    name: String,
+    icon: String,
+    color: String,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -84,16 +96,90 @@ pub async fn widget_lights_api(pool: web::Data<DbPool>, req: HttpRequest, query:
         Err(r) => return r,
     };
     let ids = parse_ids(&query.ids);
-    if ids.is_empty() {
-        return HttpResponse::Ok().json(json!({ "lights": [] }));
-    }
-    match load_lights(conn, &home, &ids) {
-        Ok(lights) => HttpResponse::Ok().json(json!({ "lights": lights })),
+    let command_ids = parse_ids(&query.commands);
+    let loaded = load_lights(conn, &home, &ids).and_then(|lights| Ok((lights, load_commands(conn, &home, &command_ids)?)));
+    match loaded {
+        Ok((lights, commands)) => HttpResponse::Ok().json(json!({ "lights": lights, "commands": commands })),
         Err(e) => {
             log::error!("[widget] loading lights: {e}");
             HttpResponse::InternalServerError().finish()
         }
     }
+}
+
+/// The asked-for commands that still exist, for their current name and look.
+fn load_commands(conn: &mut SqliteConnection, home: &HomeCtx, ids: &[String]) -> QueryResult<Vec<WidgetCommand>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut found: Vec<WidgetCommand> = commands::table
+        .filter(commands::user_id.eq(&home.home_id))
+        .filter(commands::id.eq_any(ids))
+        .select((commands::id, commands::name, commands::icon, commands::color))
+        .load::<(String, String, String, String)>(conn)?
+        .into_iter()
+        .map(|(id, name, icon, color)| WidgetCommand { id, name, icon, color })
+        .collect();
+    found.sort_by_key(|c| ids.iter().position(|i| *i == c.id));
+    Ok(found)
+}
+
+/// The on/off actions a command's stored JSON names (component id → "on"/"off").
+fn command_actions(raw: &str) -> Vec<Action> {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    map.into_iter()
+        .filter_map(|(id, v)| {
+            let state = match v.as_str()? {
+                "on" => Power::On,
+                "off" => Power::Off,
+                _ => return None,
+            };
+            Some(Action { target: Target::Component { id }, state })
+        })
+        .collect()
+}
+
+/// POST /api/widget/commands/{id} — run a command, as tapping it in the app
+/// does. Anyone in the home may run one: saving a command already checks it
+/// stays inside its author's limits (commands::db::controls_all).
+pub async fn widget_run_command_api(
+    pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
+    req: HttpRequest,
+    path: web::Path<String>,
+) -> HttpResponse {
+    let id = path.into_inner();
+    let (home_id, actions) = {
+        let conn = &mut db_conn!(pool);
+        let home = match require_home(&req, conn) {
+            Ok(h) => h,
+            Err(r) => return r,
+        };
+        let stored: Option<String> = match commands::table
+            .find(&id)
+            .filter(commands::user_id.eq(&home.home_id))
+            .select(commands::actions)
+            .first(conn)
+            .optional()
+        {
+            Ok(s) => s,
+            Err(e) => {
+                log::error!("[widget] loading command {id}: {e}");
+                return HttpResponse::InternalServerError().finish();
+            }
+        };
+        let Some(raw) = stored else {
+            return HttpResponse::NotFound().finish();
+        };
+        (home.home_id, command_actions(&raw))
+    };
+    let sent = run_actions(&pool, &mqtt, &home_id, &actions).await;
+    if sent == 0 && !actions.is_empty() {
+        return HttpResponse::ServiceUnavailable().json(json!({ "error": "couldn't reach the devices right now" }));
+    }
+    HttpResponse::Ok().json(json!({ "sent": sent, "total": actions.len() }))
 }
 
 fn load_lights(conn: &mut SqliteConnection, home: &HomeCtx, ids: &[String]) -> QueryResult<Vec<WidgetLight>> {
@@ -227,6 +313,16 @@ mod tests {
         assert!(is_on("dimmer", "40"));
         assert!(!is_on("dimmer", "0"));
         assert!(!is_on("dimmer", "garbage"));
+    }
+
+    #[test]
+    fn command_actions_keep_on_and_off_only() {
+        let mut a = command_actions(r#"{"x":"on","y":"off","z":"dim"}"#);
+        a.sort_by_key(|a| format!("{:?}", a.target));
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[0].state, Power::On);
+        assert_eq!(a[1].state, Power::Off);
+        assert!(command_actions("not json").is_empty());
     }
 
     #[test]

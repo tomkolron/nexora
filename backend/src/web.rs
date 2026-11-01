@@ -294,6 +294,7 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         // Android home-screen widget (cloud fallback)
         .route("/widget/lights", web::get().to(crate::widget::widget_lights_api))
         .route("/widget/lights/{id}", web::post().to(crate::widget::widget_set_light_api))
+        .route("/widget/commands/{id}", web::post().to(crate::widget::widget_run_command_api))
         // Home health
         .route("/home-health", web::get().to(health_overview_api))
         .route(

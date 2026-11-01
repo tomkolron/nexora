@@ -4,7 +4,37 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One light on the widget. `on` is null until a state is known. */
+/** One switch a command sends: what the widget needs to send it over the LAN. */
+data class LanAction(
+    /** The component it switches, so a light tile showing it can follow. */
+    val componentId: String,
+    val deviceId: String,
+    val key: String,
+    val payload: String,
+    val on: Boolean,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("componentId", componentId)
+        .put("deviceId", deviceId)
+        .put("key", key)
+        .put("payload", payload)
+        .put("on", on)
+
+    companion object {
+        fun fromJson(o: JSONObject): LanAction = LanAction(
+            componentId = o.optString("componentId"),
+            deviceId = o.getString("deviceId"),
+            key = o.getString("key"),
+            payload = o.getString("payload"),
+            on = o.optBoolean("on"),
+        )
+    }
+}
+
+/**
+ * One tile on the widget: a light (`type` "light", `on` null until a state is
+ * known) or a command (`type` "command", run with each tap).
+ */
 data class Light(
     val id: String,
     val name: String,
@@ -14,7 +44,17 @@ data class Light(
     val cmdKey: String?,
     val on: Boolean?,
     val canControl: Boolean,
+    val type: String = TYPE_LIGHT,
+    /** Commands: their icon name and colour, as the app shows them. */
+    val icon: String? = null,
+    val color: String? = null,
+    /** Commands: the switches the widget can send over the LAN itself. */
+    val actions: List<LanAction> = emptyList(),
+    /** Commands: every switch is in `actions`, so the LAN alone can run it. */
+    val allLan: Boolean = false,
 ) {
+    val isCommand get() = type == TYPE_COMMAND
+
     /** The command payload that switches this light, as the dashboard sends it. */
     fun payload(on: Boolean): String = when (kind) {
         "dimmer" -> if (on) "100" else "0"
@@ -30,18 +70,36 @@ data class Light(
         .put("cmdKey", cmdKey ?: JSONObject.NULL)
         .put("on", on ?: JSONObject.NULL)
         .put("canControl", canControl)
+        .put("type", type)
+        .put("icon", icon ?: JSONObject.NULL)
+        .put("color", color ?: JSONObject.NULL)
+        .put("actions", JSONArray(actions.map { it.toJson() }))
+        .put("allLan", allLan)
 
     companion object {
-        fun fromJson(o: JSONObject): Light = Light(
-            id = o.getString("id"),
-            name = o.optString("name"),
-            room = o.optString("room"),
-            kind = o.optString("kind", "toggle"),
-            deviceId = o.optStringOrNull("deviceId"),
-            cmdKey = o.optStringOrNull("cmdKey"),
-            on = if (o.isNull("on") || !o.has("on")) null else o.optBoolean("on"),
-            canControl = o.optBoolean("canControl", true),
-        )
+        const val TYPE_LIGHT = "light"
+        const val TYPE_COMMAND = "command"
+
+        fun fromJson(o: JSONObject): Light {
+            val arr = o.optJSONArray("actions") ?: JSONArray()
+            return Light(
+                id = o.getString("id"),
+                name = o.optString("name"),
+                room = o.optString("room"),
+                kind = o.optString("kind", "toggle"),
+                deviceId = o.optStringOrNull("deviceId"),
+                cmdKey = o.optStringOrNull("cmdKey"),
+                on = if (o.isNull("on") || !o.has("on")) null else o.optBoolean("on"),
+                canControl = o.optBoolean("canControl", true),
+                type = o.optString("type", TYPE_LIGHT),
+                icon = o.optStringOrNull("icon"),
+                color = o.optStringOrNull("color"),
+                actions = (0 until arr.length()).mapNotNull { i ->
+                    arr.optJSONObject(i)?.let { runCatching { LanAction.fromJson(it) }.getOrNull() }
+                },
+                allLan = o.optBoolean("allLan", false),
+            )
+        }
     }
 }
 
@@ -99,6 +157,7 @@ data class WidgetState(
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
                 val fresh = Light.fromJson(o)
                 val old = known[fresh.id]
+                if (fresh.isCommand) return@mapNotNull fresh
                 fresh.copy(
                     deviceId = fresh.deviceId ?: old?.deviceId,
                     cmdKey = fresh.cmdKey ?: old?.cmdKey,
@@ -120,12 +179,28 @@ data class WidgetState(
     }
 
     /**
-     * The cloud's answer for the picked lights. Lights it left out are gone
-     * or hidden from this member now, so the widget drops them too.
+     * The cloud's answer for the picked lights and commands. Ones it left out
+     * are gone or hidden from this member now, so the widget drops them too.
      */
-    fun withServerLights(server: List<Light>): WidgetState {
-        val byId = server.associateBy { it.id }
-        return copy(lights = lights.mapNotNull { byId[it.id] }, signedOut = false)
+    fun withServer(serverLights: List<Light>, serverCommands: List<Light>): WidgetState {
+        val lightsById = serverLights.associateBy { it.id }
+        val commandsById = serverCommands.associateBy { it.id }
+        return copy(
+            lights = lights.mapNotNull { tile ->
+                if (tile.isCommand) {
+                    commandsById[tile.id]?.let { c -> tile.copy(name = c.name, icon = c.icon, color = c.color) }
+                } else {
+                    lightsById[tile.id]
+                }
+            },
+            signedOut = false,
+        )
+    }
+
+    /** Light tiles a command just switched follow it. */
+    fun withCommandRun(actions: List<LanAction>): WidgetState {
+        val target = actions.associate { it.componentId to it.on }
+        return copy(lights = lights.map { t -> target[t.id]?.let { on -> if (t.isCommand) t else t.copy(on = on) } ?: t })
     }
 
     fun withLight(id: String, change: (Light) -> Light): WidgetState =
