@@ -36,6 +36,10 @@ export interface BleSession {
 // ── Public API ────────────────────────────────────────────────────────────────
 
 export async function bleScan(): Promise<BleDevice[]> {
+  // The phone builds don't register the BLE commands; say why instead of
+  // surfacing Tauri's "Command ble_scan not found".
+  const unavailable = bleUnavailableReason();
+  if (unavailable) throw new Error(unavailable);
   return invoke<BleDevice[]>('ble_scan');
 }
 
@@ -69,8 +73,7 @@ export async function bleConnectById(deviceId: string): Promise<BleSession> {
 }
 
 export function isBleAvailable(): boolean {
-  // btleplug is compiled in on desktop; always available in the Tauri context.
-  return true;
+  return bleUnavailableReason() === null;
 }
 
 /** Why Bluetooth setup can't run here, or null if it can. The phone apps

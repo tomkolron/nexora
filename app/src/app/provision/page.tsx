@@ -6,7 +6,7 @@ import {
   Spinner, Badge,
 } from '@chakra-ui/react';
 import { useRouter } from 'next/navigation';
-import { bleConnect, loadProvWifi, saveProvWifi, isBleAvailable, BleSession, SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR, LANK_CHAR } from '@/lib/ble';
+import { bleConnect, loadProvWifi, saveProvWifi, isBleAvailable, bleUnavailableReason, BleSession, SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR, LANK_CHAR } from '@/lib/ble';
 import { isNative } from '@/lib/mobileSession';
 import { useGetUser, buildFirmware } from '@/lib/api';
 import { fetchDeviceLogin } from '@nexora/ui/lib/deviceLogin';
@@ -148,7 +148,7 @@ export default function ProvisionPage() {
             <Alert status="warning" borderRadius="md" bg="#2a2518" border="1px solid #5a4a1a">
               <AlertIcon />
               <AlertDescription fontSize="sm">
-                Web Bluetooth requires Chrome or Edge on desktop/Android. Safari and Firefox are not supported.
+                {bleUnavailableReason()}
               </AlertDescription>
             </Alert>
           )}

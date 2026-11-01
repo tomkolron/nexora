@@ -30,7 +30,7 @@ import { useStillConnecting } from '@nexora/ui/lib/connecting';
 import { useLocalDevices } from '@/hooks/useLocalDevices';
 import { PONG_TIMEOUT_MS, PING_INTERVAL_MS, FORCE_CONNECTED } from '@/lib/deviceConstants';
 import {
-  bleConnect, loadProvWifi, saveProvWifi, isBleAvailable, BleSession,
+  bleConnect, loadProvWifi, saveProvWifi, isBleAvailable, bleUnavailableReason, BleSession,
   SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR, LANK_CHAR,
 } from '@/lib/ble';
 import { isNative } from '@/lib/mobileSession';
@@ -510,7 +510,7 @@ export default function DevicesPage() {
                   Scan for Nexora devices
                 </Button>
                 {!isBleAvailable() && (
-                  <Box fontSize="xs" color="#f08a7a" mt={2}>Web Bluetooth requires Chrome or Edge on desktop/Android.</Box>
+                  <Box fontSize="xs" color="#f08a7a" mt={2}>{bleUnavailableReason()}</Box>
                 )}
               </>
             )}
