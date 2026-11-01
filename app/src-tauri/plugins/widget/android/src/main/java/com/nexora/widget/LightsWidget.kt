@@ -15,8 +15,8 @@ import java.util.concurrent.Executors
  * The home-screen widget: up to six lights the user picked in the app, each a
  * tap to switch. A tap goes over the home Wi-Fi when the phone is on it and
  * knows where the device is, and through the cloud otherwise or when that
- * fails. States come from the cloud (on placement, every 30 minutes, when the
- * app hands over new settings, and on the refresh button).
+ * fails. States come from the cloud (on placement, every 30 minutes, and when
+ * the app hands over new settings).
  */
 class LightsWidget : AppWidgetProvider() {
 
@@ -32,7 +32,6 @@ class LightsWidget : AppWidgetProvider() {
                 val id = intent.getStringExtra(EXTRA_LIGHT) ?: return
                 inBackground { toggleNow(ctx.applicationContext, id) }
             }
-            ACTION_REFRESH -> inBackground { refreshNow(ctx.applicationContext) }
         }
     }
 
@@ -50,7 +49,6 @@ class LightsWidget : AppWidgetProvider() {
 
     companion object {
         private const val ACTION_TOGGLE = "com.nexora.widget.TOGGLE"
-        private const val ACTION_REFRESH = "com.nexora.widget.REFRESH"
         private const val EXTRA_LIGHT = "light"
 
         /** One thread: taps and refreshes never interleave their state writes. */
@@ -84,6 +82,10 @@ class LightsWidget : AppWidgetProvider() {
 
         private fun refreshNow(ctx: Context) {
             val state = WidgetStore.load(ctx)
+            val homeId = state.homeId
+            if (state.canReachLan && homeId != null && LanClient.onWifi(ctx)) {
+                rememberEndpoints(ctx, LanClient.discover(homeId, state.lights.mapNotNull { it.deviceId }.toSet()))
+            }
             if (state.canReachCloud && state.lights.isNotEmpty()) {
                 when (val r = CloudClient.lights(state)) {
                     is CloudClient.Result.Ok -> {
@@ -121,11 +123,19 @@ class LightsWidget : AppWidgetProvider() {
         private fun sendOverLan(ctx: Context, state: WidgetState, light: Light, on: Boolean): Boolean {
             val deviceId = light.deviceId ?: return false
             val key = light.cmdKey ?: return false
-            val ep = state.endpoints[deviceId] ?: return false
             val homeId = state.homeId ?: return false
             val secret = state.lanSecret ?: return false
             if (!LanClient.onWifi(ctx)) return false
-            return LanClient.send(homeId, secret, deviceId, ep, key, light.payload(on))
+            val known = state.endpoints[deviceId]
+            if (known != null && LanClient.send(homeId, secret, deviceId, known, key, light.payload(on))) return true
+            // Not known yet, or it moved (DHCP): ask the network where it is.
+            val ep = LanClient.discover(homeId, setOf(deviceId))[deviceId] ?: return false
+            rememberEndpoints(ctx, mapOf(deviceId to ep))
+            return ep != known && LanClient.send(homeId, secret, deviceId, ep, key, light.payload(on))
+        }
+
+        private fun rememberEndpoints(ctx: Context, found: Map<String, Endpoint>) {
+            if (found.isNotEmpty()) WidgetStore.update(ctx) { it.copy(endpoints = it.endpoints + found) }
         }
 
         private fun sendOverCloud(ctx: Context, state: WidgetState, light: Light, on: Boolean): Boolean {
@@ -149,11 +159,7 @@ class LightsWidget : AppWidgetProvider() {
 
         private fun views(ctx: Context, state: WidgetState): RemoteViews {
             val v = RemoteViews(ctx.packageName, R.layout.nexora_widget)
-            openApp(ctx)?.let {
-                v.setOnClickPendingIntent(R.id.nexora_widget_title, it)
-                v.setOnClickPendingIntent(R.id.nexora_widget_message, it)
-            }
-            v.setOnClickPendingIntent(R.id.nexora_widget_refresh, broadcast(ctx, ACTION_REFRESH, null, 0))
+            openApp(ctx)?.let { v.setOnClickPendingIntent(R.id.nexora_widget_message, it) }
 
             val message = when {
                 state.token == null && !state.canReachLan -> ctx.getString(R.string.nexora_widget_sign_in)
@@ -166,7 +172,7 @@ class LightsWidget : AppWidgetProvider() {
                 else -> notice
             }
             v.setTextViewText(R.id.nexora_widget_status, status ?: "")
-            v.setViewVisibility(R.id.nexora_widget_status, if (status == null) View.INVISIBLE else View.VISIBLE)
+            v.setViewVisibility(R.id.nexora_widget_status, if (status == null) View.GONE else View.VISIBLE)
             v.setTextViewText(R.id.nexora_widget_message, message ?: "")
             v.setViewVisibility(R.id.nexora_widget_message, if (message == null) View.GONE else View.VISIBLE)
             v.setViewVisibility(R.id.nexora_widget_grid, if (message == null) View.VISIBLE else View.GONE)

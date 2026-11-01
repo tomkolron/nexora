@@ -2,8 +2,6 @@
 <resources>
     <string name="nexora_widget_label">Nexora lights</string>
     <string name="nexora_widget_description">Switch your favourite lights from the home screen.</string>
-    <string name="nexora_widget_title">Nexora</string>
-    <string name="nexora_widget_refresh">Refresh</string>
     <string name="nexora_widget_sign_in">Sign in to Nexora to use this widget.</string>
     <string name="nexora_widget_pick">Choose lights in Nexora → Settings → Home-screen widget.</string>
     <string name="nexora_widget_signed_out">Open Nexora to sign in again</string>
