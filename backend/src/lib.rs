@@ -21,3 +21,4 @@ pub mod templates;
 pub mod tokens;
 pub mod users;
 pub mod web;
+pub mod widget;

@@ -29,7 +29,8 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_deep_link::init());
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_nexora_widget::init());
 
     // The endpoint is set per check (see updater.rs), the public key comes
     // from plugins.updater in tauri.conf.json. Desktop only: that's where an

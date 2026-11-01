@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nexora_widget_label">Nexora lights</string>
+    <string name="nexora_widget_description">Switch your favourite lights from the home screen.</string>
+    <string name="nexora_widget_sign_in">Sign in to Nexora to use this widget.</string>
+    <string name="nexora_widget_pick">Choose lights and commands in Nexora → Settings → Home screen.</string>
+    <string name="nexora_widget_signed_out">Open Nexora to sign in again</string>
+    <string name="nexora_widget_offline">Couldn\'t refresh. Showing the last known state</string>
+    <string name="nexora_widget_failed">Couldn\'t reach %1$s</string>
+    <string name="nexora_widget_on">On</string>
+    <string name="nexora_widget_off">Off</string>
+    <string name="nexora_widget_sending">…</string>
+    <string name="nexora_widget_view_only">view only</string>
+    <string name="nexora_widget_command">Command</string>
+    <!-- Sample tiles for the widget's preview (layout/nexora_widget_preview.xml). -->
+    <string name="nexora_widget_sample_light1">Ceiling light</string>
+    <string name="nexora_widget_sample_light1_detail">Living room · On</string>
+    <string name="nexora_widget_sample_light2">Desk lamp</string>
+    <string name="nexora_widget_sample_light2_detail">Office · Off</string>
+    <string name="nexora_widget_sample_command">Movie night</string>
+    <string name="nexora_widget_sample_gauge">Temperature</string>
+    <string name="nexora_widget_sample_gauge_detail">Bedroom · 22.5°C</string>
+
+    <!-- shared/ui/src/tokens.ts -->
+    <color name="nexora_widget_bg">#151419</color>
+    <color name="nexora_widget_surface">#1C1B21</color>
+    <color name="nexora_widget_border">#2D2C33</color>
+    <color name="nexora_widget_lit_bg">#40394E</color>
+    <color name="nexora_widget_lit_border">#584D79</color>
+    <color name="nexora_widget_text">#E6E4EC</color>
+    <color name="nexora_widget_muted">#938F9E</color>
+    <color name="nexora_widget_accent">#B197FC</color>
+</resources>

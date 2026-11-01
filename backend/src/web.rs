@@ -301,6 +301,10 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         )
         .route("/devices/{id}/readings", web::get().to(get_readings_api))
         .route("/devices/{id}/restart", web::post().to(restart_device_api))
+        // Android home-screen widget (cloud fallback)
+        .route("/widget/lights", web::get().to(crate::widget::widget_lights_api))
+        .route("/widget/lights/{id}", web::post().to(crate::widget::widget_set_light_api))
+        .route("/widget/commands/{id}", web::post().to(crate::widget::widget_run_command_api))
         // Home health
         .route("/home-health", web::get().to(health_overview_api))
         .route(

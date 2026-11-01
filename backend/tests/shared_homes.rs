@@ -781,6 +781,102 @@ async fn a_presence_person_can_be_a_member() {
 use diesel::RunQueryDsl;
 
 #[actix_web::test]
+async fn the_widget_shows_and_switches_only_what_a_member_may() {
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let kid = ctx.user("kid");
+    let living = room(&app, &owner, "Living").await;
+    let esp = device(&app, &owner, &living, "Living ESP").await;
+    let lamp = component(&app, &owner, &living, "lamp").await;
+    let study = room(&app, &owner, "Study").await;
+    device(&app, &owner, &study, "Study ESP").await;
+    let desk = component(&app, &owner, &study, "desk").await;
+    nexora::devices::upsert_device_state(&mut ctx.conn(), &owner.id, &format!("{esp}/lamp"), "ON").unwrap();
+
+    // The owner's widget: in the order asked, with the device's last state.
+    let (status, r) =
+        send(&app, "GET", &format!("/widget/lights?ids={desk},{lamp},gone"), As::Bearer(&owner), None).await;
+    assert_eq!(status, 200, "{r}");
+    let lights = r["lights"].as_array().unwrap();
+    assert_eq!(ids(&r["lights"]), vec![desk.clone(), lamp.clone()], "ordered, unknown ids dropped");
+    assert_eq!(lights[0]["on"], Value::Null, "the desk hasn't reported yet");
+    assert_eq!(lights[1]["on"], true);
+    assert_eq!(lights[1]["room"], "Living");
+    assert_eq!(lights[1]["device_id"], esp.as_str());
+    assert_eq!(lights[1]["cmd_key"], "lamp_cmd");
+    let (status, _) =
+        send(&app, "POST", &format!("/widget/lights/{lamp}"), As::Bearer(&owner), Some(&json!({"on": false}))).await;
+    assert_eq!(status, 200);
+
+    // A guest who may only look at the living room and not see the study.
+    join(
+        &app,
+        &owner,
+        &kid,
+        "guest",
+        json!([{"kind": "room", "id": living, "level": "view"}, {"kind": "room", "id": study, "level": "none"}]),
+    )
+    .await;
+    let (status, r) = send(&app, "GET", &format!("/widget/lights?ids={lamp},{desk}"), As::Bearer(&kid), None).await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(ids(&r["lights"]), vec![lamp.clone()], "the hidden study's light is left out");
+    assert_eq!(r["lights"][0]["can_control"], false);
+    let off = json!({"on": false});
+    let (status, _) = send(&app, "POST", &format!("/widget/lights/{lamp}"), As::Bearer(&kid), Some(&off)).await;
+    assert_eq!(status, 403, "view-only can't switch it");
+    let (status, _) = send(&app, "POST", &format!("/widget/lights/{desk}"), As::Bearer(&kid), Some(&off)).await;
+    assert_eq!(status, 404, "a hidden light doesn't exist for them");
+}
+
+#[actix_web::test]
+async fn the_widget_runs_commands_and_drops_deleted_ones() {
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let living = room(&app, &owner, "Living").await;
+    device(&app, &owner, &living, "Living ESP").await;
+    let lamp = component(&app, &owner, &living, "lamp").await;
+    let body = json!({"name": "Movie", "icon": "film", "color": "#b197fc", "actions": {lamp.clone(): "off"}});
+    let (status, cmd) = send(&app, "POST", "/commands", As::Bearer(&owner), Some(&body)).await;
+    assert_eq!(status, 201, "{cmd}");
+    let cmd = cmd["id"].as_str().unwrap().to_string();
+
+    let (status, r) = send(&app, "GET", &format!("/widget/lights?commands={cmd},gone"), As::Bearer(&owner), None).await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(ids(&r["commands"]), vec![cmd.clone()]);
+    assert_eq!(r["commands"][0]["icon"], "film");
+
+    let (status, r) = send(&app, "POST", &format!("/widget/commands/{cmd}"), As::Bearer(&owner), None).await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(r["sent"], 1);
+    let (status, _) = send(&app, "POST", "/widget/commands/gone", As::Bearer(&owner), None).await;
+    assert_eq!(status, 404);
+}
+
+#[actix_web::test]
+async fn the_widget_shows_gauge_readings_and_cannot_switch_them() {
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let owner = ctx.user("olivia");
+    let living = room(&app, &owner, "Living").await;
+    let esp = device(&app, &owner, &living, "Living ESP").await;
+    let body = json!({"component_type": "gauge", "label": "Temp", "topic_suffix": "temp", "config": "{\"preset\":\"temperature\"}"});
+    let (status, c) = send(&app, "POST", &format!("/templates/{living}/components"), As::Bearer(&owner), Some(&body)).await;
+    assert_eq!(status, 201, "{c}");
+    let temp = c["id"].as_str().unwrap().to_string();
+    nexora::devices::upsert_device_state(&mut ctx.conn(), &owner.id, &format!("{esp}/temp"), "21.04").unwrap();
+
+    let (status, r) = send(&app, "GET", &format!("/widget/lights?ids={temp}"), As::Bearer(&owner), None).await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(r["lights"][0]["value"], "21.0°C");
+    assert_eq!(r["lights"][0]["can_control"], false);
+    let (status, _) =
+        send(&app, "POST", &format!("/widget/lights/{temp}"), As::Bearer(&owner), Some(&json!({"on": true}))).await;
+    assert_eq!(status, 404, "a gauge isn't a switch");
+}
+
+#[actix_web::test]
 async fn an_admin_leaving_rotates_every_device_login() {
     use nexora::devices::login;
     let ctx = Ctx::new().with_email_off();
