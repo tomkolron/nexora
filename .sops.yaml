@@ -4,7 +4,7 @@
 # never goes in the repo. Fill one in (re-encrypts the files it can read):
 #   scripts/secrets set-key <name> <age1…>
 keys:
-  - &tom AGE_PUBLIC_KEY_TOM
+  - &tom age149sdc4tnqfqwqgh0tp57rk24dqw6heaz0s4av3c6vs70a4gchdeq0x3hdj
   - &vps AGE_PUBLIC_KEY_VPS
 creation_rules:
   - path_regex: secrets/production\.env$
