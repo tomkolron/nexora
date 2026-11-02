@@ -519,3 +519,105 @@ async fn settings_show_which_watchers_report() {
     let (_, s) = send(&app, "GET", "/automations/settings", who, None).await;
     assert_eq!(s["scanners"].as_array().unwrap().len(), 1);
 }
+
+// ── Running a saved command ──────────────────────────────────────────────────
+
+/// Adds an AC beside the porch light and a "Morning" command for both.
+async fn morning<S: Svc<B>, B: actix_web::body::MessageBody>(app: &S, h: &Home) -> (String, String) {
+    let who = As::Bearer(&h.user);
+    let (_, rooms) = send(app, "GET", "/templates", who, None).await;
+    let room = rooms[0]["id"].as_str().unwrap().to_string();
+    let (status, ac) = send(
+        app,
+        "POST",
+        &format!("/templates/{room}/components"),
+        who,
+        Some(&json!({"component_type": "ac", "label": "AC", "topic_suffix": "ac", "cmd_suffix": "ac_cmd"})),
+    )
+    .await;
+    assert_eq!(status, 201, "{ac}");
+    let ac = ac["id"].as_str().unwrap().to_string();
+    let actions = json!({ h.component.clone(): "on", ac.clone(): "on" });
+    let (status, cmd) = send(
+        app,
+        "POST",
+        "/commands",
+        who,
+        Some(&json!({"name": "Morning", "icon": "sun", "color": "#b197fc", "actions": actions})),
+    )
+    .await;
+    assert_eq!(status, 201, "{cmd}");
+    (cmd["id"].as_str().unwrap().to_string(), ac)
+}
+
+#[actix_web::test]
+async fn an_automation_can_run_a_saved_command() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let h = home(&ctx, &app).await;
+    let (cmd, _) = morning(&app, &h).await;
+    // What the AC last reported; the command keeps it and only turns it on.
+    for (field, value) in [("temp", "19"), ("mode", "Heat"), ("fan", "Low")] {
+        nexora::devices::db::upsert_device_state(&mut ctx.conn(), &h.user.id, &format!("{}/ac/{field}", h.device), value)
+            .unwrap();
+    }
+
+    let a = create(&app, &h, json!({
+        "trigger": { "type": "weekly", "time": "09:00", "days": [0, 1, 2, 3, 4] },
+        "condition": { "presence": "someone_home" },
+        "actions": [{ "target": { "kind": "command", "id": cmd }, "state": "on" }],
+    }))
+    .await;
+    assert_eq!(a["actions"][0]["target"]["kind"], "command");
+
+    let mut sent = nexora::automations::execute::plan_command(&mut ctx.conn(), &h.user.id, &cmd).unwrap().unwrap();
+    sent.sort();
+    let base = format!("home/{}/devices/{}", h.user.id, h.device);
+    assert_eq!(sent, vec![
+        (format!("{base}/ac/ac_cmd"), r#"{"power":"ON","temp":19,"mode":"Heat","fan":"Low","swing":"Off"}"#.to_string()),
+        (format!("{base}/porch_cmd"), "ON".to_string()),
+    ]);
+
+    // A command deleted later runs nothing rather than failing.
+    let (status, _) = send(&app, "DELETE", &format!("/commands/{cmd}"), As::Bearer(&h.user), None).await;
+    assert!((200..300).contains(&status), "{status}");
+    assert_eq!(nexora::automations::execute::plan_command(&mut ctx.conn(), &h.user.id, &cmd).unwrap(), None);
+}
+
+#[actix_web::test]
+async fn a_command_must_exist_and_be_within_the_members_limits() {
+    let ctx = Ctx::new().with_email_off();
+    let app = app!(ctx);
+    let h = home(&ctx, &app).await;
+    let (cmd, _) = morning(&app, &h).await;
+    let (status, _) = send(&app, "POST", "/automations", As::Bearer(&h.user), Some(&json!({
+        "trigger": { "type": "arrive", "who": { "kind": "anyone" } },
+        "actions": [{ "target": { "kind": "command", "id": "missing" }, "state": "on" }],
+    })))
+    .await;
+    assert_eq!(status, 400);
+
+    // A member who may only look at the AC can't schedule a command that
+    // switches it: the automation would run with the home's rights.
+    let dana = ctx.user("dana");
+    let (status, inv) = send(&app, "POST", "/home/invites", As::Bearer(&h.user), Some(&json!({
+        "role": "member",
+        "email": "dana@example.com",
+        "access": [{ "kind": "device", "id": h.device, "level": "control" }],
+    })))
+    .await;
+    assert_eq!(status, 201, "{inv}");
+    let token = inv["token"].as_str().unwrap();
+    assert_eq!(send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&dana), None).await.0, 200);
+    let body = json!({
+        "trigger": { "type": "arrive", "who": { "kind": "anyone" } },
+        "actions": [{ "target": { "kind": "command", "id": cmd }, "state": "on" }],
+    });
+    assert_eq!(send(&app, "POST", "/automations", As::Bearer(&dana), Some(&body)).await.0, 201, "controls everything in it");
+    let (status, _) = send(&app, "PUT", &format!("/home/members/{}", dana.id), As::Bearer(&h.user), Some(&json!({
+        "access": [{ "kind": "device", "id": h.device, "level": "view" }],
+    })))
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(send(&app, "POST", "/automations", As::Bearer(&dana), Some(&body)).await.0, 403);
+}
