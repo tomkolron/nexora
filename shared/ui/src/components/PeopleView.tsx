@@ -17,6 +17,7 @@ import { Button, C, Choice, Label, Note, Sheet, TextInput } from './AutomationUI
 import { AddFab, IconButton } from './IconButton';
 import { PageHeader } from './PageHeader';
 import { alpha, FONT, T } from '../tokens';
+import { confirmAction } from './ConfirmDialog';
 
 type MemberRole = Exclude<HomeRole, 'owner'>;
 
@@ -228,7 +229,11 @@ function MemberSheet({ member, me, onClose }: { member: HomeMember | null; me: U
   };
 
   const remove = async () => {
-    if (!member || !confirm(`Remove ${member.name || member.email} from this home? They’ll lose access right away.`)) return;
+    if (!member || !(await confirmAction({
+      title: `Remove ${member.name || member.email}?`,
+      message: 'They’ll lose access to this home right away.',
+      confirmLabel: 'Remove',
+    }))) return;
     setSaving(true);
     try {
       await removeMember(member.user_id);
@@ -287,7 +292,11 @@ export default function PeopleView({ wide }: { wide: boolean }) {
     manager && m.role !== 'owner' && m.user_id !== user?.id && (isOwner || m.role !== 'admin');
 
   const leave = async () => {
-    if (!confirm(`Leave ${people?.name ?? 'this home'}? You’ll lose access until someone invites you again.`)) return;
+    if (!(await confirmAction({
+      title: `Leave ${people?.name ?? 'this home'}?`,
+      message: 'You’ll lose access until someone invites you again.',
+      confirmLabel: 'Leave',
+    }))) return;
     try {
       await removeMember('me');
       window.location.href = '/dashboard';

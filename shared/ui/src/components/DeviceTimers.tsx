@@ -16,6 +16,7 @@ import { IconButton, TrashIcon } from './IconButton';
 import { HomeMenu, type MenuItem } from './HomeMenu';
 import { usePopover } from '../lib/homeUi';
 import { clock, T } from '../tokens';
+import { confirmAction } from './ConfirmDialog';
 
 const QUICK_MINUTES = [15, 30, 60, 120];
 
@@ -111,7 +112,9 @@ export function DeviceTimerSheet({ open, onClose, target, name }: {
                       <div style={{ fontSize: 12, color: C.muted, marginTop: 3 }}>{sub(a)}</div>
                     </div>
                     <Switch on={a.enabled} label="Enabled" disabled={busy} onChange={v => run(() => setAutomationEnabled(a.id, v))} />
-                    <IconButton icon={TrashIcon} label="Delete timer" tone="danger" disabled={busy} onClick={() => run(() => deleteAutomation(a.id))} />
+                    <IconButton icon={TrashIcon} label="Delete timer" tone="danger" disabled={busy} onClick={async () => {
+                      if (await confirmAction({ title: 'Delete this timer?', message: `${d.when} → ${d.then}` })) run(() => deleteAutomation(a.id));
+                    }} />
                   </div>
                 );
               })}

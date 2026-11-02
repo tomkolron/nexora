@@ -18,6 +18,7 @@ import { ROLE_DESCRIPTION, ROLE_LABEL } from '../lib/home';
 import { PASSWORD_MAX_LENGTH, passwordProblem } from '../lib/passwordPolicy';
 import { type InvitePreview, acceptInvite, declineInvite, previewInvite } from '../lib/people';
 import styles from '../components/LoginSignup.module.css';
+import { confirmAction } from '../components/ConfirmDialog';
 
 type State =
   | { phase: 'loading' }
@@ -130,8 +131,12 @@ export default function InviteScreen() {
       setBusy(false);
     }
   };
-  const decline = () => {
-    if (!confirm(`Decline the invite to ${invite.home_name}? The link will stop working.`)) return;
+  const decline = async () => {
+    if (!(await confirmAction({
+      title: `Decline the invite to ${invite.home_name}?`,
+      message: 'The link will stop working.',
+      confirmLabel: 'Decline',
+    }))) return;
     run(() => declineInvite(token), () => setState({ phase: 'declined', invite }), 'Couldn’t decline. Try again.');
   };
   const declineLink = (

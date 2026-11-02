@@ -7,6 +7,7 @@ import {
   Radio, RadioGroup, Select, Stack, VStack, useDisclosure,
 } from '@chakra-ui/react';
 import SheetModalContent from '@nexora/ui/components/SheetModalContent';
+import { confirmAction } from '@nexora/ui/components/ConfirmDialog';
 import { Reorder } from 'framer-motion';
 import { useRouter, useSearchParams } from 'next/navigation';
 import NavBar from '@/components/NavBar';
@@ -793,13 +794,20 @@ function RoomPageContent() {
     onCompClose();
   };
 
-  const handleDeleteComponent = (cid: string) => {
-    if (editingId === cid) setEditingId(null);
+  const handleDeleteComponent = async (cid: string) => {
     // If it's a pending add, just remove it locally — no server call needed.
     if (pendingAdds.some(pa => pa.tempId === cid)) {
+      if (editingId === cid) setEditingId(null);
       setPendingAdds(prev => prev.filter(pa => pa.tempId !== cid));
       return;
     }
+    const label = data?.components.find(c => c.id === cid)?.label;
+    if (!(await confirmAction({
+      title: label ? `Remove ${label}?` : 'Remove this component?',
+      message: 'It’s removed from the room when you apply your changes.',
+      confirmLabel: 'Remove',
+    }))) return;
+    if (editingId === cid) setEditingId(null);
     // Remove any staged edit for this component, then mark as pending delete.
     setPendingEdits(prev => { const next = { ...prev }; delete next[cid]; return next; });
     setPendingDeletes(prev => [...prev.filter(id => id !== cid), cid]);
