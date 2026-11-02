@@ -1,5 +1,5 @@
-# Dev compose — run with:
-# docker compose --env-file .env.development -f docker-compose.dev.yml up -d --build
+# Dev compose — run with scripts/start_dev, which is:
+# scripts/secrets compose development -f docker-compose.dev.yml up -d --build
 
 services:
   integration_runner:
@@ -11,8 +11,9 @@ services:
       MQTT_HOST: mosquitto
       MQTT_PORT: 1883
       MQTT_USER: ${MQTT_USER}
-      MQTT_PASSWORD: ${MQTT_PASSWORD}
+      MQTT_PASSWORD_FILE: /run/secrets/mqtt_password
       MQTT_TLS: "0"
+    secrets: [mqtt_password]
     restart: unless-stopped
 
   backend:
@@ -31,16 +32,16 @@ services:
       MQTT_HOST: mosquitto
       MQTT_PORT: 1883
       MQTT_USER: ${MQTT_USER}
-      MQTT_PASSWORD: ${MQTT_PASSWORD}
+      MQTT_PASSWORD_FILE: /run/secrets/mqtt_password
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
       # App admins (emails): the factory panel for units we sell.
       NEXORA_APP_ADMINS: ${NEXORA_APP_ADMINS:-}
-      SESSION_SECRET_KEY: ${SESSION_SECRET_KEY}
+      SESSION_SECRET_KEY_FILE: /run/secrets/session_secret_key
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
+      GOOGLE_CLIENT_SECRET_FILE: /run/secrets/google_client_secret
       # Email: set RESEND_API_KEY + EMAIL_FROM to send for real; otherwise codes
       # are written to the backend log (docker compose logs backend).
-      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_API_KEY_FILE: /run/secrets/resend_api_key
       EMAIL_FROM: ${EMAIL_FROM:-}
       EMAIL_DELIVERY: ${EMAIL_DELIVERY:-log}
       REDIRECT_URI: ${REDIRECT_URI:-http://localhost:8080/auth/google/callback}
@@ -61,6 +62,7 @@ services:
       # broker can never authenticate them. Phone builds override it with the
       # machine's LAN IP (localhost on a phone is the phone).
       NEXORA_MQTT_URL: ${NEXORA_MQTT_URL:-mqtt://localhost:1883}
+    secrets: [mqtt_password, session_secret_key, google_client_secret, resend_api_key]
     volumes:
       - db_data_dev:/data
       - ./firmware:/firmware                     # library + build script + generated sketch
@@ -110,6 +112,21 @@ services:
       RELEASES_MANIFEST_URL: ${RELEASES_MANIFEST_URL}
       NEXT_PUBLIC_RELEASES_MANIFEST_URL: ${NEXT_PUBLIC_RELEASES_MANIFEST_URL}
     restart: unless-stopped
+
+# Secret values come from the environment `docker compose` runs in (the
+# --env-file, or `scripts/secrets compose`, which decrypts secrets/<env>.env) and
+# are mounted into the containers at /run/secrets/<name>, not set as
+# environment variables, so they don't show in `docker inspect`. Each variable
+# must be set, even if empty (RESEND_API_KEY= turns email off).
+secrets:
+  mqtt_password:
+    environment: MQTT_PASSWORD
+  session_secret_key:
+    environment: SESSION_SECRET_KEY
+  google_client_secret:
+    environment: GOOGLE_CLIENT_SECRET
+  resend_api_key:
+    environment: RESEND_API_KEY
 
 volumes:
   db_data_dev:

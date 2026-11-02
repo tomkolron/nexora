@@ -16,10 +16,14 @@ struct SqlitePragmas;
 
 impl CustomizeConnection<SqliteConnection, diesel::r2d2::Error> for SqlitePragmas {
     fn on_acquire(&self, conn: &mut SqliteConnection) -> Result<(), diesel::r2d2::Error> {
-        diesel::sql_query("PRAGMA journal_mode = WAL")
+        // busy_timeout first: switching a new database to WAL takes an
+        // exclusive lock, and the pool opens its connections at once. Without
+        // the timeout the ones that lose the race fail with "database is
+        // locked" instead of waiting.
+        diesel::sql_query("PRAGMA busy_timeout = 5000")
             .execute(conn)
             .map_err(|e| diesel::r2d2::Error::QueryError(e))?;
-        diesel::sql_query("PRAGMA busy_timeout = 5000")
+        diesel::sql_query("PRAGMA journal_mode = WAL")
             .execute(conn)
             .map_err(|e| diesel::r2d2::Error::QueryError(e))?;
         diesel::sql_query("PRAGMA foreign_keys = ON")

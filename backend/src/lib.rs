@@ -16,6 +16,7 @@ pub mod ota;
 pub mod products;
 pub mod rate_limit;
 pub mod schema;
+pub mod secrets;
 pub mod sync;
 pub mod templates;
 pub mod tokens;

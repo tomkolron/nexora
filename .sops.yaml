@@ -1,0 +1,15 @@
+# Who can decrypt which secrets file (see docs/secrets.md).
+#
+# keys: one age public key per person or server; the matching private key
+# never goes in the repo. Fill one in (re-encrypts the files it can read):
+#   scripts/secrets set-key <name> <age1…>
+keys:
+  - &tom age149sdc4tnqfqwqgh0tp57rk24dqw6heaz0s4av3c6vs70a4gchdeq0x3hdj
+  - &vps age16nyrwj5q2x8w38ranzcpq84y5c3z7jqrzp689svyy7xl6z55agfss8wwa0
+creation_rules:
+  - path_regex: secrets/production\.env$
+    key_groups:
+      - age: [*tom, *vps]
+  - path_regex: secrets/development\.env$
+    key_groups:
+      - age: [*tom]
