@@ -71,6 +71,12 @@ pub async fn mqtt_auth_api(
         };
     }
     match get_user_by_id_and_mqtt_secret(conn, &body.username, &body.password) {
+        // A home handed over when its owner deleted their account: the old
+        // owner's apps knew this login too, so only the home's own (older)
+        // devices may still use it.
+        Ok(Some(u)) if u.deleted_at.is_some() && !is_home_device(conn, &u.id, clientid) => {
+            HttpResponse::Unauthorized().finish()
+        }
         Ok(Some(_)) => {
             // A device still logging in as the owner: move it to its own login.
             if let Some(device_id) = clientid {
@@ -80,6 +86,25 @@ pub async fn mqtt_auth_api(
         }
         _ => HttpResponse::Unauthorized().finish(),
     }
+}
+
+fn is_home_device(
+    conn: &mut diesel::SqliteConnection,
+    home_id: &str,
+    clientid: Option<&str>,
+) -> bool {
+    use crate::schema::managed_devices;
+    use diesel::prelude::*;
+    let Some(device_id) = clientid else {
+        return false;
+    };
+    diesel::select(diesel::dsl::exists(
+        managed_devices::table
+            .filter(managed_devices::id.eq(device_id))
+            .filter(managed_devices::user_id.eq(home_id)),
+    ))
+    .get_result(conn)
+    .unwrap_or(false)
 }
 
 #[derive(Deserialize)]
@@ -164,7 +189,7 @@ pub fn member_acl(
     if acc == 4 {
         return Ok(true);
     }
-    let role = Role::parse_member(&m.role).unwrap_or(Role::Guest);
+    let role = Role::from_membership(&m.role);
     let access = if role.can_manage() {
         Access::default()
     } else {

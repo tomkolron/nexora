@@ -107,6 +107,7 @@ diesel::table! {
         password_hash -> Nullable<Text>,
         session_version -> Integer,
         hidden_room_ids -> Text,
+        deleted_at -> Nullable<Timestamp>,
     }
 }
 

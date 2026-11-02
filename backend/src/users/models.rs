@@ -23,6 +23,10 @@ pub struct User {
     /// JSON array of room (template) ids hidden from the home page.
     #[serde(skip_serializing)]
     pub hidden_room_ids: String,
+    /// Set on a home's anchor row once its owner deleted their account and
+    /// handed the home over (see users/delete.rs). No one signs in as it.
+    #[serde(skip_serializing)]
+    pub deleted_at: Option<NaiveDateTime>,
 }
 
 impl User {

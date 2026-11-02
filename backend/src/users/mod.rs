@@ -1,5 +1,6 @@
 pub mod account;
 pub mod db;
+pub mod delete;
 pub mod email_codes;
 pub mod google_link;
 pub mod models;

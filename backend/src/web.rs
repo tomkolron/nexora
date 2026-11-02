@@ -247,6 +247,14 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/users/me", web::put().to(update_profile))
         .route("/users/me/password", web::post().to(change_password))
         .route("/users/me/sessions/revoke", web::post().to(revoke_sessions))
+        .route(
+            "/users/me/deletion",
+            web::get().to(crate::users::delete::deletion_plan),
+        )
+        .route(
+            "/users/me/delete",
+            web::post().to(crate::users::delete::delete_account_api),
+        )
         .route("/users/me/google/link", web::post().to(google_link_intent))
         .route(
             "/users/me/google/link/complete",

@@ -89,7 +89,9 @@ fn needs_full_resend(
     conn: &mut diesel::SqliteConnection,
     since: chrono::NaiveDateTime,
 ) -> diesel::QueryResult<bool> {
-    if home.is_owner() {
+    // The home's own account; an owner by handover is a member row whose
+    // change (the handover) needs a full resend like any other.
+    if home.user.id == home.home_id {
         return Ok(false);
     }
     if !home.unrestricted() {

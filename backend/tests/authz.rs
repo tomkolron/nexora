@@ -378,6 +378,14 @@ static ROUTES: &[Route] = &[
         "/users/me/sessions/revoke",
         Authed
     ),
+    r!("GET", "/users/me/deletion", "/users/me/deletion", Authed),
+    r!(
+        "POST",
+        "/users/me/delete",
+        "/users/me/delete",
+        AuthedOwnerSkipped("would delete the owner every later route needs; see tests/account_deletion.rs"),
+        || json!({})
+    ),
     r!(
         "POST",
         "/users/me/google/link",

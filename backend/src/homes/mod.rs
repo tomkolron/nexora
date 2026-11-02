@@ -8,7 +8,10 @@
 //! one home; they see that home instead of their own (empty) one.
 //!
 //! Roles:
-//! - **Owner**: everything.
+//! - **Owner**: everything. Normally the account whose id is the home's; once
+//!   that owner deleted their account and handed the home over, a member
+//!   with role `owner` (the old account stays as the home's anchor, see
+//!   users/delete.rs).
 //! - **Admin**: everything except changing the owner or other admins.
 //! - **Member**: use devices and run commands, create and edit commands and
 //!   automations. No changes to rooms, devices, firmware or integrations.
@@ -63,6 +66,12 @@ impl Role {
             "guest" => Some(Role::Guest),
             _ => None,
         }
+    }
+
+    /// The role a `home_members` row gives: a member role, or `owner` for
+    /// someone a home was handed to.
+    pub fn from_membership(s: &str) -> Role {
+        if s == "owner" { Role::Owner } else { Role::parse_member(s).unwrap_or(Role::Guest) }
     }
 
     pub fn can_manage(self) -> bool {
@@ -213,14 +222,24 @@ impl HomeCtx {
         self.role == Role::Owner
     }
 
-    /// The home's owner. Devices log in to MQTT as the owner, so firmware
-    /// is always built with the owner's id and MQTT secret, whoever builds it.
+    /// The home's own account (id = home id). Older devices log in to MQTT
+    /// as it, so firmware is always built with its id and MQTT secret,
+    /// whoever builds it. After a handover this is the old owner's scrubbed
+    /// row, not the person who now owns the home (see [`Self::owner_name`]).
     pub fn owner(&self, conn: &mut SqliteConnection) -> diesel::QueryResult<User> {
-        if self.is_owner() {
+        if self.user.id == self.home_id {
             Ok(self.user.clone())
         } else {
             db::get_user(conn, &self.home_id)?.ok_or(diesel::result::Error::NotFound)
         }
+    }
+
+    /// Who the home belongs to, for showing ("Olivia's Home").
+    pub fn owner_name(&self, conn: &mut SqliteConnection) -> diesel::QueryResult<String> {
+        if self.is_owner() {
+            return Ok(self.user.name.clone());
+        }
+        Ok(db::current_owner(conn, &self.home_id)?.map(|u| u.name).unwrap_or_default())
     }
 
     /// Owners and admins see and control everything.
@@ -294,7 +313,7 @@ pub fn require_home(req: &HttpRequest, conn: &mut SqliteConnection) -> Result<Ho
 pub fn home_for(conn: &mut SqliteConnection, user: User) -> diesel::QueryResult<HomeCtx> {
     match db::membership(conn, &user.id)? {
         Some(m) => {
-            let role = Role::parse_member(&m.role).unwrap_or(Role::Guest);
+            let role = Role::from_membership(&m.role);
             let access = if role.can_manage() {
                 Access::default()
             } else {

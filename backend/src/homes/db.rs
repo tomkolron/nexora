@@ -99,6 +99,22 @@ pub fn list_members(conn: &mut SqliteConnection, home_id: &str) -> QueryResult<V
         .load(conn)
 }
 
+/// The person who owns the home: the member it was handed to, else the
+/// home's own account (`None` only if neither exists).
+pub fn current_owner(conn: &mut SqliteConnection, home_id: &str) -> QueryResult<Option<User>> {
+    let handed: Option<User> = home_members::table
+        .inner_join(users::table.on(users::id.eq(home_members::user_id)))
+        .filter(home_members::home_id.eq(home_id))
+        .filter(home_members::role.eq("owner"))
+        .select(User::as_select())
+        .first(conn)
+        .optional()?;
+    match handed {
+        Some(u) => Ok(Some(u)),
+        None => get_user(conn, home_id),
+    }
+}
+
 pub fn get_user(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Option<User>> {
     users::table.find(user_id).select(User::as_select()).first(conn).optional()
 }
@@ -112,7 +128,16 @@ pub fn set_role(conn: &mut SqliteConnection, user_id: &str, role: Role) -> Query
 /// Takes someone out of a home: their limits go with them (cascade), and a
 /// presence person linked to them is unlinked (the phone stays tracked).
 pub fn remove_member(conn: &mut SqliteConnection, home_id: &str, user_id: &str) -> QueryResult<usize> {
-    conn.immediate_transaction(|conn| {
+    conn.immediate_transaction(|conn| remove_member_in(conn, home_id, user_id))
+}
+
+/// [`remove_member`] inside a transaction the caller already holds.
+pub fn remove_member_in(
+    conn: &mut SqliteConnection,
+    home_id: &str,
+    user_id: &str,
+) -> QueryResult<usize> {
+    {
         diesel::update(
             presence_people::table
                 .filter(presence_people::user_id.eq(home_id))
@@ -136,7 +161,7 @@ pub fn remove_member(conn: &mut SqliteConnection, home_id: &str, user_id: &str) 
                 .filter(home_members::home_id.eq(home_id)),
         )
         .execute(conn)
-    })
+    }
 }
 
 /// Whether the account has anything of its own (rooms, devices, commands,
