@@ -114,7 +114,7 @@ services:
     restart: unless-stopped
 
 # Secret values come from the environment `docker compose` runs in (the
-# --env-file, or `scripts/secrets run`, which decrypts secrets/<env>.env) and
+# --env-file, or `scripts/secrets compose`, which decrypts secrets/<env>.env) and
 # are mounted into the containers at /run/secrets/<name>, not set as
 # environment variables, so they don't show in `docker inspect`. Each variable
 # must be set, even if empty (RESEND_API_KEY= turns email off).
