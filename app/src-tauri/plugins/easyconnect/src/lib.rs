@@ -31,16 +31,17 @@ async fn call<R: Runtime>(app: AppHandle<R>, command: &'static str, args: serde_
 #[cfg(not(target_os = "android"))]
 async fn call<R: Runtime>(_app: AppHandle<R>, command: &'static str, _args: serde_json::Value) -> Result<serde_json::Value, String> {
     match command {
-        "supported" => Ok(serde_json::json!({ "supported": false })),
+        "supported" => Ok(serde_json::json!({ "supported": false, "reason": null })),
         _ => Err("Wi-Fi Easy Connect needs the Android app".into()),
     }
 }
 
-/// Whether this phone can share its Wi-Fi through Easy Connect (Android 10+).
+/// `{ supported, reason }`: whether this phone can share its Wi-Fi through
+/// Easy Connect (Android 10+, and a Wi-Fi chip that does it); `reason` says
+/// why not on Android, null elsewhere.
 #[tauri::command]
-async fn supported<R: Runtime>(app: AppHandle<R>) -> Result<bool, String> {
-    let v = call(app, "supported", serde_json::json!({})).await?;
-    Ok(v.get("supported").and_then(|b| b.as_bool()).unwrap_or(false))
+async fn supported<R: Runtime>(app: AppHandle<R>) -> Result<serde_json::Value, String> {
+    call(app, "supported", serde_json::json!({})).await
 }
 
 /// Opens the "Share Wi-Fi" sheet for `uri` (`DPP:…`). `{ ok, error }`: `ok`

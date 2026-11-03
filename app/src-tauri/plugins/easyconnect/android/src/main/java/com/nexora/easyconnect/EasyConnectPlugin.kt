@@ -19,16 +19,21 @@ import app.tauri.plugin.Plugin
 @TauriPlugin
 class EasyConnectPlugin(private val activity: Activity) : Plugin(activity) {
 
+    /** `{ supported, reason }`: `reason` says why not, for the setup screen. */
     @Command
     fun supported(invoke: Invoke) {
-        invoke.resolve(JSObject().put("supported", available()))
+        val reason = unavailableReason()
+        val out = JSObject()
+        out.put("supported", reason == null)
+        out.put("reason", reason)
+        invoke.resolve(out)
     }
 
     @Command
     fun share(invoke: Invoke) {
         val uri = invoke.getArgs().getString("uri", null)
         if (uri.isNullOrEmpty() || !uri.startsWith("DPP:")) return invoke.reject("Not a Wi-Fi Easy Connect code")
-        if (!available()) return invoke.reject("This phone can't share Wi-Fi this way")
+        unavailableReason()?.let { return invoke.reject(it) }
         val intent = Intent(Settings.ACTION_PROCESS_WIFI_EASY_CONNECT_URI).setData(Uri.parse(uri))
         startActivityForResult(invoke, intent, "shareResult")
     }
@@ -44,10 +49,15 @@ class EasyConnectPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(out)
     }
 
-    private fun available(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+    private fun unavailableReason(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return "it needs Android 10 or newer (this phone has Android ${Build.VERSION.RELEASE})"
+        }
         val wifi = activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        return wifi.isEasyConnectSupported
+        if (!wifi.isEasyConnectSupported) {
+            return "this phone's Wi-Fi doesn't support Wi-Fi Easy Connect (${Build.MANUFACTURER} ${Build.MODEL})"
+        }
+        return null
     }
 
     // Settings.EXTRA_EASY_CONNECT_ERROR_CODE values: EasyConnectStatusCallback's

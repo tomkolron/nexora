@@ -11,7 +11,7 @@ import { useRouter } from 'next/navigation';
 import NexoraLogo from '@/components/NexoraLogo';
 import { api, type User } from '@/lib/api';
 import {
-  bleConnect, bleUnavailableReason, easyConnect, easyConnectSupported, loadProvWifi, saveProvWifi,
+  bleConnect, bleUnavailableReason, easyConnect, easyConnectStatus, loadProvWifi, saveProvWifi,
   SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR, LANK_CHAR, DPP_CHAR,
 } from '@/lib/ble';
 import { setReturnPath } from '../lib/auth';
@@ -411,6 +411,8 @@ function Provision({
   const [saved, setSaved] = useState<HomeWifi | null>(null);
   /** This phone can hand over its Wi-Fi with Easy Connect (Android app). */
   const [easy, setEasy] = useState(false);
+  /** Why this phone can't use Easy Connect (Android only; null elsewhere). */
+  const [easyReason, setEasyReason] = useState<string | null>(null);
   /** The choice shown: the saved network, Easy Connect, or typing it in. */
   const [view, setView] = useState<'auto' | 'easy' | 'form'>('auto');
   const [canSave, setCanSave] = useState(false);
@@ -423,9 +425,10 @@ function Provision({
   useEffect(() => {
     let live = true;
     (async () => {
-      const supported = await easyConnectSupported();
+      const { supported, reason } = await easyConnectStatus();
       if (!live) return;
       setEasy(supported);
+      setEasyReason(supported ? null : reason);
       // No device picker in the Android app: connect right away.
       if (supported) connect();
       const home = await getHomeWifi();
@@ -633,6 +636,11 @@ function Provision({
             value={pass} onChange={e => setPass(e.target.value)} disabled={busy} autoFocus={!!ssid}
           />
         </div>
+        {easyReason && (
+          <p className={styles.hint} style={{ textAlign: 'left' }}>
+            Your phone can’t share its Wi-Fi automatically: {easyReason}.
+          </p>
+        )}
         {canSave && (
           <label className={styles.hint} style={{ display: 'flex', gap: 8, alignItems: 'center', textAlign: 'left' }}>
             <input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} disabled={busy} />

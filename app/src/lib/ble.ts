@@ -141,9 +141,13 @@ export function bleUnavailableReason(): string | null {
 // ── Wi-Fi Easy Connect (Android) ──────────────────────────────────────────────
 
 /** Whether this phone can hand a device its Wi-Fi with Wi-Fi Easy Connect
- *  (the Android app, Android 10+). */
-export async function easyConnectSupported(): Promise<boolean> {
-  return invoke<boolean>('plugin:nexora-easyconnect|supported').catch(() => false);
+ *  (the Android app, Android 10+), and if not, why (null: not a phone). */
+export async function easyConnectStatus(): Promise<{ supported: boolean; reason: string | null }> {
+  try {
+    return await invoke<{ supported: boolean; reason: string | null }>('plugin:nexora-easyconnect|supported');
+  } catch (e) {
+    return { supported: false, reason: `the app couldn’t check (${(e as Error).message ?? e})` };
+  }
 }
 
 /** Opens Android's "Share Wi-Fi with this device" sheet for a device's DPP

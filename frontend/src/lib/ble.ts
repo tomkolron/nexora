@@ -32,8 +32,8 @@ export interface BleSession {
 
 /** Wi-Fi Easy Connect needs the Android app; a browser can't open Android's
  *  "Share Wi-Fi" sheet. */
-export async function easyConnectSupported(): Promise<boolean> {
-  return false;
+export async function easyConnectStatus(): Promise<{ supported: boolean; reason: string | null }> {
+  return { supported: false, reason: null };
 }
 
 export async function easyConnect(_uri: string): Promise<{ ok: boolean; error: string | null }> {
