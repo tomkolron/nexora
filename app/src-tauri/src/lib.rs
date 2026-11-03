@@ -32,6 +32,16 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_nexora_widget::init());
 
+    // Bluetooth setup of new devices (lib/ble.ts). A machine without a Bluetooth
+    // adapter still runs the app; setup then reports the error when it scans.
+    let builder = match tauri_plugin_blec::try_init() {
+        Ok(plugin) => builder.plugin(plugin),
+        Err(e) => {
+            log::warn!("Bluetooth unavailable: {e}");
+            builder
+        }
+    };
+
     // The endpoint is set per check (see updater.rs), the public key comes
     // from plugins.updater in tauri.conf.json. Desktop only: that's where an
     // installed bundle can replace itself.
@@ -58,8 +68,6 @@ pub fn run() {
 
             app.manage(plugins::mqtt::MqttState::default());
             app.manage(plugins::lan::LanState::default());
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            app.manage(plugins::ble::BleState::default());
             app.manage(sync::SyncState::default());
             app.manage(db::DbPool(pool));
             #[cfg(desktop)]
@@ -89,15 +97,6 @@ pub fn run() {
             plugins::lan::lan_send_command,
             plugins::lan::lan_ping,
             plugins::lan::lan_local_ip,
-            // BLE (desktop only — cfg applied in the module)
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            plugins::ble::ble_scan,
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            plugins::ble::ble_connect,
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            plugins::ble::ble_write_char,
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            plugins::ble::ble_disconnect,
             // OAuth local callback
             oauth::start_oauth_and_open,
             // Sync + local DB reads

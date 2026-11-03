@@ -3,6 +3,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- To try the home Wi-Fi first only when the phone is on Wi-Fi. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Scanning a product's QR code in setup (QrScanner.tsx). The WebView asks
+         for it at runtime, which Android refuses unless it's declared here. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application>
         <receiver
