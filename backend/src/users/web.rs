@@ -608,7 +608,7 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
     let conn = &mut db_conn!(pool);
     match crate::homes::require_home(&req, conn) {
         Ok(home) => {
-            let owner = match home.owner(conn) {
+            let owner_name = match home.owner_name(conn) {
                 Ok(o) => o,
                 Err(e) => {
                     log::error!("[users] home owner lookup failed: {e}");
@@ -674,7 +674,7 @@ pub async fn get_user_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
                 "home": {
                     "id": home.home_id,
                     "role": home.role,
-                    "owner_name": owner.name,
+                    "owner_name": owner_name,
                     "shared": shared,
                     "restricted": !home.unrestricted(),
                     "access": access,

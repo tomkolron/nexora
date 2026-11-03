@@ -313,3 +313,42 @@ export async function signOutEverywhere(router: Router): Promise<void> {
     window.location.href = '/login';
   }
 }
+
+// ── Deleting the account ─────────────────────────────────────────────────────
+
+/** A home this account owns that others are in: it needs a choice. */
+export interface SharedHomeChoice {
+  home_id: string;
+  name: string;
+  members: { user_id: string; name: string; email: string }[];
+}
+
+export interface DeletionPlan {
+  homes: SharedHomeChoice[];
+  /** Else a sign-in within the last few minutes is needed. */
+  needs_password: boolean;
+  recent_sign_in: boolean;
+}
+
+export type HomeChoice = { action: 'transfer'; to: string } | { action: 'delete' };
+
+export async function getDeletionPlan(): Promise<DeletionPlan> {
+  return (await api.get<DeletionPlan>('/users/me/deletion')).data;
+}
+
+/** Deletes the account (see backend users/delete.rs) and signs out here. */
+export async function deleteAccount(
+  router: Router,
+  password: string | undefined,
+  homes: Record<string, HomeChoice>,
+): Promise<void> {
+  await api.post('/users/me/delete', { password: password || undefined, homes });
+  if (isNative()) {
+    await clearSessionToken();
+    await clearApiCache();
+    router.replace('/login');
+  } else {
+    // The response already cleared the cookie.
+    window.location.href = '/login';
+  }
+}

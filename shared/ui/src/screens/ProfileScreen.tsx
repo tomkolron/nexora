@@ -11,7 +11,7 @@ import { googleAuthOpensBrowser, startGoogleAuth } from '@/lib/googleAuth';
 import {
   OAUTH_ERROR_MESSAGES, authErrorCode, authErrorMessage, changePassword, createGoogleLink,
   GOOGLE_LINK_RESULT_EVENT, setReturnPath, signOut, signOutEverywhere, updateProfileName,
-  type GoogleLinkResult,
+  deleteAccount, getDeletionPlan, type DeletionPlan, type GoogleLinkResult, type HomeChoice,
 } from '../lib/auth';
 import { mutate } from 'swr';
 import { PASSWORD_MAX_LENGTH, passwordProblem } from '../lib/passwordPolicy';
@@ -342,6 +342,141 @@ function Sessions() {
   );
 }
 
+/** Deleting the account. A home others share needs a choice first: hand it
+ *  to one of them, or delete it for everyone. */
+function DeleteAccount({ user }: { user: User }) {
+  const router = useRouter();
+  const [plan, setPlan] = useState<DeletionPlan | null>(null);
+  const [choices, setChoices] = useState<Record<string, HomeChoice>>({});
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const open = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const p = await getDeletionPlan();
+      // Handing over to the first member is the gentle default.
+      setChoices(Object.fromEntries(p.homes.map(h => [h.home_id, { action: 'transfer', to: h.members[0].user_id }])));
+      setPlan(p);
+    } catch (err) {
+      setError(authErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!plan) {
+    return (
+      <>
+        <p style={{ margin: 0, fontSize: 14, color: '#938f9e', lineHeight: 1.5 }}>
+          Permanently deletes your account and the rooms, devices, commands and automations in your home.
+        </p>
+        <div>
+          <button type="button" style={{ ...button('danger'), opacity: busy ? 0.6 : 1 }} onClick={open} disabled={busy}>
+            {busy ? 'Loading…' : 'Delete account…'}
+          </button>
+        </div>
+        {error && <Notice kind="error">{error}</Notice>}
+      </>
+    );
+  }
+
+  const needsSignIn = !plan.needs_password && !plan.recent_sign_in;
+  const handedTo = plan.homes.flatMap(h => {
+    const c = choices[h.home_id];
+    const m = c?.action === 'transfer' ? h.members.find(x => x.user_id === c.to) : undefined;
+    return m ? [`${h.name} goes to ${m.name || m.email}.`] : [];
+  });
+  const deletedShared = plan.homes.filter(h => choices[h.home_id]?.action === 'delete').map(h => `${h.name} is deleted for everyone in it.`);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    if (plan.needs_password && !password) return setError('Enter your password.');
+    if (!(await confirmAction({
+      title: 'Delete your account?',
+      message: ['This can’t be undone.', ...handedTo, ...deletedShared].join(' '),
+      confirmLabel: 'Delete account',
+      typeToConfirm: 'DELETE',
+    }))) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await deleteAccount(router, plan.needs_password ? password : undefined, choices);
+    } catch (err) {
+      setError(authErrorMessage(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }} noValidate>
+      {plan.homes.map(h => {
+        const c = choices[h.home_id];
+        const set = (next: HomeChoice) => setChoices(prev => ({ ...prev, [h.home_id]: next }));
+        const others = h.members.length === 1 ? '1 other person' : `${h.members.length} other people`;
+        return (
+          <fieldset key={h.home_id} style={{ border: '1px solid #2d2c33', borderRadius: 12, padding: 14, margin: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <legend style={{ ...label, padding: '0 6px' }}>{h.name} · shared with {others}</legend>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, color: '#e6e4ec', flexWrap: 'wrap' }}>
+              <input
+                type="radio" name={`home-${h.home_id}`} checked={c?.action === 'transfer'}
+                onChange={() => set({ action: 'transfer', to: h.members[0].user_id })}
+              />
+              Hand it over to
+              <select
+                style={{ ...input, width: 'auto', flex: '1 1 140px', padding: '7px 10px', fontSize: 14 }}
+                value={c?.action === 'transfer' ? c.to : h.members[0].user_id}
+                onChange={e => set({ action: 'transfer', to: e.target.value })}
+                aria-label={`New owner of ${h.name}`}
+              >
+                {h.members.map(m => <option key={m.user_id} value={m.user_id}>{m.name || m.email}</option>)}
+              </select>
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, color: '#e6e4ec' }}>
+              <input
+                type="radio" name={`home-${h.home_id}`} checked={c?.action === 'delete'}
+                onChange={() => set({ action: 'delete' })}
+              />
+              Delete it for everyone
+            </label>
+          </fieldset>
+        );
+      })}
+      {plan.needs_password && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <input type="email" autoComplete="username" value={user.email} readOnly hidden />
+          <label style={label} htmlFor="profile-delete-password">Your password</label>
+          <input
+            id="profile-delete-password" style={input} type="password" autoComplete="current-password"
+            maxLength={PASSWORD_MAX_LENGTH} value={password} onChange={e => setPassword(e.target.value)}
+          />
+        </div>
+      )}
+      {needsSignIn && (
+        <Notice kind="info">For your security, sign in again first. You can delete your account for a few minutes after.</Notice>
+      )}
+      {error && <Notice kind="error">{error}</Notice>}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        {needsSignIn ? (
+          <button type="button" style={button('primary')} onClick={() => signOut(router, { returnTo: '/profile' })}>
+            Sign in again
+          </button>
+        ) : (
+          <button type="submit" style={{ ...button('danger'), opacity: busy ? 0.6 : 1 }} disabled={busy}>
+            {busy ? 'Deleting…' : 'Delete my account'}
+          </button>
+        )}
+        <button type="button" style={button()} onClick={() => { setPlan(null); setError(null); }} disabled={busy}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
 /** Account details, sign-in methods, password, and sign-out. */
 export default function ProfileScreen() {
   const isWide = useIsWide();
@@ -410,6 +545,11 @@ export default function ProfileScreen() {
               <section style={card} aria-labelledby="profile-sessions">
                 <h2 id="profile-sessions" style={sectionTitle}>Sessions</h2>
                 <Sessions />
+              </section>
+
+              <section style={card} aria-labelledby="profile-delete">
+                <h2 id="profile-delete" style={sectionTitle}>Delete account</h2>
+                <DeleteAccount user={user} />
               </section>
             </>
           )}

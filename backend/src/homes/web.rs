@@ -59,7 +59,7 @@ macro_rules! home {
 }
 
 /// "Olivia's Home", as the app's sidebar names it (owner's first name).
-fn home_name(owner_name: &str) -> String {
+pub(crate) fn home_name(owner_name: &str) -> String {
     let n = owner_name.split_whitespace().next().unwrap_or_default();
     if n.is_empty() { "Home".into() } else { format!("{n}'s Home") }
 }
@@ -118,7 +118,7 @@ fn invite_json(inv: &InviteRow) -> Value {
 pub async fn list_members(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
     let conn = &mut db_conn!(pool);
     let ctx = home!(req, conn);
-    let Some(owner) = try_db!(db::get_user(conn, &ctx.home_id), "owner lookup") else {
+    let Some(owner) = try_db!(db::current_owner(conn, &ctx.home_id), "owner lookup") else {
         return internal();
     };
     // Guests see first names only: no one's email, no full names.
@@ -141,6 +141,9 @@ pub async fn list_members(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResp
         "joined_at": owner.created_at.and_utc(),
     })];
     for (m, u) in try_db!(db::list_members(conn, &ctx.home_id), "list members") {
+        if m.user_id == owner.id {
+            continue; // handed the home: already listed first, as the owner
+        }
         let show_access = ctx.role.can_manage() || m.user_id == ctx.user.id;
         let access = if show_access { try_db!(db::access_rules(conn, &m.user_id), "access") } else { vec![] };
         let (name, email) = shown(&m.user_id, &u.name, &u.email);
@@ -184,7 +187,7 @@ pub async fn update_member(
     let Some(m) = try_db!(db::membership(conn, &target), "membership").filter(|m| m.home_id == ctx.home_id) else {
         return HttpResponse::NotFound().json(json!({ "error": "not_found", "message": "That person isn't in this home." }));
     };
-    let current = Role::parse_member(&m.role).unwrap_or(Role::Guest);
+    let current = Role::from_membership(&m.role);
     if !may_assign(&ctx, current) {
         return forbidden("Only the owner can change an admin.");
     }
@@ -237,12 +240,16 @@ pub async fn remove_member(
     let Some(m) = try_db!(db::membership(conn, &target), "membership").filter(|m| m.home_id == ctx.home_id) else {
         return HttpResponse::NotFound().json(json!({ "error": "not_found", "message": "That person isn't in this home." }));
     };
-    if !leaving && !may_assign(&ctx, Role::parse_member(&m.role).unwrap_or(Role::Guest)) {
+    let role = Role::from_membership(&m.role);
+    if role == Role::Owner {
+        return forbidden("The owner can't be removed from their home.");
+    }
+    if !leaving && !may_assign(&ctx, role) {
         return forbidden("Only the owner can remove an admin.");
     }
     try_db!(db::remove_member(conn, &ctx.home_id, &target), "remove member");
     info!("[homes] {} removed {} from {}", ctx.user.id, target, ctx.home_id);
-    if Role::parse_member(&m.role).is_some_and(|r| r.can_manage()) {
+    if role.can_manage() {
         rotate_device_logins(conn, mqtt.get_ref(), &ctx.home_id);
     }
     crate::sync::notify::publish_sync_available(mqtt.get_ref(), &ctx.home_id).await;
@@ -255,7 +262,7 @@ pub async fn remove_member(
 ///
 /// The new logins are sent in the background: they wait for room in the MQTT
 /// client's queue (and for the broker, if it's down) rather than being dropped.
-fn rotate_device_logins(conn: &mut diesel::SqliteConnection, mqtt: &rumqttc::AsyncClient, home_id: &str) {
+pub(crate) fn rotate_device_logins(conn: &mut diesel::SqliteConnection, mqtt: &rumqttc::AsyncClient, home_id: &str) {
     match crate::devices::login::rotate_home(conn, home_id) {
         Ok(sealed) => {
             let mqtt = mqtt.clone();
@@ -306,7 +313,7 @@ fn send_invite(conn: &mut diesel::SqliteConnection, mailer: &web::Data<Mailer>, 
         return Ok(false);
     }
     let Some(to) = inv.email.as_deref() else { return Ok(false) };
-    let owner = db::get_user(conn, &inv.home_id)?;
+    let owner = db::current_owner(conn, &inv.home_id)?;
     let has_account = get_user_by_email_ci(conn, to)?.is_some();
     let role = Role::parse_member(&inv.role).map_or("member", Role::as_str);
     db::record_invite_email(conn, &inv.home_id)?;
@@ -512,7 +519,7 @@ pub async fn preview_invite(pool: web::Data<DbPool>, req: HttpRequest, path: web
         Ok(i) => i,
         Err(r) => return r,
     };
-    let owner = try_db!(db::get_user(conn, &inv.home_id), "owner lookup");
+    let owner = try_db!(db::current_owner(conn, &inv.home_id), "owner lookup");
     let inviter = try_db!(db::get_user(conn, &inv.created_by), "inviter lookup");
     let has_account = match inv.email.as_deref() {
         Some(e) => try_db!(get_user_by_email_ci(conn, e), "invitee lookup").is_some(),

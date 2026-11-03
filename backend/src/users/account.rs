@@ -53,7 +53,7 @@ const TRUSTED_COOKIE: &str = "nexora_trusted";
 
 /// How recently a passwordless (Google) user must have signed in to add a
 /// password. Longer than a sign-in round trip, shorter than a stolen session.
-const FRESH_SIGN_IN_SECS: i64 = 15 * 60;
+pub(super) const FRESH_SIGN_IN_SECS: i64 = 15 * 60;
 
 const INVALID_CREDENTIALS: &str = "Incorrect email or password.";
 const LOCKED_OUT: &str = "Too many failed attempts. Try again in a few minutes.";
@@ -221,7 +221,7 @@ fn login_limits(
     ]
 }
 
-fn user_limits(user_id: &str) -> Vec<Limit> {
+pub(super) fn user_limits(user_id: &str) -> Vec<Limit> {
     vec![Limit::hard(format!("user:{user_id}"), MAX_FAILURES)]
 }
 
@@ -656,7 +656,7 @@ pub async fn change_password(
 }
 
 /// 403, not 401: the session is fine, and clients treat 401 as "signed out".
-fn wrong_current_password() -> HttpResponse {
+pub(super) fn wrong_current_password() -> HttpResponse {
     HttpResponse::Forbidden().json(json!({
         "error": "invalid_current_password",
         "message": "Your current password is incorrect.",
