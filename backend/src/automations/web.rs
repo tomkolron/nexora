@@ -82,15 +82,23 @@ fn controls_all(conn: &mut SqliteConnection, home: &HomeCtx, actions: &[Action])
     let Some(topo) = home.topology(conn)? else {
         return Ok(true);
     };
+    let component_level = |conn: &mut SqliteConnection, id: &str| -> diesel::QueryResult<Level> {
+        Ok(match crate::templates::db::get_component_for_user(conn, id, &home.home_id)? {
+            Some(c) => home.component_level(&topo, &c.template_id, &c.config),
+            None => Level::None,
+        })
+    };
     for a in actions {
-        let level = match &a.target {
-            Target::Component { id } => match crate::templates::db::get_component_for_user(conn, id, &home.home_id)? {
-                Some(c) => home.component_level(&topo, &c.template_id, &c.config),
-                None => Level::None,
+        let levels = match &a.target {
+            Target::Component { id } => vec![component_level(conn, id)?],
+            Target::IntegrationDevice { id } => vec![home.integration_device_level(id, topo.room_of_integration_device(id))],
+            // Every device the command switches.
+            Target::Command { id } => match super::execute::command_component_ids(conn, &home.home_id, id)? {
+                Some(ids) => ids.iter().map(|c| component_level(conn, c)).collect::<diesel::QueryResult<_>>()?,
+                None => vec![Level::None],
             },
-            Target::IntegrationDevice { id } => home.integration_device_level(id, topo.room_of_integration_device(id)),
         };
-        if level != Level::Control {
+        if levels.iter().any(|l| *l != Level::Control) {
             return Ok(false);
         }
     }

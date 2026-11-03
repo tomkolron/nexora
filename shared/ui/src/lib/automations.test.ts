@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   Automation, automationsFor, describeAutomation, describeCountdown, describeDays, describeInstant,
   describeTrigger, describeWindow, draftError, formatClock, nextLocalTime, nextTimerFor, normalizeMac,
-  Person, quickTimer, shortCountdown, SwitchTarget, targetKey, thisDeviceWord, zonedToUtc,
+  commandTargets, Person, quickTimer, shortCountdown, SwitchTarget, targetKey, thisDeviceWord, zonedToUtc,
 } from './automations';
 
 const tom: Person = {
@@ -164,5 +164,31 @@ describe('what the app calls the device it runs on', () => {
     expect(thisDeviceWord('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148')).toBe('phone');
     expect(thisDeviceWord('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)')).toBe('device');
     expect(thisDeviceWord('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0 Safari/537.36')).toBe('device');
+  });
+});
+
+describe('running a saved command', () => {
+  const [morning] = commandTargets([{ id: 'k1', name: 'Morning' }]);
+  const all = { ...targets, [morning.key]: morning };
+
+  it('is listed under Commands with its own key', () => {
+    expect(morning).toEqual({ key: 'command:k1', target: { kind: 'command', id: 'k1' }, name: 'Morning', roomName: 'Commands' });
+  });
+
+  it('reads as "run", before any devices', () => {
+    const a = automation({
+      trigger: { type: 'weekly', time: '09:00', days: [0, 1, 2, 3, 4] },
+      condition: { presence: 'someone_home' },
+      actions: [
+        { target: porch.target, state: 'off' },
+        { target: morning.target, state: 'on' },
+      ],
+    });
+    expect(describeAutomation(a, [tom], all, undefined, false).then).toBe('Run Morning, and turn off Porch light');
+  });
+
+  it('a deleted command is named as such', () => {
+    const a = automation({ actions: [{ target: { kind: 'command', id: 'gone' }, state: 'on' }] });
+    expect(describeAutomation(a, [], all).then).toBe('Run a removed command');
   });
 });

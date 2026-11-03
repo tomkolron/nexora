@@ -31,7 +31,9 @@ export type Condition = {
 
 export type Target =
   | { kind: 'component'; id: string }
-  | { kind: 'integration_device'; id: string };
+  | { kind: 'integration_device'; id: string }
+  /** A saved command, run as if tapped (the action's state is ignored). */
+  | { kind: 'command'; id: string };
 
 export type Power = 'on' | 'off';
 export type Action = { target: Target; state: Power };
@@ -216,6 +218,16 @@ export type SwitchTarget = {
   roomName: string;
 };
 
+/** The group commands are listed under in the builder. */
+export const COMMANDS_GROUP = 'Commands';
+
+export function commandTargets(commands: { id: string; name: string }[]): SwitchTarget[] {
+  return commands.map(c => {
+    const target: Target = { kind: 'command', id: c.id };
+    return { key: targetKey(target), target, name: c.name, roomName: COMMANDS_GROUP };
+  });
+}
+
 /** Must match SWITCHABLE_COMPONENTS / SWITCHABLE_INTEGRATION_TYPES in execute.rs. */
 const SWITCHABLE_COMPONENTS: TemplateComponent['component_type'][] = ['toggle', 'dimmer', 'tv'];
 const SWITCHABLE_INTEGRATION_TYPES = ['light', 'switch'];
@@ -243,23 +255,24 @@ export function integrationTargets(devices: IntegrationDevice[], rooms: Template
 }
 
 /**
- * Everything switchable: room components (in rooms with a device) + integration
- * lights/switches. Read straight from the server rather than the local-first
+ * Everything an automation can do: saved commands, room components (in rooms
+ * with a device) + integration lights/switches. Read straight from the server rather than the local-first
  * cache — automations run there, so that's the copy that matters (and the
  * cache may still be empty on a fresh load).
  */
 export async function loadSwitchTargets(): Promise<SwitchTarget[]> {
-  const [rooms, devices, intDevices] = await Promise.all([
+  const [rooms, devices, intDevices, commands] = await Promise.all([
     api.get<Template[]>('/templates').then(r => r.data),
     api.get<ManagedDevice[]>('/devices').then(r => r.data),
     listAllIntegrationDevices().catch(() => [] as IntegrationDevice[]),
+    api.get<{ id: string; name: string }[]>('/commands').then(r => r.data).catch(() => []),
   ]);
   const withDevice = new Set(devices.map(d => d.template_id).filter(Boolean));
   const ordered = [...rooms].sort((a, b) => a.position - b.position);
   const boards = await Promise.allSettled(
     ordered.filter(r => withDevice.has(r.id)).map(r => api.get<TemplateWithComponents>(`/templates/${r.id}`).then(x => x.data)),
   );
-  const out: SwitchTarget[] = [];
+  const out: SwitchTarget[] = commandTargets(commands);
   boards.forEach(b => {
     if (b.status === 'fulfilled') out.push(...componentTargets(b.value.template, b.value.components));
   });
@@ -430,11 +443,14 @@ export function describeCondition(c: Condition, hour12?: boolean): string {
 }
 
 export function describeActions(actions: Action[], targets: Record<string, SwitchTarget>): string {
+  const isCommand = (a: Action) => a.target.kind === 'command';
   const names = (state: Power) =>
-    actions.filter(a => a.state === state).map(a => targets[targetKey(a.target)]?.name ?? 'a removed device');
+    actions.filter(a => !isCommand(a) && a.state === state).map(a => targets[targetKey(a.target)]?.name ?? 'a removed device');
   const parts: string[] = [];
+  const run = actions.filter(isCommand).map(a => targets[targetKey(a.target)]?.name ?? 'a removed command');
   const on = names('on');
   const off = names('off');
+  if (run.length) parts.push(`run ${joinAnd(run)}`);
   if (on.length) parts.push(`turn on ${joinAnd(on)}`);
   if (off.length) parts.push(`turn off ${joinAnd(off)}`);
   return parts.join(', and ') || '…pick what to switch';

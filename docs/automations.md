@@ -20,7 +20,7 @@ One table, `automations`, holds both kinds. Each row is a sentence:
 |---|---|---|
 | When | `trigger_json` | `once {at}` · `weekly {time, days}` · `arrive {who}` · `leave {who}` |
 | Only if | `condition_json` | optional `window {from,to}`, `days`, `presence` (someone / nobody home) |
-| Then | `actions_json` | `[{target: component \| integration_device, state: on \| off}]` |
+| Then | `actions_json` | `[{target: component \| integration_device \| command, state: on \| off}]` |
 
 `who` is `anyone`, `everyone` (first person to arrive at an empty home / last to
 leave), or a specific `person`. Days are 0 = Monday … 6 = Sunday. Times are
@@ -62,6 +62,14 @@ Actions go through the same paths a tap does: an MQTT command for ESP32
 components (`toggle` → `ON`/`OFF`, `dimmer` → `100`/`0`, `tv` → `power_cmd`),
 the integration sidecar for integration lights and switches. AC is not offered:
 its command is a whole IR state the server doesn't track.
+
+An action can also **run a saved command** ("weekdays at 9:00, if someone is
+home → run Morning"): the command's devices are switched as if it were
+tapped, so changing the command changes what the automation does. Its
+`state` is ignored. ACs in a command do switch: the server rebuilds the unit's
+whole IR state from what it last reported (`device_states`), as the app's
+`readAcState` does. A member can only schedule a command whose every device
+they control. A command deleted later makes the action do nothing.
 
 ## Presence
 

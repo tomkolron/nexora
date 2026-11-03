@@ -172,7 +172,8 @@ pub enum PresenceCondition {
     NobodyHome,
 }
 
-/// "Then" — one device driven to on or off.
+/// "Then" — one device driven to on or off, or a saved command run (its
+/// `state` is then ignored; the command says what each device does).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Action {
     pub target: Target,
@@ -186,6 +187,8 @@ pub enum Target {
     Component { id: String },
     /// A third-party device (integration_devices.id).
     IntegrationDevice { id: String },
+    /// A saved command (commands.id), run as if tapped.
+    Command { id: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]

@@ -113,11 +113,14 @@ export default function AutomationBuilder({
   }, [open, editing, preset, timezone]);
 
   const byKey = useMemo(() => Object.fromEntries(targets.map(t => [t.key, t])), [targets]);
+  // Saved commands first, then one group per room (a room named "Commands"
+  // stays a room).
   const rooms = useMemo(() => {
-    const out: { room: string; items: SwitchTarget[] }[] = [];
+    const out: { room: string; commands: boolean; items: SwitchTarget[] }[] = [];
     targets.forEach(t => {
-      const g = out.find(r => r.room === t.roomName);
-      if (g) g.items.push(t); else out.push({ room: t.roomName, items: [t] });
+      const commands = t.target.kind === 'command';
+      const g = out.find(r => r.room === t.roomName && r.commands === commands);
+      if (g) g.items.push(t); else out.push({ room: t.roomName, commands, items: [t] });
     });
     return out;
   }, [targets]);
@@ -264,13 +267,15 @@ export default function AutomationBuilder({
           const roomSet = r.items.filter(t => draft.actions[t.key]).length;
           return (
           <Advanced
-            key={`${r.room}:${editing?.id ?? 'new'}`}
+            key={`${r.commands ? 'cmd' : 'room'}:${r.room}:${editing?.id ?? 'new'}`}
             title={r.room}
-            summary={roomSet ? `${roomSet} of ${r.items.length} set` : `${r.items.length} device${r.items.length === 1 ? '' : 's'}`}
+            summary={r.commands
+              ? (roomSet ? `${roomSet} to run` : `${r.items.length} saved`)
+              : roomSet ? `${roomSet} of ${r.items.length} set` : `${r.items.length} device${r.items.length === 1 ? '' : 's'}`}
             defaultOpen={rooms.length === 1 || r.items.some(t => initialActions[t.key])}
           >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {r.items.length > 1 && (
+            {r.items.length > 1 && !r.commands && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'flex-end' }}>
               {(['on', 'off'] as const).map(state => {
                 const all = r.items.every(t => draft.actions[t.key] === state);
@@ -295,13 +300,19 @@ export default function AutomationBuilder({
               return (
                 <div key={t.key} style={{
                   display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 11,
-                  background: C.raised, border: `1px solid ${st ? (st === 'on' ? `${C.on}66` : `${C.off}66`) : C.border}`,
+                  background: C.raised, border: `1px solid ${st ? (r.commands ? `${C.accent}66` : st === 'on' ? `${C.on}66` : `${C.off}66`) : C.border}`,
                 }}>
                   <span style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600, color: st ? C.text : C.body, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {t.name}
                   </span>
-                  <button type="button" aria-pressed={st === 'on'} onClick={() => setAction(t.key, 'on')} style={triStyle(st === 'on', C.on)}>Turn on</button>
-                  <button type="button" aria-pressed={st === 'off'} onClick={() => setAction(t.key, 'off')} style={triStyle(st === 'off', C.off)}>Turn off</button>
+                  {r.commands ? (
+                    <button type="button" aria-pressed={Boolean(st)} onClick={() => setAction(t.key, 'on')} style={triStyle(Boolean(st), C.accent)}>Run</button>
+                  ) : (
+                    <>
+                      <button type="button" aria-pressed={st === 'on'} onClick={() => setAction(t.key, 'on')} style={triStyle(st === 'on', C.on)}>Turn on</button>
+                      <button type="button" aria-pressed={st === 'off'} onClick={() => setAction(t.key, 'off')} style={triStyle(st === 'off', C.off)}>Turn off</button>
+                    </>
+                  )}
                 </div>
               );
             })}
