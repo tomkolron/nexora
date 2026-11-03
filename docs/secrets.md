@@ -58,7 +58,7 @@ needs a new variable, add it to `secrets/<env>.env` in the same MR.
 ## Requirements
 
 - `sops` ≥ 3.9 and `age` on your machine and the VPS (`sudo pacman -S sops age`,
-  `brew install sops age`, or on Debian/Ubuntu `sudo apt install age` plus the
+  `brew install sops age`, `apk add sops age` on Alpine, or on Debian/Ubuntu `sudo apt install age` plus the
   sops release binary from https://github.com/getsops/sops/releases).
   `scripts/secrets` prints the right command when one is missing.
 - Docker Compose ≥ 2.23.1 wherever the stack runs (`docker compose version`):
