@@ -50,6 +50,14 @@ pub fn build_pool() -> DbPool {
 /// A pool for `database_url` with the production pragmas (WAL, busy timeout,
 /// foreign keys). Tests use it so they run against the same constraints.
 pub fn build_pool_for(database_url: &str) -> DbPool {
+    // Switch the file to WAL on one connection before the pool opens its ten
+    // at once. WAL sticks to the file, so the pool's own PRAGMA is then a
+    // no-op. Racing the switch can fail with "database is locked" even with a
+    // busy timeout (SQLite returns BUSY at once when waiting could deadlock),
+    // and a connection that does wait can push build() past its 5 s limit.
+    if let Ok(mut conn) = SqliteConnection::establish(database_url) {
+        let _ = SqlitePragmas.on_acquire(&mut conn);
+    }
     let manager = ConnectionManager::<SqliteConnection>::new(database_url);
     r2d2::Pool::builder()
         .connection_customizer(Box::new(SqlitePragmas))
