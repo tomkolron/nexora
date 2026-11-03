@@ -35,6 +35,7 @@
     "@fortawesome/free-brands-svg-icons": "^6.7.2",
     "@fortawesome/free-solid-svg-icons": "^6.7.2",
     "@fortawesome/react-fontawesome": "^0.2.6",
+    "@mnlphlp/plugin-blec": "0.18.0",
     "@nexora/ui": "file:../shared/ui",
     "@replit/codemirror-vim": "^6.3.0",
     "@tauri-apps/api": "^2",
