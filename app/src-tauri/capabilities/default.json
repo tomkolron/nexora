@@ -12,6 +12,7 @@
     "deep-link:allow-register",
     "deep-link:allow-get-current",
     "nexora-widget:default",
-    "blec:default"
+    "blec:default",
+    "nexora-easyconnect:default"
   ]
 }

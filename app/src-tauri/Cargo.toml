@@ -21,6 +21,8 @@ tauri-plugin-log = "2"
 tauri-plugin-nexora-widget = { path = "plugins/widget" }
 # Bluetooth setup of new devices, on desktop (btleplug) and phones (its own Android backend).
 tauri-plugin-blec = "0.18"
+# Wi-Fi Easy Connect: Android's "Share Wi-Fi" sheet for a device's DPP code.
+tauri-plugin-nexora-easyconnect = { path = "plugins/easyconnect" }
 sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "sqlite", "migrate"] }
 rumqttc = { version = "0.24", features = ["use-rustls"] }
 webpki-roots = "0.26"

@@ -3643,6 +3643,7 @@ dependencies = [
  "tauri-plugin-blec",
  "tauri-plugin-deep-link",
  "tauri-plugin-log",
+ "tauri-plugin-nexora-easyconnect",
  "tauri-plugin-nexora-widget",
  "tauri-plugin-opener",
  "tauri-plugin-shell",
@@ -6457,6 +6458,15 @@ dependencies = [
  "tauri-plugin",
  "thiserror 2.0.21",
  "time",
+]
+
+[[package]]
+name = "tauri-plugin-nexora-easyconnect"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
 ]
 
 [[package]]

@@ -11,13 +11,14 @@ import { useRouter } from 'next/navigation';
 import NexoraLogo from '@/components/NexoraLogo';
 import { api, type User } from '@/lib/api';
 import {
-  bleConnect, bleUnavailableReason, loadProvWifi, saveProvWifi,
-  SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR, LANK_CHAR,
+  bleConnect, bleUnavailableReason, easyConnect, easyConnectSupported, loadProvWifi, saveProvWifi,
+  SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR, LANK_CHAR, DPP_CHAR,
 } from '@/lib/ble';
 import { setReturnPath } from '../lib/auth';
 import { apiErrorMessage } from '../lib/apiError';
 import { canManage } from '../lib/home';
 import { getHealthOverview } from '../lib/health';
+import { type HomeWifi, getHomeWifi, saveHomeWifi } from '../lib/homeWifi';
 import {
   type ClaimedUnit, type UnitInfo, claimUnit, formatSetupCode, lookupUnit, parseSetupCode,
 } from '../lib/units';
@@ -28,6 +29,8 @@ import styles from '../components/LoginSignup.module.css';
 const ONLINE_TIMEOUT_MS = 120_000;
 const ONLINE_POLL_MS = 4_000;
 const NEW_ROOM = '__new__';
+/** How long to wait for the unit to make its Wi-Fi Easy Connect code. */
+const DPP_URI_TIMEOUT_MS = 10_000;
 
 type Room = { id: string; name: string };
 
@@ -404,13 +407,41 @@ function Provision({
   const [session, setSession] = useState<Session | null>(null);
   const [ssid, setSsid] = useState('');
   const [pass, setPass] = useState('');
+  /** The network saved for the home, offered as a one-tap choice. */
+  const [saved, setSaved] = useState<HomeWifi | null>(null);
+  /** This phone can hand over its Wi-Fi with Easy Connect (Android app). */
+  const [easy, setEasy] = useState(false);
+  /** The choice shown: the saved network, Easy Connect, or typing it in. */
+  const [view, setView] = useState<'auto' | 'easy' | 'form'>('auto');
+  const [canSave, setCanSave] = useState(false);
+  const [remember, setRemember] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const unavailable = bleUnavailableReason();
   const name = claimed.device.name;
 
   useEffect(() => {
-    loadProvWifi().then(w => { setSsid(s => s || w.ssid); setPass(p => p || w.pass); }).catch(() => {});
+    let live = true;
+    (async () => {
+      const supported = await easyConnectSupported();
+      if (!live) return;
+      setEasy(supported);
+      // No device picker in the Android app: connect right away.
+      if (supported) connect();
+      const home = await getHomeWifi();
+      if (!live) return;
+      setCanSave(home.canSave);
+      if (home.wifi) {
+        setSaved(home.wifi);
+        setSsid(home.wifi.ssid);
+        setPass(home.wifi.pass);
+        return;
+      }
+      // Nothing saved for the home: what this browser or app used last.
+      const w = await loadProvWifi().catch(() => ({ ssid: '', pass: '' }));
+      if (live) { setSsid(s => s || w.ssid); setPass(p => p || w.pass); }
+    })();
+    return () => { live = false; };
   }, []);
   // Leaving the page mid-setup: let go of the connection.
   const sessionRef = useRef<Session | null>(null);
@@ -433,26 +464,82 @@ function Provision({
     }
   };
 
-  const send = async () => {
+  /** The unit's identity: its own login (it reaches only its own topics,
+   *  from adding it) and where to connect. */
+  const writeIdentity = async (session: Session) => {
+    const me = (await api.get<User>('/users/me')).data;
+    const login = claimed.device_login;
+    const broker = process.env.NEXT_PUBLIC_DEVICE_MQTT_BROKER || me.mqtt_broker;
+    const port = process.env.NEXT_PUBLIC_DEVICE_MQTT_PORT || String(me.mqtt_port);
+    await session.write(DID_CHAR, claimed.device.id, true);
+    await session.write(MUSR_CHAR, login.user, true);
+    await session.write(MPAS_CHAR, login.secret, true);
+    await session.write(LANK_CHAR, login.lan_key, true);
+    if (broker) await session.write(BRKR_CHAR, broker, true);
+    if (port) await session.write(MPRT_CHAR, port, true);
+  };
+
+  /** Wi-Fi Easy Connect: the unit makes a DPP code, and Android's own "Share
+   *  Wi-Fi" sheet hands it the phone's network. Nothing typed. */
+  const shareWifi = async () => {
+    if (!session) return;
+    setBusy(true);
+    setError(null);
+    let uri = '';
+    try {
+      await writeIdentity(session);
+      await session.write(CMIT_CHAR, 'dpp', true);
+      const until = Date.now() + DPP_URI_TIMEOUT_MS;
+      while (Date.now() < until) {
+        uri = await session.read(DPP_CHAR);
+        if (uri.startsWith('DPP:')) break;
+        await new Promise(r => setTimeout(r, 500));
+      }
+    } catch (e) {
+      setError(`Couldn’t reach ${name} (${(e as Error).message ?? e}). Try connecting again.`);
+      await session.disconnect().catch(() => {});
+      setSession(null);
+      setBusy(false);
+      return;
+    }
+    if (!uri.startsWith('DPP:')) {
+      // Older firmware: it ignores the `dpp` commit and stays ready for typed details.
+      setError(`${name} can’t take Wi-Fi this way yet. Type your Wi-Fi details instead.`);
+      setView('form');
+      setBusy(false);
+      return;
+    }
+    // The unit keeps listening for Android after Bluetooth lets go.
+    await session.disconnect().catch(() => {});
+    setSession(null);
+    try {
+      const result = await easyConnect(uri);
+      if (result.ok) {
+        onSent('your Wi-Fi');
+      } else if (result.error) {
+        setError(result.error);
+      }
+    } catch (e) {
+      setError(`Couldn’t share your Wi-Fi (${(e as Error).message ?? e}).`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const send = async (ssid: string, pass: string) => {
     if (!session) return;
     setBusy(true);
     setError(null);
     try {
-      const me = (await api.get<User>('/users/me')).data;
-      // The unit's own login (it reaches only its own topics), from adding it.
-      const login = claimed.device_login;
-      const broker = process.env.NEXT_PUBLIC_DEVICE_MQTT_BROKER || me.mqtt_broker;
-      const port = process.env.NEXT_PUBLIC_DEVICE_MQTT_PORT || String(me.mqtt_port);
       await saveProvWifi(ssid, pass);
       await session.write(SSID_CHAR, ssid, true);
       await session.write(PASS_CHAR, pass);
-      await session.write(DID_CHAR, claimed.device.id, true);
-      await session.write(MUSR_CHAR, login.user, true);
-      await session.write(MPAS_CHAR, login.secret, true);
-      await session.write(LANK_CHAR, login.lan_key, true);
-      if (broker) await session.write(BRKR_CHAR, broker, true);
-      if (port) await session.write(MPRT_CHAR, port, true);
+      await writeIdentity(session);
       await session.write(CMIT_CHAR, '1', true);
+      // Typed in and "remember" ticked: the home's next device needs no typing.
+      if (canSave && remember && (saved?.ssid !== ssid || saved?.pass !== pass)) {
+        saveHomeWifi({ ssid, pass }).catch(() => {});
+      }
       // It restarts onto Wi-Fi; the connection drops on its own.
       await session.disconnect().catch(() => {});
       setSession(null);
@@ -483,7 +570,7 @@ function Provision({
             </button>
             <p className={styles.hint}>
               Keep your {/(phone|android|iphone)/i.test(navigator.userAgent) ? 'phone' : 'computer'} close to it.
-              If your browser asks, choose <strong>{claimed.ble_name}</strong>.
+              {!easy && <> If your browser asks, choose <strong>{claimed.ble_name}</strong>.</>}
             </p>
           </>
         )}
@@ -492,10 +579,46 @@ function Provision({
     );
   }
 
+  const shown = view !== 'auto' ? view : saved ? 'saved' : easy ? 'easy' : 'form';
+
+  if (shown === 'easy') {
+    return (
+      <>
+        {heading('Share your Wi-Fi with it', `Your phone hands ${name} its Wi-Fi. No password to type. It needs a 2.4 GHz network.`)}
+        {error && <p className={styles.error} role="alert">{error}</p>}
+        <button type="button" className={styles.primary} onClick={shareWifi} disabled={busy} aria-busy={busy}>
+          {busy ? 'Getting it ready…' : 'Share Wi-Fi'}
+        </button>
+        <p className={styles.switch}>
+          <button type="button" className={styles.linkButton} onClick={() => { setError(null); setView('form'); }} disabled={busy}>
+            Type the Wi-Fi details instead
+          </button>
+        </p>
+      </>
+    );
+  }
+
+  if (shown === 'saved' && saved) {
+    return (
+      <>
+        {heading(`Join ${saved.ssid}?`, `${name} joins your home’s saved Wi-Fi.`)}
+        {error && <p className={styles.error} role="alert">{error}</p>}
+        <button type="button" className={styles.primary} onClick={() => send(saved.ssid, saved.pass)} disabled={busy} aria-busy={busy}>
+          {busy ? 'Sending…' : `Connect to ${saved.ssid}`}
+        </button>
+        <p className={styles.switch}>
+          <button type="button" className={styles.linkButton} onClick={() => setView(easy ? 'easy' : 'form')} disabled={busy}>
+            Use another network
+          </button>
+        </p>
+      </>
+    );
+  }
+
   return (
     <>
       {heading('Connect it to your Wi-Fi', `${name} joins this network. It needs a 2.4 GHz network.`)}
-      <form className={styles.form} onSubmit={e => { e.preventDefault(); if (ssid.trim()) send(); }}>
+      <form className={styles.form} onSubmit={e => { e.preventDefault(); if (ssid.trim()) send(ssid, pass); }}>
         <div className={styles.field}>
           <label className={styles.label} htmlFor="setup-ssid">Network name</label>
           <input
@@ -510,6 +633,12 @@ function Provision({
             value={pass} onChange={e => setPass(e.target.value)} disabled={busy} autoFocus={!!ssid}
           />
         </div>
+        {canSave && (
+          <label className={styles.hint} style={{ display: 'flex', gap: 8, alignItems: 'center', textAlign: 'left' }}>
+            <input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} disabled={busy} />
+            {saved ? 'Save it as your home’s Wi-Fi' : 'Remember this network for your home’s next devices'}
+          </label>
+        )}
         {error && <p className={styles.error} role="alert">{error}</p>}
         <button type="submit" className={styles.primary} disabled={busy || !ssid.trim()} aria-busy={busy}>
           {busy ? 'Sending…' : 'Connect'}

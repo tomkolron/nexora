@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nothing to declare: Android's Settings app does the Wi-Fi sharing. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" />

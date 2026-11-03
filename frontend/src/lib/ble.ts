@@ -14,6 +14,8 @@ export const BRKR_CHAR = '4e585207-4f54-4120-8000-00805f9b34fb';
 export const MPRT_CHAR = '4e585208-4f54-4120-8000-00805f9b34fb';
 /** The home's LAN key (signs direct LAN control). */
 export const LANK_CHAR = '4e585209-4f54-4120-8000-00805f9b34fb';
+/** Read: the device's Wi-Fi Easy Connect (DPP) URI (see app/src/lib/ble.ts). */
+export const DPP_CHAR  = '4e58520a-4f54-4120-8000-00805f9b34fb';
 
 // ── Session interface ─────────────────────────────────────────────────────────
 
@@ -23,7 +25,19 @@ export interface BleSession {
    *  If the characteristic doesn't exist and required=false, silently skips.
    *  Any other error (write failure, disconnection) always throws. */
   write(charUUID: string, value: string, required?: boolean): Promise<void>;
+  /** A characteristic's value; empty if the device doesn't have it. */
+  read(charUUID: string): Promise<string>;
   disconnect(): Promise<void>;
+}
+
+/** Wi-Fi Easy Connect needs the Android app; a browser can't open Android's
+ *  "Share Wi-Fi" sheet. */
+export async function easyConnectSupported(): Promise<boolean> {
+  return false;
+}
+
+export async function easyConnect(_uri: string): Promise<{ ok: boolean; error: string | null }> {
+  throw new Error('Wi-Fi Easy Connect needs the Nexora Android app');
 }
 
 // ── Public entry point ────────────────────────────────────────────────────────
@@ -83,6 +97,12 @@ async function connectWeb(name?: string): Promise<BleSession> {
       try { char = await svc.getCharacteristic(charUUID); }
       catch { if (required) throw new Error(`Characteristic ${charUUID} not found`); return; }
       await char.writeValueWithResponse(enc.encode(value));
+    },
+    async read(charUUID) {
+      try {
+        const char = await svc.getCharacteristic(charUUID);
+        return new TextDecoder().decode(await char.readValue());
+      } catch { return ''; }
     },
     async disconnect() {
       try { device.gatt.disconnect(); } catch { /* ignore */ }
