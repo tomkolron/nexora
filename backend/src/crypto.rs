@@ -72,6 +72,30 @@ pub fn decrypt_config(stored: &str) -> Result<String, String> {
     }
 }
 
+/// Encrypt a secret that must never be stored in plaintext (unlike
+/// `encrypt_config`, which falls back to plaintext without a key). Errors when
+/// `NEXORA_ENCRYPTION_KEY` isn't set, so the caller can refuse to store it.
+pub fn encrypt_secret(plaintext: &str) -> Result<String, String> {
+    get_cipher()
+        .map(|cipher| encrypt_with_cipher(plaintext, cipher))
+        .ok_or_else(|| "NEXORA_ENCRYPTION_KEY not set".to_string())
+}
+
+/// Decrypt a value made by `encrypt_secret`. Anything without the `enc:`
+/// prefix is rejected rather than passed through.
+pub fn decrypt_secret(stored: &str) -> Result<String, String> {
+    if !stored.starts_with("enc:") {
+        return Err("not an encrypted value".to_string());
+    }
+    let cipher = get_cipher().ok_or_else(|| "NEXORA_ENCRYPTION_KEY not set".to_string())?;
+    decrypt_with_cipher(stored, cipher)
+}
+
+/// Whether secrets can be stored (`NEXORA_ENCRYPTION_KEY` is set and valid).
+pub fn secrets_available() -> bool {
+    get_cipher().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +142,11 @@ mod tests {
         // encrypt_config must not double-wrap a value already bearing the prefix.
         let faux = "enc:somethingalreadyencoded";
         assert_eq!(encrypt_config(faux), faux);
+    }
+
+    #[test]
+    fn secret_rejects_plaintext() {
+        assert!(decrypt_secret("hunter2").is_err());
     }
 
     #[test]

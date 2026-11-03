@@ -753,9 +753,10 @@ Every 30 seconds (background Tokio task):
 
 ### Credential Protection
 
-- Integration configs encrypted at rest with AES-256-GCM
+- Integration configs and each home's saved Wi-Fi (`home_wifi`, network name and password) encrypted at rest with AES-256-GCM
+- Saved Wi-Fi is never stored without the key (`crypto::encrypt_secret`); integration configs still fall back to plaintext
 - Stored as `enc:<base64(nonce + ciphertext)>`
-- Encryption key from `NEXORA_ENCRYPTION_KEY` environment variable
+- Encryption key from `NEXORA_ENCRYPTION_KEY` (a Compose secret, in `secrets/<env>.env`)
 
 ### Rate Limiting
 

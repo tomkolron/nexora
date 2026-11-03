@@ -66,7 +66,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
 
     if std::env::var("NEXORA_ENCRYPTION_KEY").is_err() {
         log::warn!(
-            "[crypto] NEXORA_ENCRYPTION_KEY not set — integration credentials will be stored in plaintext"
+            "[crypto] NEXORA_ENCRYPTION_KEY not set — integration credentials will be stored in plaintext and homes can't save their Wi-Fi"
         );
     }
 
@@ -264,6 +264,9 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/home/members", web::get().to(crate::homes::web::list_members))
         .route("/home/members/{user_id}", web::put().to(crate::homes::web::update_member))
         .route("/home/members/{user_id}", web::delete().to(crate::homes::web::remove_member))
+        .route("/home/wifi", web::get().to(crate::homes::wifi::get_wifi))
+        .route("/home/wifi", web::put().to(crate::homes::wifi::put_wifi))
+        .route("/home/wifi", web::delete().to(crate::homes::wifi::delete_wifi))
         .route("/home/invites", web::get().to(crate::homes::web::list_invites))
         .route("/home/invites", web::post().to(crate::homes::web::create_invite))
         .route("/home/invites/{id}", web::delete().to(crate::homes::web::revoke_invite))

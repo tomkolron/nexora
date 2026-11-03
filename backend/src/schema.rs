@@ -376,6 +376,15 @@ diesel::table! {
 }
 
 diesel::table! {
+    home_wifi (home_id) {
+        home_id -> Text,
+        secret -> Text,
+        updated_by -> Text,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::table! {
     device_units (serial) {
         serial -> Text,
         model -> Text,
@@ -420,6 +429,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     health_issues,
     home_invites,
     home_members,
+    home_wifi,
     integration_devices,
     integrations,
     invite_emails,
