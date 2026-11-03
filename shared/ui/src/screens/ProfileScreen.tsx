@@ -16,6 +16,8 @@ import {
 import { mutate } from 'swr';
 import { PASSWORD_MAX_LENGTH, passwordProblem } from '../lib/passwordPolicy';
 import { confirmAction } from '../components/ConfirmDialog';
+import { canManage } from '../lib/home';
+import { type HomeWifi as SavedWifi, forgetHomeWifi, getHomeWifi, saveHomeWifi } from '../lib/homeWifi';
 
 const font = 'var(--font-onest, system-ui, sans-serif)';
 
@@ -342,6 +344,104 @@ function Sessions() {
   );
 }
 
+/** The home's saved Wi-Fi (owners and admins): what new devices are offered
+ *  during setup. Only its name is shown; it can be changed or forgotten. */
+function HomeWifiSection() {
+  const [loaded, setLoaded] = useState(false);
+  const [canSave, setCanSave] = useState(false);
+  const [wifi, setWifi] = useState<SavedWifi | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [ssid, setSsid] = useState('');
+  const [pass, setPass] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+
+  useEffect(() => {
+    getHomeWifi().then(h => { setWifi(h.wifi); setCanSave(h.canSave); setLoaded(true); });
+  }, []);
+
+  if (!loaded) return <p style={{ color: '#6a6775', margin: 0 }}>Loading…</p>;
+  if (!canSave) {
+    return <p style={{ color: '#938f9e', margin: 0, fontSize: 14 }}>Saving your Wi-Fi isn’t available on this server.</p>;
+  }
+
+  const startEdit = () => { setSsid(wifi?.ssid ?? ''); setPass(''); setEditing(true); setError(null); setDone(null); };
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!ssid.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await saveHomeWifi({ ssid: ssid.trim(), pass });
+      setWifi({ ssid: ssid.trim(), pass });
+      setEditing(false);
+      setDone('Saved. New devices will be offered this network.');
+    } catch (err) {
+      setError(authErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const forget = async () => {
+    if (busy || !(await confirmAction({
+      title: 'Forget your home’s Wi-Fi?',
+      message: 'New devices will ask for the network again. Devices already set up keep theirs.',
+      confirmLabel: 'Forget',
+    }))) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await forgetHomeWifi();
+      setWifi(null);
+      setDone('Forgotten.');
+    } catch (err) {
+      setError(authErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <p style={{ color: '#938f9e', margin: 0, fontSize: 14, lineHeight: 1.5 }}>
+        New devices are offered this network during setup, so nobody has to type it. It’s stored encrypted.
+        Devices already set up keep the network they have: to move one, use Devices → Wi‑Fi setup over Bluetooth.
+      </p>
+      {editing ? (
+        <form onSubmit={save} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <span style={label}>Network name</span>
+            <input style={input} value={ssid} onChange={e => setSsid(e.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={32} disabled={busy} autoFocus />
+          </label>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <span style={label}>Password</span>
+            <input style={input} type="password" value={pass} onChange={e => setPass(e.target.value)} autoComplete="off" maxLength={64} disabled={busy} />
+          </label>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="submit" style={{ ...button('primary'), opacity: busy || !ssid.trim() ? 0.6 : 1 }} disabled={busy || !ssid.trim()}>
+              {busy ? 'Saving…' : 'Save'}
+            </button>
+            <button type="button" style={button()} onClick={() => setEditing(false)} disabled={busy}>Cancel</button>
+          </div>
+        </form>
+      ) : (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <span style={{ flex: 1, minWidth: 0, fontSize: 15, color: wifi ? '#e6e4ec' : '#6a6775', overflowWrap: 'anywhere' }}>
+            {wifi ? wifi.ssid : 'No network saved'}
+          </span>
+          <button type="button" style={button()} onClick={startEdit} disabled={busy}>{wifi ? 'Change' : 'Add'}</button>
+          {wifi && <button type="button" style={button('danger')} onClick={forget} disabled={busy}>Forget</button>}
+        </div>
+      )}
+      {error && <Notice kind="error">{error}</Notice>}
+      {done && !editing && <Notice kind="success">{done}</Notice>}
+    </>
+  );
+}
+
 /** Deleting the account. A home others share needs a choice first: hand it
  *  to one of them, or delete it for everyone. */
 function DeleteAccount({ user }: { user: User }) {
@@ -541,6 +641,13 @@ export default function ProfileScreen() {
                 )}
                 <PasswordForm user={user} />
               </section>
+
+              {canManage(user) && (
+                <section style={card} aria-labelledby="profile-wifi">
+                  <h2 id="profile-wifi" style={sectionTitle}>Home Wi‑Fi</h2>
+                  <HomeWifiSection />
+                </section>
+              )}
 
               <section style={card} aria-labelledby="profile-sessions">
                 <h2 id="profile-sessions" style={sectionTitle}>Sessions</h2>

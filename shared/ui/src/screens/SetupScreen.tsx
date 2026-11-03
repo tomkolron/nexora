@@ -39,13 +39,24 @@ type State =
   | { phase: 'gone'; message: string }
   | { phase: 'found'; unit: UnitInfo; me: User | null; rooms: Room[] }
   | { phase: 'connect'; claimed: ClaimedUnit }
-  | { phase: 'waiting'; claimed: ClaimedUnit; ssid: string }
+  /** `wifi`: typed-in details, saved only once the unit is online on them. */
+  | { phase: 'waiting'; claimed: ClaimedUnit; ssid: string; wifi?: SentWifi }
   | { phase: 'online'; claimed: ClaimedUnit }
   /** Scanned again, and it's in this home already: online, or needing Wi-Fi. */
   | { phase: 'here'; claimed: ClaimedUnit; online: boolean }
   | { phase: 'offline'; claimed: ClaimedUnit; ssid: string };
 
 type Session = Awaited<ReturnType<typeof bleConnect>>;
+
+/** Wi-Fi details sent to a unit, and whether to save them for the home. */
+type SentWifi = HomeWifi & { forHome: boolean };
+
+/** The unit is online, so the details were right: keep them for next time. */
+function rememberWifi(wifi: SentWifi | undefined) {
+  if (!wifi) return;
+  saveProvWifi(wifi.ssid, wifi.pass).catch(() => {});
+  if (wifi.forHome) saveHomeWifi({ ssid: wifi.ssid, pass: wifi.pass }).catch(() => {});
+}
 
 /** Home, showing the unit's room. */
 const homeFocused = (claimed: ClaimedUnit) =>
@@ -167,7 +178,7 @@ export default function SetupScreen() {
           key={state.claimed.device.id}
           claimed={state.claimed}
           heading={heading}
-          onSent={ssid => setState({ phase: 'waiting', claimed: state.claimed, ssid })}
+          onSent={(ssid, wifi) => setState({ phase: 'waiting', claimed: state.claimed, ssid, wifi })}
         />,
       );
 
@@ -176,7 +187,7 @@ export default function SetupScreen() {
         <WaitOnline
           claimed={state.claimed}
           heading={heading}
-          onOnline={() => setState({ phase: 'online', claimed: state.claimed })}
+          onOnline={() => { rememberWifi(state.wifi); setState({ phase: 'online', claimed: state.claimed }); }}
           onTimeout={() => setState({ phase: 'offline', claimed: state.claimed, ssid: state.ssid })}
         />,
       );
@@ -401,7 +412,7 @@ function Provision({
 }: {
   claimed: ClaimedUnit;
   heading: (title: string, description?: React.ReactNode) => React.ReactNode;
-  onSent: (ssid: string) => void;
+  onSent: (ssid: string, wifi?: SentWifi) => void;
 }) {
   const [session, setSession] = useState<Session | null>(null);
   const [ssid, setSsid] = useState('');
@@ -507,19 +518,17 @@ function Provision({
     setBusy(true);
     setError(null);
     try {
-      await saveProvWifi(ssid, pass);
       await session.write(SSID_CHAR, ssid, true);
       await session.write(PASS_CHAR, pass);
       await writeIdentity(session);
       await session.write(CMIT_CHAR, '1', true);
-      // Typed in and "remember" ticked: the home's next device needs no typing.
-      if (canSave && remember && (saved?.ssid !== ssid || saved?.pass !== pass)) {
-        saveHomeWifi({ ssid, pass }).catch(() => {});
-      }
       // It restarts onto Wi-Fi; the connection drops on its own.
       await session.disconnect().catch(() => {});
       setSession(null);
-      onSent(ssid);
+      // Saved (for this phone, and for the home if "remember" is ticked) only
+      // once the unit comes online on them: a typo must not stick.
+      const forHome = canSave && remember && (saved?.ssid !== ssid || saved?.pass !== pass);
+      onSent(ssid, { ssid, pass, forHome });
     } catch (e) {
       setError(`Couldn’t send the details (${(e as Error).message ?? e}). Try connecting again.`);
       await session.disconnect().catch(() => {});
