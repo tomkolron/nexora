@@ -15,6 +15,7 @@ import {
 } from '../lib/auth';
 import { mutate } from 'swr';
 import { PASSWORD_MAX_LENGTH, passwordProblem } from '../lib/passwordPolicy';
+import { confirmAction } from '../components/ConfirmDialog';
 
 const font = 'var(--font-onest, system-ui, sans-serif)';
 
@@ -311,7 +312,11 @@ function Sessions() {
   const [error, setError] = useState<string | null>(null);
 
   const everywhere = async () => {
-    if (busy || !window.confirm('Sign out of Nexora on every device, including this one?')) return;
+    if (busy || !(await confirmAction({
+      title: 'Sign out everywhere?',
+      message: 'You’ll be signed out of Nexora on every device, including this one.',
+      confirmLabel: 'Sign out',
+    }))) return;
     setBusy(true);
     setError(null);
     try {

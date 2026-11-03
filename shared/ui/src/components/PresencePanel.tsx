@@ -19,6 +19,7 @@ import {
 import { Button, C, Choice, Label, Note, Sheet, TextInput } from './AutomationUI';
 import { AddFab, Advanced, EditIcon, IconButton, TrashIcon } from './IconButton';
 import type { HomeMember } from '../lib/people';
+import { confirmAction } from './ConfirmDialog';
 
 function ago(at: string | null, now = new Date()): string {
   if (!at) return 'never';
@@ -420,7 +421,11 @@ export default function PresencePanel({ people, settings, devices, onChanged, fa
   };
 
   const remove = async (p: Person) => {
-    if (!window.confirm(`Remove ${p.name}'s phone? Rules for ${p.name} will stop running.`)) return;
+    if (!(await confirmAction({
+      title: `Remove ${p.name}’s phone?`,
+      message: `Rules for ${p.name} will stop running.`,
+      confirmLabel: 'Remove',
+    }))) return;
     try {
       await deletePerson(p.id);
       if (thisPhonePerson() === p.id) setThisPhonePerson(null);

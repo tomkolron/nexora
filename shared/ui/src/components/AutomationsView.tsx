@@ -23,6 +23,7 @@ import { alpha, FONT, T } from '../tokens';
 import { AddFab, EditIcon, IconButton, TrashIcon } from './IconButton';
 import { useIsWide } from '@/hooks/useIsWide';
 import PresencePanel from './PresencePanel';
+import { confirmAction } from './ConfirmDialog';
 
 type Tab = 'rules' | 'people';
 
@@ -72,8 +73,8 @@ export default function AutomationsView() {
   };
 
   const toggle = (a: Automation, on: boolean) => act(() => setAutomationEnabled(a.id, on));
-  const remove = (a: Automation) => {
-    if (!window.confirm('Delete this automation?')) return;
+  const remove = async (a: Automation) => {
+    if (!(await confirmAction({ title: 'Delete this automation?', message: 'It stops running right away.' }))) return;
     act(() => deleteAutomation(a.id));
   };
   const test = (a: Automation) => act(async () => {

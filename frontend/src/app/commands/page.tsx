@@ -8,6 +8,7 @@ import { useIsWide } from '@/hooks/useIsWide';
 import MobileHeader from '@/components/MobileHeader';
 import { AddFab, EditIcon, IconButton, TrashIcon } from '@nexora/ui/components/IconButton';
 import { PageHeader } from '@nexora/ui/components/PageHeader';
+import { confirmAction } from '@nexora/ui/components/ConfirmDialog';
 import { alpha, FONT, T } from '@nexora/ui/tokens';
 import {
   DeviceDashboard, ManagedDevice, getDeviceDashboard, listDevices, listTemplates,
@@ -124,7 +125,9 @@ export default function CommandsPage() {
   const handleNew = () => { setEditing(null); setModalOpen(true); };
   const handleEdit = (cmd: Command) => { setEditing(cmd); setModalOpen(true); };
 
-  const handleRemove = (id: string) => {
+  const handleRemove = async (id: string) => {
+    const name = commands.find(c => c.id === id)?.name;
+    if (!(await confirmAction({ title: name ? `Delete ${name}?` : 'Delete this command?' }))) return;
     const prev = commands;
     setCommands(prev.filter(c => c.id !== id)); // optimistic
     deleteCommand(id).catch(e => {

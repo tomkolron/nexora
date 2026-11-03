@@ -20,6 +20,7 @@ import {
 import { apiErrorMessage } from '../lib/apiError';
 import { IntegrationDeviceTile, applyIntegrationCommand } from './IntegrationDeviceTile';
 import { useManagersOnly } from '../lib/homeGuard';
+import { confirmAction } from './ConfirmDialog';
 
 // Accent colours keyed by plugin id — add any new plugin here, defaults to purple
 const ACCENTS: Record<string, string> = {
@@ -267,7 +268,11 @@ export default function IntegrationsPage() {
   }, [adding]);
 
   const remove = async (intg: Integration) => {
-    if (!confirm(`Disconnect ${intg.name}? Its devices will be removed from Nexora (nothing changes in the ${intg.name} app).`)) return;
+    if (!(await confirmAction({
+      title: `Disconnect ${intg.name}?`,
+      message: `Its devices will be removed from Nexora. Nothing changes in the ${intg.name} app.`,
+      confirmLabel: 'Disconnect',
+    }))) return;
     setRemoving(intg.id); setListError('');
     try {
       await deleteIntegration(intg.id);
