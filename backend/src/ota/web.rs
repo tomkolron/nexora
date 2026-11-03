@@ -10,6 +10,7 @@ use super::db;
 use super::regions;
 use super::sketch;
 use super::state;
+use super::workspace;
 use super::{boards, boards::Board};
 use crate::db::{DbPool, db_conn};
 use crate::templates::db::{get_managed_device, list_components, list_devices_for_template};
@@ -26,6 +27,9 @@ static BUILD_LOCK: Mutex<()> = Mutex::new(());
 /// host's first build downloads the ESP32 toolchain; a normal compile takes
 /// well under two minutes.
 const BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// For a board's first build in its workspace: it downloads the toolchain and
+/// rebuilds the board's ESP-IDF libraries (see workspace.rs).
+const COLD_BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 // ── env helpers ───────────────────────────────────────────────────────────────
 
@@ -335,7 +339,7 @@ pub async fn start_build(
     body: BuildBody,
 ) -> HttpResponse {
     // Gather everything from DB, then release the connection before spawning.
-    let (source, benv, build_id, user_id, version) = {
+    let (source, benv, board_key, build_id, user_id, version) = {
         let conn = &mut db_conn!(pool);
 
         let device = match get_managed_device(conn, &device_id, &home_id) {
@@ -439,7 +443,8 @@ pub async fn start_build(
         // compiler, never stored or sent back. The identity region was just
         // regenerated, so both lines are there.
         let source = sketch::with_secrets(&source, [&login.secret, &login.lan_key]).unwrap_or(source);
-        let benv = boards::resolve(Some(&board_id)).pio_env.clone();
+        let board = boards::resolve(Some(&board_id));
+        let (benv, board_key) = (board.pio_env.clone(), board.id.clone());
         log::info!(
             "[ota] build queued device={device_id} version={version} board={board_id} env={benv} mode={mode} components={comp_count}"
         );
@@ -471,7 +476,7 @@ pub async fn start_build(
         };
         state::publish(conn, mqtt.get_ref(), &home_id, &device_id).await;
 
-        (source, benv, build.id, home_id.clone(), version)
+        (source, benv, board_key, build.id, home_id.clone(), version)
     };
 
     // Spawn compile in the background; publish outcome via MQTT.
@@ -503,7 +508,8 @@ pub async fn start_build(
             }
         };
         let build_result = tokio::task::spawn_blocking(move || {
-            run_build(&source, &benv, &fw_src, &pio_build_dir, &pio, &artifact, BUILD_TIMEOUT, on_start)
+            let roots = workspace::Roots::from_env(&pio_build_dir);
+            run_build(&source, &benv, &board_key, &fw_src, &roots, &pio, &artifact, BUILD_TIMEOUT, COLD_BUILD_TIMEOUT, on_start)
         })
         .await;
 
@@ -618,29 +624,30 @@ fn pio_build_dir(fw_src: &str) -> String {
     })
 }
 
-// Compile a concrete sketch `source` for PlatformIO env `benv` and move the
-// resulting image to `artifact`. `on_start` runs once the build holds the lock
-// (it may have queued behind others). Returns (success, logs, artifact).
+// Compile a concrete sketch `source` for PlatformIO env `benv` (of boards.json
+// board `board`) and move the resulting image to `artifact`. `on_start` runs
+// once the build holds the lock (it may have queued behind others). Returns
+// (success, logs, artifact).
 //
-// Every build shares one sketch file and one PlatformIO output directory, so the
-// image has to be moved out while BUILD_LOCK is still held — otherwise a second
-// build can overwrite firmware.bin before this one collects it, and this build
-// would be recorded (and flashed) with the other device's image.
+// Builds for one board share its workspace's sketch file (workspace.rs) and
+// every build shares one PlatformIO output directory, so the image has to be
+// moved out while BUILD_LOCK is still held — otherwise a second build can
+// overwrite firmware.bin before this one collects it, and this build would be
+// recorded (and flashed) with the other device's image.
+#[allow(clippy::too_many_arguments)]
 fn run_build(
     source: &str,
     benv: &str,
+    board: &str,
     fw_src: &str,
-    pio_build_dir: &str,
+    roots: &workspace::Roots,
     pio: &str,
     artifact: &std::path::Path,
     timeout: std::time::Duration,
+    cold_timeout: std::time::Duration,
     on_start: impl FnOnce(),
 ) -> (bool, String, PathBuf) {
-    let sketch_path = PathBuf::from(fw_src)
-        .join("sketch")
-        .join("nexora_device.ino");
     let proto_dir = PathBuf::from(fw_src).join("protocols");
-    let sketch_dir = PathBuf::from(fw_src).join("sketch");
 
     if let Some(dir) = artifact.parent() {
         std::fs::create_dir_all(dir).ok();
@@ -648,6 +655,14 @@ fn run_build(
 
     let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     on_start();
+
+    let ws = match workspace::workspace(fw_src, roots, board) {
+        Ok(ws) => ws,
+        Err(e) => return (false, format!("cannot prepare the {board} workspace: {e}"), PathBuf::new()),
+    };
+    let sketch_dir = ws.project.join("sketch");
+    let sketch_path = sketch_dir.join("nexora_device.ino");
+    let timeout = if ws.is_cold() { cold_timeout } else { timeout };
 
     // Write the exact source we intend to flash.
     if let Err(e) = std::fs::write(&sketch_path, source) {
@@ -669,12 +684,16 @@ fn run_build(
         None
     };
 
-    log::info!("[ota] running: {pio} run -e {benv}");
-    let mut cmd = std::process::Command::new(pio);
-    cmd.args(["run", "-e", benv])
-        .current_dir(fw_src)
-        .env("PLATFORMIO_BUILD_DIR", pio_build_dir);
-    let result = run_with_timeout(cmd, timeout);
+    log::info!("[ota] running: {pio} run -e {benv} in {}", ws.project.display());
+    let make = || {
+        let mut cmd = std::process::Command::new(pio);
+        cmd.args(["run", "-e", benv])
+            .current_dir(&ws.project)
+            .env("PLATFORMIO_BUILD_DIR", &ws.build)
+            .env("PLATFORMIO_CORE_DIR", &ws.core);
+        cmd
+    };
+    let result = workspace::run_pio(make, timeout, run_with_timeout);
 
     // Clean up staged protocol file regardless of outcome.
     if let Some(p) = aux_staged {
@@ -689,7 +708,7 @@ fn run_build(
         return (false, logs, PathBuf::new());
     }
 
-    let bin_src = PathBuf::from(pio_build_dir).join(benv).join("firmware.bin");
+    let bin_src = ws.build.join(benv).join("firmware.bin");
     // rename is atomic on one filesystem; fall back to copy across mounts.
     let moved = std::fs::rename(&bin_src, artifact).is_ok()
         || (std::fs::copy(&bin_src, artifact).is_ok() && std::fs::remove_file(&bin_src).is_ok());
@@ -699,31 +718,82 @@ fn run_build(
     (true, logs, artifact.to_path_buf())
 }
 
+/// Builds a blank sketch for each board in `NEXORA_PIO_WARMUP` (comma
+/// separated boards.json ids), in the background, so the first real build
+/// after a deploy doesn't download the toolchain and rebuild the board's
+/// libraries (workspace.rs). Real builds queue behind it like behind any
+/// other. Unset: nothing.
+pub fn spawn_warm_up() {
+    let boards_to_warm: Vec<String> = env_or("NEXORA_PIO_WARMUP", "")
+        .split(',')
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty())
+        .collect();
+    if boards_to_warm.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let (fw_src, pio) = (firmware_src_dir(), pio_bin());
+        let build_dir = pio_build_dir(&fw_src);
+        let roots = workspace::Roots::from_env(&build_dir);
+        let cfg = json!({ "deviceId": "warm-up", "userId": "warm-up", "fwVersion": "0.0.0", "components": [] });
+        let source = sketch::render(&cfg);
+        for id in boards_to_warm {
+            let board = boards::resolve(Some(&id));
+            if board.id != id {
+                log::warn!("[ota] warm-up: unknown board {id}");
+                continue;
+            }
+            let artifact = std::env::temp_dir().join(format!("nexora-warm-up-{id}.bin"));
+            let started = std::time::Instant::now();
+            log::info!("[ota] warm-up: building {id}");
+            let (ok, logs, _) = run_build(
+                &source, &board.pio_env, &board.id, &fw_src, &roots, &pio, &artifact,
+                COLD_BUILD_TIMEOUT, COLD_BUILD_TIMEOUT, || {},
+            );
+            std::fs::remove_file(&artifact).ok();
+            if ok {
+                log::info!("[ota] warm-up: {id} ready in {}s", started.elapsed().as_secs());
+            } else {
+                let tail: Vec<&str> = logs.lines().rev().take(20).collect();
+                log::error!("[ota] warm-up: {id} failed:\n{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
+            }
+        }
+    });
+}
+
 /// Builds a product's factory images (bootloader, partitions, app) into `out`
 /// with the unit's pins, for the admin panel to flash over USB. Waits its turn
 /// behind other builds. The server's broker settings go in too, so a unit
 /// made against a test server talks to that server. `Err` is the log's tail.
-pub(crate) fn build_product_images(env: &str, pins: &[(&str, i64)], out: &std::path::Path) -> Result<(), String> {
+pub(crate) fn build_product_images(env: &str, board: &str, pins: &[(&str, i64)], out: &std::path::Path) -> Result<(), String> {
     let fw_src = firmware_src_dir();
     let build_dir = pio_build_dir(&fw_src);
     let mut flags: Vec<String> = pins.iter().map(|(name, pin)| format!("-D{name}={pin}")).collect();
     flags.push(format!("-DNEXORA_PRODUCT_BROKER=\\\"{}\\\"", device_broker()));
     flags.push(format!("-DNEXORA_PRODUCT_MQTT_PORT={}", device_mqtt_port()));
     let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ws = workspace::workspace(&fw_src, &workspace::Roots::from_env(&build_dir), board)
+        .map_err(|e| format!("cannot prepare the {board} workspace: {e}"))?;
+    let timeout = if ws.is_cold() { COLD_BUILD_TIMEOUT } else { BUILD_TIMEOUT };
     log::info!("[factory] building {env} with {}", flags.join(" "));
-    let mut cmd = std::process::Command::new(pio_bin());
-    cmd.args(["run", "-e", env])
-        .current_dir(&fw_src)
-        .env("PLATFORMIO_BUILD_DIR", &build_dir)
-        .env("PLATFORMIO_BUILD_FLAGS", flags.join(" "));
-    let (ok, logs) = run_with_timeout(cmd, BUILD_TIMEOUT).map_err(|e| format!("cannot run pio: {e}"))?;
+    let make = || {
+        let mut cmd = std::process::Command::new(pio_bin());
+        cmd.args(["run", "-e", env])
+            .current_dir(&ws.project)
+            .env("PLATFORMIO_BUILD_DIR", &ws.build)
+            .env("PLATFORMIO_CORE_DIR", &ws.core)
+            .env("PLATFORMIO_BUILD_FLAGS", flags.join(" "));
+        cmd
+    };
+    let (ok, logs) = workspace::run_pio(make, timeout, run_with_timeout).map_err(|e| format!("cannot run pio: {e}"))?;
     if !ok {
         let tail: Vec<&str> = logs.lines().rev().take(40).collect();
         return Err(tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
     }
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     for part in ["bootloader.bin", "partitions.bin", "firmware.bin"] {
-        std::fs::copy(PathBuf::from(&build_dir).join(env).join(part), out.join(part))
+        std::fs::copy(ws.build.join(env).join(part), out.join(part))
             .map_err(|e| format!("cannot collect {part}: {e}"))?;
     }
     Ok(())
@@ -1358,16 +1428,18 @@ mod tests {
         let pio = fake_pio(&root);
         let fw_src = fw_src.to_string_lossy().to_string();
         let build_dir = root.join("pio_build").to_string_lossy().to_string();
+        let roots = workspace::Roots { projects: root.join("ws"), cores: root.join("core"), builds: root.join("pio_build") };
         let out = root.join("out");
 
         let handles: Vec<_> = (0..8)
             .map(|i| {
-                let (fw_src, build_dir, pio) = (fw_src.clone(), build_dir.clone(), pio.clone());
+                let (fw_src, build_dir, pio, roots) = (fw_src.clone(), build_dir.clone(), pio.clone(), roots.clone());
                 let artifact = out.join(format!("build-{i}.bin"));
                 std::thread::spawn(move || {
                     let source = format!("// device {i}\n");
-                    let (ok, logs, path) =
-                        run_build(&source, "c3_supermini", &fw_src, &build_dir, &pio, &artifact, BUILD_TIMEOUT, || {});
+                    let (ok, logs, path) = run_build(
+                        &source, "c3_supermini", "c3_supermini", &fw_src, &roots, &pio, &artifact, BUILD_TIMEOUT, BUILD_TIMEOUT, || {},
+                    );
                     assert!(ok, "build {i} failed: {logs}");
                     (i, std::fs::read_to_string(path).unwrap())
                 })
@@ -1387,13 +1459,16 @@ mod tests {
         let fw_src = root.join("fw");
         std::fs::create_dir_all(fw_src.join("sketch")).unwrap();
         let artifact = root.join("out").join("b.bin");
+        let roots = workspace::Roots { projects: root.join("ws"), cores: root.join("core"), builds: root.join("pio_build") };
         let (ok, _, _) = run_build(
             "x",
             "c3_supermini",
+            "c3_supermini",
             &fw_src.to_string_lossy(),
-            &root.join("pio_build").to_string_lossy(),
+            &roots,
             "false",
             &artifact,
+            BUILD_TIMEOUT,
             BUILD_TIMEOUT,
             || {},
         );
@@ -1418,16 +1493,20 @@ mod tests {
         std::fs::set_permissions(&hung, std::fs::Permissions::from_mode(0o755)).unwrap();
         let fw = fw_src.to_string_lossy().to_string();
         let build_dir = root.join("pio_build").to_string_lossy().to_string();
+        let roots = workspace::Roots { projects: root.join("ws"), cores: root.join("core"), builds: root.join("pio_build") };
+        let one_sec = std::time::Duration::from_secs(1);
 
         let started = std::time::Instant::now();
         let (ok, logs, _) = run_build(
             "x",
             "c3_supermini",
+            "c3_supermini",
             &fw,
-            &build_dir,
+            &roots,
             &hung.to_string_lossy(),
             &root.join("out/a.bin"),
-            std::time::Duration::from_secs(1),
+            one_sec,
+            one_sec,
             || {},
         );
         assert!(!ok);
@@ -1438,10 +1517,12 @@ mod tests {
         let (ok, logs, _) = run_build(
             "// next\n",
             "c3_supermini",
+            "c3_supermini",
             &fw,
-            &build_dir,
+            &roots,
             &fake_pio(&root),
             &root.join("out/b.bin"),
+            BUILD_TIMEOUT,
             BUILD_TIMEOUT,
             || {},
         );

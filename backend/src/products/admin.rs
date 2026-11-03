@@ -126,7 +126,8 @@ pub async fn request_firmware(pool: web::Data<DbPool>, req: HttpRequest, body: w
         Some(b @ (Build::Building | Build::Ready(_))) => return HttpResponse::Ok().json(build_json(&id, &b)),
         _ => set_build(&id, Build::Building),
     }
-    let (env, out) = (m.pio_env.clone(), PathBuf::from(crate::ota::web::firmware_dir()).join("products").join(&id));
+    let (env, board) = (m.pio_env.clone(), crate::ota::boards::resolve(Some(&m.board)).id.clone());
+    let out = PathBuf::from(crate::ota::web::firmware_dir()).join("products").join(&id);
     let part = m.components[0].clone();
     let flags = vec![
         ("NEXORA_UNIT_PIN", pins.get(&part.key).unwrap_or(part.pin)),
@@ -138,7 +139,7 @@ pub async fn request_firmware(pool: web::Data<DbPool>, req: HttpRequest, body: w
     tokio::spawn(async move {
         let result = tokio::task::spawn_blocking(move || {
             let flags: Vec<(&str, i64)> = flags.iter().map(|(n, p)| (*n, *p)).collect();
-            crate::ota::web::build_product_images(&env, &flags, &out).map(|_| out)
+            crate::ota::web::build_product_images(&env, &board, &flags, &out).map(|_| out)
         })
         .await;
         match result {

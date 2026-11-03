@@ -70,6 +70,8 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
         );
     }
 
+    crate::ota::web::spawn_warm_up();
+
     let pending_codes = web::Data::new(PendingCodes::new());
     let login_throttle = web::Data::new(LoginThrottle::new());
     let google_links = web::Data::new(GoogleLinks::new());
