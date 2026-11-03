@@ -30,7 +30,7 @@ import { useStillConnecting } from '@nexora/ui/lib/connecting';
 import { useLocalDevices } from '@/hooks/useLocalDevices';
 import { PONG_TIMEOUT_MS, PING_INTERVAL_MS, FORCE_CONNECTED } from '@/lib/deviceConstants';
 import {
-  bleConnect, loadProvWifi, saveProvWifi, isBleAvailable, BleSession,
+  bleConnect, easyConnectStatus, loadProvWifi, saveProvWifi, isBleAvailable, BleSession,
   SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR, LANK_CHAR,
 } from '@/lib/ble';
 import { isNative } from '@/lib/mobileSession';
@@ -38,6 +38,7 @@ import { useIsWide } from '@/hooks/useIsWide';
 import { homeIdOf, lanKeysOf } from '@nexora/ui/lib/home';
 import { fetchDeviceLogin } from '@nexora/ui/lib/deviceLogin';
 import { useManagersOnly } from '@nexora/ui/lib/homeGuard';
+import { shareWifiWithEasyConnect } from '@nexora/ui/lib/easyConnect';
 
 type ProvPhase = 'idle' | 'scanning' | 'connected' | 'sending' | 'done' | 'error';
 
@@ -75,6 +76,11 @@ export default function DevicesPage() {
   const [provGatt, setProvGatt] = useState<BleSession | null>(null);
   const [provBuildId, setProvBuildId] = useState('');
   const [provFwStatus, setProvFwStatus] = useState<'idle' | 'building' | 'deploying' | 'done' | 'error'>('idle');
+  /** This phone can share its Wi-Fi with Easy Connect (Android 10+), or why not. */
+  const [provEasy, setProvEasy] = useState(false);
+  const [provEasyReason, setProvEasyReason] = useState<string | null>(null);
+  /** How the Wi-Fi got there, for the done message. */
+  const [provShared, setProvShared] = useState(false);
 
   // Confirm modal (replaces browser confirm() for decommission + delete)
   type ConfirmAction = { type: 'decommission' | 'delete'; device: ManagedDevice };
@@ -124,10 +130,14 @@ export default function DevicesPage() {
   useEffect(() => {
     if (!isProvOpen) {
       setProvPhase('idle'); setProvGatt(null); setProvError('');
-      setProvBuildId(''); setProvFwStatus('idle');
+      setProvBuildId(''); setProvFwStatus('idle'); setProvShared(false);
       return;
     }
     loadProvWifi().then(({ ssid, pass }) => { setProvSsid(ssid); setProvPass(pass); });
+    easyConnectStatus().then(({ supported, reason }) => {
+      setProvEasy(supported);
+      setProvEasyReason(supported ? null : reason);
+    });
   }, [isProvOpen]);
 
   // Listen for async firmware build completion after provision.
@@ -200,30 +210,68 @@ export default function DevicesPage() {
   };
 
   // BLE provisioning
+  /** The device's identity: its own login, not the owner's (it reaches only
+   *  its own topics), and where to connect. */
+  async function writeProvIdentity(session: BleSession) {
+    if (!user || !provDevice) throw new Error('No device');
+    await session.write(DID_CHAR, provDevice.id);
+    const login = await fetchDeviceLogin(provDevice.id);
+    await session.write(MUSR_CHAR, login.user);
+    await session.write(MPAS_CHAR, login.secret);
+    await session.write(LANK_CHAR, login.lan_key);
+    if (user.mqtt_broker) await session.write(BRKR_CHAR, user.mqtt_broker, true);
+    if (user.mqtt_port) await session.write(MPRT_CHAR, String(user.mqtt_port), true);
+  }
+
+  /** It has its Wi-Fi: build it its firmware (it updates once online). */
+  function provDone() {
+    if (!provDevice) return;
+    setProvPhase('done');
+    setProvGatt(null);
+    setProvFwStatus('building');
+    buildFirmware(provDevice.id, {})
+      .then(r => setProvBuildId(r.build_id))
+      .catch(() => setProvFwStatus('error'));
+  }
+
   async function doProvSend(session: BleSession, ssid: string, pass: string) {
     if (!user || !provDevice) return;
     try {
       await saveProvWifi(ssid, pass);
       await session.write(SSID_CHAR, ssid, true);
       await session.write(PASS_CHAR, pass);
-      await session.write(DID_CHAR, provDevice.id);
-      // Its own login, not the owner's: it reaches only its own topics.
-      const login = await fetchDeviceLogin(provDevice.id);
-      await session.write(MUSR_CHAR, login.user);
-      await session.write(MPAS_CHAR, login.secret);
-      await session.write(LANK_CHAR, login.lan_key);
-      if (user.mqtt_broker) await session.write(BRKR_CHAR, user.mqtt_broker, true);
-      if (user.mqtt_port) await session.write(MPRT_CHAR, String(user.mqtt_port), true);
+      await writeProvIdentity(session);
       await session.write(CMIT_CHAR, '1', true);
-      setProvPhase('done');
-      // Kick off a firmware build so the freshly provisioned device gets its sketch.
-      setProvFwStatus('building');
-      buildFirmware(provDevice.id, {})
-        .then(r => setProvBuildId(r.build_id))
-        .catch(() => setProvFwStatus('error'));
+      setProvShared(false);
+      provDone();
     } catch (e) {
       setProvError((e as Error).message ?? String(e));
       setProvPhase('error');
+    }
+  }
+
+  /** Wi-Fi Easy Connect: Android's "Share Wi-Fi" sheet hands the device the
+   *  phone's network. Nothing typed. */
+  async function provShare() {
+    if (!provGatt) return;
+    setProvPhase('sending'); setProvError('');
+    const result = await shareWifiWithEasyConnect(provGatt, writeProvIdentity);
+    if (result.ok) {
+      setProvShared(true);
+      provDone();
+    } else if (result.deviceUnsupported) {
+      // Still connected: type it instead.
+      setProvEasy(false);
+      setProvEasyReason(`${provDeviceName} can’t take Wi-Fi this way yet (update its firmware)`);
+      setProvPhase('connected');
+    } else if (result.error) {
+      setProvGatt(null);
+      setProvError(result.error);
+      setProvPhase('error');
+    } else {
+      // Closed Android's sheet: Bluetooth was let go, so start over.
+      setProvGatt(null);
+      setProvPhase('idle');
     }
   }
 
@@ -233,7 +281,9 @@ export default function DevicesPage() {
       const session = await bleConnect();
       setProvDeviceName(session.deviceName);
       setProvGatt(session);
-      if (isNative()) {
+      // Saved Wi-Fi goes out at once, unless this phone can share its own:
+      // then that's offered first.
+      if (isNative() && !provEasy) {
         const { ssid, pass } = await loadProvWifi();
         if (ssid) {
           setProvSsid(ssid); setProvPass(pass);
@@ -515,11 +565,22 @@ export default function DevicesPage() {
               </>
             )}
             {provPhase === 'sending' && (
-              <Box fontSize="sm" color="#938f9e">Sending credentials to {provDeviceName}…</Box>
+              <Box fontSize="sm" color="#938f9e">Sending to {provDeviceName}…</Box>
             )}
             {provPhase === 'connected' && (
               <>
                 <Box fontSize="sm" color="green.300" fontWeight="medium" mb={3}>✓ Connected to {provDeviceName}</Box>
+                {provEasy && (
+                  <>
+                    <Button colorScheme="purple" onClick={provShare} width="100%" mb={2}>Share Wi-Fi</Button>
+                    <Box fontSize="xs" color="#938f9e" mb={4}>
+                      Your phone hands it its Wi-Fi. No password to type. It needs a 2.4 GHz network. Or type it in:
+                    </Box>
+                  </>
+                )}
+                {!provEasy && provEasyReason && (
+                  <Box fontSize="xs" color="#938f9e" mb={3}>Your phone can’t share its Wi-Fi automatically: {provEasyReason}.</Box>
+                )}
                 <FormControl isRequired mb={3}>
                   <FormLabel>Wi-Fi SSID</FormLabel>
                   <Input value={provSsid} onChange={e => setProvSsid(e.target.value)} placeholder="Your network name" autoFocus />
@@ -533,9 +594,9 @@ export default function DevicesPage() {
             )}
             {provPhase === 'done' && (
               <Box>
-                <Box fontSize="sm" color="green.300" fontWeight="medium" mb={2}>✓ Wi‑Fi sent!</Box>
+                <Box fontSize="sm" color="green.300" fontWeight="medium" mb={2}>{provShared ? '✓ Wi‑Fi shared!' : '✓ Wi‑Fi sent!'}</Box>
                 <Box fontSize="sm" color="#938f9e" mb={3}>
-                  Credentials sent to <Box as="span" color="white">{provDeviceName}</Box>.
+                  {provShared ? 'Your Wi-Fi was handed' : 'Credentials sent'} to <Box as="span" color="white">{provDeviceName}</Box>.
                   The device will restart and connect within a few seconds.
                 </Box>
                 {provFwStatus === 'building' && (
@@ -558,7 +619,7 @@ export default function DevicesPage() {
           </ModalBody>
           <ModalFooter>
             {provPhase === 'connected' && (
-              <Button colorScheme="purple" mr={3} onClick={provSend} isDisabled={!provSsid.trim()}>Send to device</Button>
+              <Button colorScheme={provEasy ? undefined : 'purple'} variant={provEasy ? 'outline' : 'solid'} mr={3} onClick={provSend} isDisabled={!provSsid.trim()}>Send typed Wi-Fi</Button>
             )}
             {provPhase === 'done' && (
               <Button colorScheme="purple" mr={3} onClick={() => { setProvPhase('idle'); setProvGatt(null); setProvDeviceName(''); }}>

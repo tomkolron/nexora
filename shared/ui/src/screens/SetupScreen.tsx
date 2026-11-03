@@ -11,8 +11,8 @@ import { useRouter } from 'next/navigation';
 import NexoraLogo from '@/components/NexoraLogo';
 import { api, type User } from '@/lib/api';
 import {
-  bleConnect, bleUnavailableReason, easyConnect, easyConnectStatus, loadProvWifi, saveProvWifi,
-  SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR, LANK_CHAR, DPP_CHAR,
+  bleConnect, bleUnavailableReason, easyConnectStatus, loadProvWifi, saveProvWifi,
+  SSID_CHAR, PASS_CHAR, CMIT_CHAR, DID_CHAR, MUSR_CHAR, MPAS_CHAR, BRKR_CHAR, MPRT_CHAR, LANK_CHAR,
 } from '@/lib/ble';
 import { setReturnPath } from '../lib/auth';
 import { apiErrorMessage } from '../lib/apiError';
@@ -22,6 +22,7 @@ import { type HomeWifi, getHomeWifi, saveHomeWifi } from '../lib/homeWifi';
 import {
   type ClaimedUnit, type UnitInfo, claimUnit, formatSetupCode, lookupUnit, parseSetupCode,
 } from '../lib/units';
+import { shareWifiWithEasyConnect } from '../lib/easyConnect';
 import QrScanner, { qrScanSupported } from '../components/QrScanner';
 import styles from '../components/LoginSignup.module.css';
 
@@ -29,8 +30,6 @@ import styles from '../components/LoginSignup.module.css';
 const ONLINE_TIMEOUT_MS = 120_000;
 const ONLINE_POLL_MS = 4_000;
 const NEW_ROOM = '__new__';
-/** How long to wait for the unit to make its Wi-Fi Easy Connect code. */
-const DPP_URI_TIMEOUT_MS = 10_000;
 
 type Room = { id: string; name: string };
 
@@ -488,45 +487,19 @@ function Provision({
     if (!session) return;
     setBusy(true);
     setError(null);
-    let uri = '';
-    try {
-      await writeIdentity(session);
-      await session.write(CMIT_CHAR, 'dpp', true);
-      const until = Date.now() + DPP_URI_TIMEOUT_MS;
-      while (Date.now() < until) {
-        uri = await session.read(DPP_CHAR);
-        if (uri.startsWith('DPP:')) break;
-        await new Promise(r => setTimeout(r, 500));
-      }
-    } catch (e) {
-      setError(`Couldn’t reach ${name} (${(e as Error).message ?? e}). Try connecting again.`);
-      await session.disconnect().catch(() => {});
+    const result = await shareWifiWithEasyConnect(session, writeIdentity);
+    if (result.ok) {
       setSession(null);
-      setBusy(false);
-      return;
-    }
-    if (!uri.startsWith('DPP:')) {
-      // Older firmware: it ignores the `dpp` commit and stays ready for typed details.
+      onSent('your Wi-Fi');
+    } else if (result.deviceUnsupported) {
       setError(`${name} can’t take Wi-Fi this way yet. Type your Wi-Fi details instead.`);
       setView('form');
-      setBusy(false);
-      return;
+    } else {
+      // Bluetooth was let go: connecting again starts over.
+      setSession(null);
+      if (result.error) setError(result.error);
     }
-    // The unit keeps listening for Android after Bluetooth lets go.
-    await session.disconnect().catch(() => {});
-    setSession(null);
-    try {
-      const result = await easyConnect(uri);
-      if (result.ok) {
-        onSent('your Wi-Fi');
-      } else if (result.error) {
-        setError(result.error);
-      }
-    } catch (e) {
-      setError(`Couldn’t share your Wi-Fi (${(e as Error).message ?? e}).`);
-    } finally {
-      setBusy(false);
-    }
+    setBusy(false);
   };
 
   const send = async (ssid: string, pass: string) => {
