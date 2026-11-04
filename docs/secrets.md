@@ -20,6 +20,15 @@ Compose secrets: mounted as files at `/run/secrets/<name>` and passed as
 isn't set. Everything else (URLs, `GOOGLE_CLIENT_ID`, `NEXT_PUBLIC_*`) is plain
 config and stays an environment variable.
 
+`NEXORA_OTA_SIGNING_KEY` (an Ed25519 seed, base64, from
+`scripts/gen_ota_keys.sh`) signs OTA manifests. Devices accept an update only if
+it's signed with the pair of the public key built into their firmware
+(`firmware/keys/ota_public_key.h`, gitignored, one per server). The backend
+refuses to build firmware when the two don't pair, since a device built then
+would refuse every update afterwards; `GET /health` shows `"ota_signing": "ok"`
+when they do. Never change either alone: devices already flashed keep the old
+public key, and only a USB flash changes it.
+
 `NEXORA_ENCRYPTION_KEY` (32 random bytes, base64) encrypts what the database
 keeps secret: integration logins and each home's saved Wi-Fi. Never rotate it
 by just replacing it: rows encrypted with the old key become unreadable (saved

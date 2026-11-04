@@ -97,9 +97,16 @@ pub fn manifest(user_id: &str, device_id: &str, build: &FirmwareBuild) -> (Strin
         crate::tokens::create_download_token(&build.id)
     );
     let expires = chrono::Utc::now().timestamp() + 3600;
+    let signature = super::signing::sign_manifest(
+        &build.version,
+        &url,
+        build.sha256.as_deref().unwrap_or_default(),
+        i64::from(build.size.unwrap_or_default()),
+        expires,
+    );
     let manifest = serde_json::json!({
         "build_id": build.id, "version": build.version, "url": url,
-        "sha256": build.sha256, "size": build.size, "signature": "", "expires": expires,
+        "sha256": build.sha256, "size": build.size, "signature": signature, "expires": expires,
     });
     (
         format!("home/{user_id}/devices/{device_id}/ota/cmd"),

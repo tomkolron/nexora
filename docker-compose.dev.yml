@@ -46,6 +46,10 @@ services:
       # logins and homes' saved Wi-Fi. Losing it loses those; it lives in
       # secrets/<env>.env.
       NEXORA_ENCRYPTION_KEY_FILE: /run/secrets/encryption_key
+      # Signs OTA manifests (Ed25519 seed, base64). Must pair with the public key
+      # in firmware/keys/ota_public_key.h, or builds are refused: GET /health
+      # says "ota_signing": "ok" when they do (backend/src/ota/signing.rs).
+      NEXORA_OTA_SIGNING_KEY_FILE: /run/secrets/ota_signing_key
       EMAIL_FROM: ${EMAIL_FROM:-}
       EMAIL_DELIVERY: ${EMAIL_DELIVERY:-log}
       REDIRECT_URI: ${REDIRECT_URI:-http://localhost:8080/auth/google/callback}
@@ -69,7 +73,7 @@ services:
       # broker can never authenticate them. Phone builds override it with the
       # machine's LAN IP (localhost on a phone is the phone).
       NEXORA_MQTT_URL: ${NEXORA_MQTT_URL:-mqtt://localhost:1883}
-    secrets: [mqtt_password, session_secret_key, google_client_secret, resend_api_key, encryption_key]
+    secrets: [mqtt_password, session_secret_key, google_client_secret, resend_api_key, encryption_key, ota_signing_key]
     volumes:
       - db_data_dev:/data
       - ./firmware:/firmware                     # library + build script + generated sketch
@@ -136,6 +140,8 @@ secrets:
     environment: RESEND_API_KEY
   encryption_key:
     environment: NEXORA_ENCRYPTION_KEY
+  ota_signing_key:
+    environment: NEXORA_OTA_SIGNING_KEY
 
 volumes:
   db_data_dev:

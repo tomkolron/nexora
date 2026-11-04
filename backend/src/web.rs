@@ -49,9 +49,12 @@ async fn health(pool: web::Data<DbPool>) -> HttpResponse {
     // Verify DB connectivity: try to get a connection from the pool.
     let db_ok = pool.get().is_ok();
     let status = if db_ok { "ok" } else { "degraded" };
+    let fw_src = crate::ota::web::firmware_src_dir();
     let body = serde_json::json!({
         "status": status,
         "db": if db_ok { "connected" } else { "error" },
+        // "ok": devices' firmware will accept this server's updates.
+        "ota_signing": crate::ota::signing::status(std::path::Path::new(&fw_src)).as_str(),
     });
     if db_ok {
         HttpResponse::Ok().json(body)
@@ -70,6 +73,10 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
         );
     }
 
+    match crate::ota::signing::check(std::path::Path::new(&crate::ota::web::firmware_src_dir())) {
+        Ok(()) => {}
+        Err(e) => log::error!("[ota] firmware builds will be refused: {e}"),
+    }
     crate::ota::web::spawn_warm_up();
 
     let pending_codes = web::Data::new(PendingCodes::new());

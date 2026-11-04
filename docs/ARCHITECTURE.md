@@ -751,6 +751,12 @@ Every 30 seconds (background Tokio task):
   setup stored.
 - Only the backend's internal MQTT user has superuser privileges
 
+### OTA Update Signing
+
+- Every OTA manifest is Ed25519-signed over `version\nurl\nsha256\nsize\nexpires` with `NEXORA_OTA_SIGNING_KEY` (`backend/src/ota/signing.rs`)
+- Firmware verifies it with the public key in `firmware/keys/ota_public_key.h` and refuses unsigned or mis-signed manifests (`NexoraOTA.cpp`, rweather Crypto)
+- Firmware builds are refused when the server's key doesn't pair with that header; `/health` reports `ota_signing`
+
 ### Credential Protection
 
 - Integration configs and each home's saved Wi-Fi (`home_wifi`, network name and password) encrypted at rest with AES-256-GCM

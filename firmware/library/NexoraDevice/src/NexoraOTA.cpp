@@ -8,11 +8,10 @@
 #include <esp_ota_ops.h>
 #include <time.h>
 
-// Ed25519 verification uses rweather's Crypto/Ed25519 library when present.
-#if __has_include(<Ed25519.h>)
+// Ed25519 from rweather's Crypto (a dependency in library.properties, so
+// PlatformIO puts it on this file's include path). Required: without it every
+// build used to compile in "signature NOT checked" and accept any manifest.
 #include <Ed25519.h>
-#define NEXORA_HAS_ED25519 1
-#endif
 
 namespace nexora {
 
@@ -44,21 +43,19 @@ void NexoraOTA::reportProgress(int percent) {
   _dev.mqtt().publish(_dev.topic("ota/status").c_str(), out.c_str(), false);
 }
 
-// Verify the Ed25519 signature over the canonical manifest using the embedded
-// public key. Without a key (dev) or library, we log and allow — TLS still
-// guards the download. In production both must be present.
+// Verify the Ed25519 signature over the canonical manifest with the embedded
+// public key (the server signs with its pair: backend/src/ota/signing.rs). A
+// build without a key (otaPubKey null: only by hand, every generated sketch
+// has one) skips the check and says so.
 bool NexoraOTA::verifyManifest(const String& canonical, const String& signatureB64) {
   const uint8_t* pub = _dev.options().otaPubKey;
   if (!pub) { Serial.println("[nexora-ota] WARNING: no OTA pubkey — signature NOT checked (dev only)"); return true; }
-#ifdef NEXORA_HAS_ED25519
   uint8_t sig[64];
-  if (b64decode(signatureB64, sig, sizeof(sig)) != 64) { Serial.println("[nexora-ota] bad signature length"); return false; }
+  if (b64decode(signatureB64, sig, sizeof(sig)) != 64) {
+    Serial.println("[nexora-ota] unsigned or malformed manifest");
+    return false;
+  }
   return Ed25519::verify(sig, pub, canonical.c_str(), canonical.length());
-#else
-  (void)canonical; (void)signatureB64;
-  Serial.println("[nexora-ota] WARNING: Ed25519 library missing — signature NOT checked");
-  return true;
-#endif
 }
 
 void NexoraOTA::handleCommand(const String& json) {
