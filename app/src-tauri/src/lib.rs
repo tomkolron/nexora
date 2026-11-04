@@ -30,7 +30,8 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_deep_link::init())
-        .plugin(tauri_plugin_nexora_widget::init());
+        .plugin(tauri_plugin_nexora_widget::init())
+        .plugin(tauri_plugin_nexora_easyconnect::init());
 
     // Bluetooth setup of new devices (lib/ble.ts). A machine without a Bluetooth
     // adapter still runs the app; setup then reports the error when it scans.

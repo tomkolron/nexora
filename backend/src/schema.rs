@@ -376,6 +376,24 @@ diesel::table! {
 }
 
 diesel::table! {
+    home_wifi (home_id) {
+        home_id -> Text,
+        secret -> Text,
+        updated_by -> Text,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    retired_device_logins (device_id) {
+        device_id -> Text,
+        home_id -> Text,
+        secret -> Text,
+        retired_at -> Timestamp,
+    }
+}
+
+diesel::table! {
     device_units (serial) {
         serial -> Text,
         model -> Text,
@@ -420,6 +438,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     health_issues,
     home_invites,
     home_members,
+    home_wifi,
     integration_devices,
     integrations,
     invite_emails,
@@ -429,6 +448,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     ota_events,
     presence_people,
     presence_scanners,
+    retired_device_logins,
     sensor_readings,
     sync_tombstones,
     template_components,

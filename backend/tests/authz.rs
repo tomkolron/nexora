@@ -254,6 +254,7 @@ async fn fingerprint<S: Svc<B>, B: MessageBody>(app: &S, w: &World) -> String {
         "/presence/people".to_string(),
         "/home/members".to_string(),
         "/home/invites".to_string(),
+        "/home/wifi".to_string(),
     ] {
         let (status, mut json) = send(app, "GET", &uri, who, None).await;
         if let Some(obj) = json.as_object_mut() {
@@ -628,6 +629,15 @@ static ROUTES: &[Route] = &[
         || json!({"role": "guest"})
     ),
     r!("DELETE", "/home/members/{user_id}", "/home/members/{member}", Authed),
+    r!("GET", "/home/wifi", "/home/wifi", Authed),
+    r!(
+        "PUT",
+        "/home/wifi",
+        "/home/wifi",
+        AuthedOwnerSkipped("needs NEXORA_ENCRYPTION_KEY (tests/home_wifi.rs)"),
+        || json!({"ssid": "Net", "pass": "password1"})
+    ),
+    r!("DELETE", "/home/wifi", "/home/wifi", Authed),
     r!("GET", "/home/invites", "/home/invites", Authed),
     r!("POST", "/home/invites", "/home/invites", Authed, || json!({"role": "member", "email": "new@example.com"})),
     r!("DELETE", "/home/invites/{id}", "/home/invites/{invite}", Authed),

@@ -1,6 +1,16 @@
 #pragma once
 // NexoraBLEProv — first-boot BLE WiFi provisioning + MQTT failsafe re-provisioning.
 //
+// COMMIT ("CMIT") takes one of:
+//   "1"   save the SSID/password written over BLE, with the identity, and restart.
+//   "dpp" Wi-Fi Easy Connect: start a DPP enrollee and serve its URI on the DPP
+//         characteristic. The app hands the URI to Android's "Share Wi-Fi"
+//         sheet, which sends this device the phone's network; then the
+//         network and the identity written over BLE are saved together and
+//         the device restarts. Nothing is saved if DPP never completes.
+//         Needs CONFIG_ESP_WIFI_DPP_SUPPORT (platformio.ini custom_sdkconfig);
+//         without it the URI stays empty and the app falls back to typing.
+//
 // Uses the built-in Arduino-ESP32 BLE library (BLEDevice.h) which ships with
 // espressif32 @ 6.x (Arduino-ESP32 3.x / IDF 5.x). No external library needed.
 //
@@ -46,6 +56,8 @@ constexpr const char* NVS_LAN_KEY   = "lan_key";
 #define NEXORA_PROV_BRKR_UUID "4e585207-4f54-4120-8000-00805f9b34fb"
 #define NEXORA_PROV_MPRT_UUID "4e585208-4f54-4120-8000-00805f9b34fb"
 #define NEXORA_PROV_LANK_UUID "4e585209-4f54-4120-8000-00805f9b34fb"
+// Read: this device's Wi-Fi Easy Connect (DPP) URI, after a COMMIT of "dpp".
+#define NEXORA_PROV_DPP_UUID  "4e58520a-4f54-4120-8000-00805f9b34fb"
 
 class NexoraBLEProv {
 public:

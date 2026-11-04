@@ -42,6 +42,10 @@ services:
       # Email: set RESEND_API_KEY + EMAIL_FROM to send for real; otherwise codes
       # are written to the backend log (docker compose logs backend).
       RESEND_API_KEY_FILE: /run/secrets/resend_api_key
+      # AES-256 key (base64) for secrets kept in the database: integration
+      # logins and homes' saved Wi-Fi. Losing it loses those; it lives in
+      # secrets/<env>.env.
+      NEXORA_ENCRYPTION_KEY_FILE: /run/secrets/encryption_key
       EMAIL_FROM: ${EMAIL_FROM:-}
       EMAIL_DELIVERY: ${EMAIL_DELIVERY:-log}
       REDIRECT_URI: ${REDIRECT_URI:-http://localhost:8080/auth/google/callback}
@@ -51,6 +55,9 @@ services:
       NEXORA_FIRMWARE_BASE_URL: ${NEXORA_FIRMWARE_BASE_URL:-http://192.168.1.38:8080}
       # On-the-fly firmware build (system compiles from component config).
       NEXORA_BUILD_ENV: c3_supermini
+      # Boards to build once at startup, so the first real build after a deploy
+      # doesn't rebuild the board's libraries (backend/src/ota/workspace.rs).
+      NEXORA_PIO_WARMUP: c3_supermini
       NEXORA_FIRMWARE_SRC_DIR: /firmware
       PLATFORMIO_BUILD_DIR: /data/pio_build      # isolate from the host's .pio
       # The built firmware targets the LOCAL broker over plain MQTT.
@@ -62,7 +69,7 @@ services:
       # broker can never authenticate them. Phone builds override it with the
       # machine's LAN IP (localhost on a phone is the phone).
       NEXORA_MQTT_URL: ${NEXORA_MQTT_URL:-mqtt://localhost:1883}
-    secrets: [mqtt_password, session_secret_key, google_client_secret, resend_api_key]
+    secrets: [mqtt_password, session_secret_key, google_client_secret, resend_api_key, encryption_key]
     volumes:
       - db_data_dev:/data
       - ./firmware:/firmware                     # library + build script + generated sketch
@@ -127,6 +134,8 @@ secrets:
     environment: GOOGLE_CLIENT_SECRET
   resend_api_key:
     environment: RESEND_API_KEY
+  encryption_key:
+    environment: NEXORA_ENCRYPTION_KEY
 
 volumes:
   db_data_dev:

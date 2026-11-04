@@ -12,6 +12,7 @@
 #include "NexoraLan.h"
 #include "NexoraPresence.h"
 #include "NexoraSchedule.h"
+#include <WiFi.h>            // WiFi, WiFiClient (Arduino 3: no longer via WiFiClientSecure.h)
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
 #include <vector>

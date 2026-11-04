@@ -458,6 +458,9 @@ void NexoraDevice::loop() {
 
   // Wi-Fi gate — everything downstream needs the link. Non-blocking so a bare
   // board (or a flaky network) keeps running, blinking, and logging.
+  // Re-provisioning over BLE must work with Wi-Fi down too: that's when it's
+  // needed (the network changed), and Easy Connect takes the radio off Wi-Fi.
+  if (_bleFallbackActive && _bleProv && _bleProv->poll()) restart(500);
   if (WiFi.status() != WL_CONNECTED) {
     if (_wifiUp) { _wifiUp = false; _wifiDownMs = millis(); Serial.println("[nexora] WiFi lost"); }
     uint32_t now = millis();
@@ -471,8 +474,6 @@ void NexoraDevice::loop() {
     return;
   }
   if (!_wifiUp) onWifiConnected();
-
-  if (_bleFallbackActive && _bleProv && _bleProv->poll()) restart(500);
 
   if (!_client.connected()) reconnect();
   _client.loop();
@@ -765,6 +766,9 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
   if (suffix == "presence/now") { if (_presence) _presence->sweepNow(); return; }
   if (suffix == "keys/new") { if (msg.length() > 0) applyNewLogin(msg); return; }
   if (suffix == "nvs_clear") {
+    // Empty: the server clearing the retained wipe (the device was set up
+    // again). Only "1" means wipe.
+    if (msg.length() == 0) return;
     Serial.println("[nexora] nvs_clear received — erasing credentials and restarting");
     Preferences prefs;
     prefs.begin(NVS_NS, false);

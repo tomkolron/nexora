@@ -7,6 +7,7 @@ pub mod regions;
 pub mod sketch;
 pub mod state;
 pub mod web;
+pub mod workspace;
 
 pub use web::{
     boards_api, build_firmware_api, download_firmware_api, get_sketch_api, merge_preview_api,

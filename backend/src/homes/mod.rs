@@ -29,6 +29,7 @@
 
 pub mod db;
 pub mod web;
+pub mod wifi;
 
 use std::collections::HashMap;
 

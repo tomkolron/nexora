@@ -753,9 +753,10 @@ Every 30 seconds (background Tokio task):
 
 ### Credential Protection
 
-- Integration configs encrypted at rest with AES-256-GCM
+- Integration configs and each home's saved Wi-Fi (`home_wifi`, network name and password) encrypted at rest with AES-256-GCM
+- Saved Wi-Fi is never stored without the key (`crypto::encrypt_secret`); integration configs still fall back to plaintext
 - Stored as `enc:<base64(nonce + ciphertext)>`
-- Encryption key from `NEXORA_ENCRYPTION_KEY` environment variable
+- Encryption key from `NEXORA_ENCRYPTION_KEY` (a Compose secret, in `secrets/<env>.env`)
 
 ### Rate Limiting
 
@@ -788,6 +789,19 @@ Every 30 seconds (background Tokio task):
 - `./data:/data` -- SQLite database + firmware build artifacts
 - `./firmware:/firmware` -- Firmware source for on-the-fly builds
 - `pio_cache` -- PlatformIO toolchain cache (named volume)
+
+Firmware builds run in one workspace per board (`backend/src/ota/workspace.rs`):
+`/data/pio_workspaces/<board>` (links to `firmware/`, plus its own sketch),
+`/data/pio_build/<board>` (output) and `pio_cache/boards/<board>` (its own
+toolchain and framework). The firmware rebuilds Arduino's ESP-IDF libraries to
+turn on Wi-Fi Easy Connect, and PlatformIO keeps one such rebuild per project
+and packages directory; shared, a C3 build and an ESP32 build would redo it
+(minutes, and a failed first try) every time they alternate. Each board costs
+about 7–9 GB of `pio_cache` once built. `NEXORA_PIO_WARMUP` (comma-separated
+board ids) builds those boards at startup, so the first real build after a
+deploy is a normal one; a board's first build anywhere else gets up to an hour.
+Anything in `pio_cache` outside `boards/` is from before per-board workspaces
+and can be deleted.
 
 ### CI/CD (GitLab)
 

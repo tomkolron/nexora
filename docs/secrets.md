@@ -11,13 +11,19 @@ are only readable with a private age key listed in `.sops.yaml`:
 | `secrets/development.env` | Tom |
 
 Inside the containers, the actual secrets (`MQTT_PASSWORD`,
-`SESSION_SECRET_KEY`, `GOOGLE_CLIENT_SECRET`, `RESEND_API_KEY`) are Docker
+`SESSION_SECRET_KEY`, `GOOGLE_CLIENT_SECRET`, `RESEND_API_KEY`,
+`NEXORA_ENCRYPTION_KEY`) are Docker
 Compose secrets: mounted as files at `/run/secrets/<name>` and passed as
 `NAME_FILE`, never as environment variables, so they don't show in
 `docker inspect` or `docker compose config`. The backend
 (`backend/src/secrets.rs`) and integration runner read `NAME_FILE` when `NAME`
 isn't set. Everything else (URLs, `GOOGLE_CLIENT_ID`, `NEXT_PUBLIC_*`) is plain
 config and stays an environment variable.
+
+`NEXORA_ENCRYPTION_KEY` (32 random bytes, base64) encrypts what the database
+keeps secret: integration logins and each home's saved Wi-Fi. Never rotate it
+by just replacing it: rows encrypted with the old key become unreadable (saved
+Wi-Fi is then simply asked for again; integrations need re-entering).
 
 ## Everyday use
 

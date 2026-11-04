@@ -5,3 +5,10 @@
 # nexora_device.ino.tmpl and may hold real Wi-Fi / Nexora credentials.
 # The template (.tmpl) and the Basic example are the tracked artifacts.
 sketch/nexora_device.ino
+
+# Arduino 3 hybrid compile (custom_sdkconfig in platformio.ini): the rebuilt
+# ESP-IDF config and components, regenerated on demand.
+sdkconfig.*
+managed_components/
+.dummy/
+dependencies.lock

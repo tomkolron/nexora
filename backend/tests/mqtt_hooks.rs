@@ -282,7 +282,21 @@ async fn a_device_logs_in_as_itself_and_reaches_only_its_own_topics() {
         assert_eq!(send(&app, "POST", "/mqtt/acl", As::Anonymous, Some(&body)).await.0, 401);
     }
 
-    // Decommissioned: the login ends with it.
+    // Decommissioned: the login may still connect, but only to read its retained
+    // wipe (so a device that was offline still goes back into setup mode).
     assert_eq!(send(&app, "POST", &format!("/devices/{lamp}/decommission"), As::Bearer(&olivia), None).await.0, 204);
-    assert_eq!(send(&app, "POST", "/mqtt/auth", As::Anonymous, Some(&auth(&user, &secret))).await.0, 401);
+    assert_eq!(send(&app, "POST", "/mqtt/auth", As::Anonymous, Some(&auth(&user, &secret))).await.0, 200);
+    for (topic, acc, ok) in [
+        (mine("nvs_clear"), 4, true),
+        (mine("nvs_clear"), 1, true),
+        (mine("nvs_clear"), 2, false),
+        (mine("status"), 2, false),
+        (mine("led_cmd"), 4, false),
+        (mine("keys/new"), 1, false),
+    ] {
+        let (status, _) = send(&app, "POST", "/mqtt/acl", As::Anonymous, Some(&acl(topic.clone(), acc))).await;
+        assert_eq!(status == 200, ok, "retired: {topic} acc={acc}");
+    }
+    // A wrong secret is still refused.
+    assert_eq!(send(&app, "POST", "/mqtt/auth", As::Anonymous, Some(&auth(&user, "nope"))).await.0, 401);
 }

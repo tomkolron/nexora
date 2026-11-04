@@ -96,6 +96,8 @@ async fn a_build_with_deploy_is_pushed_without_the_client() {
         std::env::set_var("NEXORA_PIO", root.join("pio"));
         std::env::set_var("NEXORA_FIRMWARE_SRC_DIR", &root);
         std::env::set_var("PLATFORMIO_BUILD_DIR", root.join("build"));
+        // Per-board PlatformIO homes (ota/workspace.rs): not in the real ~/.platformio.
+        std::env::set_var("PLATFORMIO_CORE_DIR", root.join("core"));
         std::env::set_var("NEXORA_FIRMWARE_DIR", root.join("out"));
     }
 

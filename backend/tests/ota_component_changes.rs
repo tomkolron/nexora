@@ -19,7 +19,7 @@ fn fake_toolchain() -> std::path::PathBuf {
     // Invoked as `pio run -e <env>`: keep the sketch, produce the image.
     std::fs::write(
         &pio,
-        "#!/bin/sh\ncp \"$NEXORA_FIRMWARE_SRC_DIR/sketch/nexora_device.ino\" \"$NEXORA_FIRMWARE_SRC_DIR/compiled.ino\"\n\
+        "#!/bin/sh\ncp sketch/nexora_device.ino \"$NEXORA_FIRMWARE_SRC_DIR/compiled.ino\"\n\
          mkdir -p \"$PLATFORMIO_BUILD_DIR/$3\" && echo firmware > \"$PLATFORMIO_BUILD_DIR/$3/firmware.bin\"\n",
     )
     .unwrap();
@@ -74,6 +74,8 @@ async fn pin_changes_reach_the_device_unless_edited_by_hand() {
         std::env::set_var("NEXORA_PIO", root.join("pio"));
         std::env::set_var("NEXORA_FIRMWARE_SRC_DIR", &root);
         std::env::set_var("PLATFORMIO_BUILD_DIR", root.join("build"));
+        // Per-board PlatformIO homes (ota/workspace.rs): not in the real ~/.platformio.
+        std::env::set_var("PLATFORMIO_CORE_DIR", root.join("core"));
         std::env::set_var("NEXORA_FIRMWARE_DIR", root.join("out"));
     }
     let ctx = Ctx::new();

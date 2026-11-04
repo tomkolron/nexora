@@ -1,8 +1,11 @@
 // Bluetooth setup of new devices, on desktop and phones, through
-// tauri-plugin-blec (btleplug on desktop, its own backend on Android).
+// tauri-plugin-blec (btleplug on desktop, its own backend on Android). On
+// Android, the nexora-easyconnect plugin then hands the device the phone's
+// Wi-Fi through Wi-Fi Easy Connect.
 // UUIDs must match NexoraBLEProv.h in firmware.
+import { invoke } from '@tauri-apps/api/core';
 import {
-  checkPermissions, connect, disconnect, getAdapterState, sendString, startScan, stopScan,
+  checkPermissions, connect, disconnect, getAdapterState, readString, sendString, startScan, stopScan,
   type BleDevice as FoundDevice,
 } from '@mnlphlp/plugin-blec';
 import { saveProvWifi, loadProvWifi } from './mobileSession';
@@ -21,6 +24,9 @@ export const BRKR_CHAR = '4e585207-4f54-4120-8000-00805f9b34fb';
 export const MPRT_CHAR = '4e585208-4f54-4120-8000-00805f9b34fb';
 /** The home's LAN key (signs direct LAN control). */
 export const LANK_CHAR = '4e585209-4f54-4120-8000-00805f9b34fb';
+/** Read: the device's Wi-Fi Easy Connect (DPP) URI, once a COMMIT of `dpp`
+ *  started it; empty until then, or on firmware without Easy Connect. */
+export const DPP_CHAR  = '4e58520a-4f54-4120-8000-00805f9b34fb';
 
 // Re-export for convenience
 export { saveProvWifi, loadProvWifi };
@@ -35,6 +41,8 @@ export interface BleDevice {
 export interface BleSession {
   deviceName: string;
   write(charUUID: string, value: string, required?: boolean): Promise<void>;
+  /** A characteristic's value; empty if the device doesn't have it. */
+  read(charUUID: string): Promise<string>;
   disconnect(): Promise<void>;
 }
 
@@ -105,6 +113,14 @@ export async function bleConnectById(deviceId: string, name = deviceId): Promise
         if (required || !isMissingCharacteristic(e)) throw e;
       }
     },
+    async read(charUUID: string) {
+      try {
+        return await readString(charUUID, PROV_SVC);
+      } catch (e) {
+        if (isMissingCharacteristic(e)) return '';
+        throw e;
+      }
+    },
     async disconnect() {
       await disconnect(deviceId).catch(() => {});
     },
@@ -120,4 +136,23 @@ export function isBleAvailable(): boolean {
  *  when scanning (permission, Bluetooth off) are thrown from bleConnect. */
 export function bleUnavailableReason(): string | null {
   return null;
+}
+
+// ── Wi-Fi Easy Connect (Android) ──────────────────────────────────────────────
+
+/** Whether this phone can hand a device its Wi-Fi with Wi-Fi Easy Connect
+ *  (the Android app, Android 10+), and if not, why (null: not a phone). */
+export async function easyConnectStatus(): Promise<{ supported: boolean; reason: string | null }> {
+  try {
+    return await invoke<{ supported: boolean; reason: string | null }>('plugin:nexora-easyconnect|supported');
+  } catch (e) {
+    return { supported: false, reason: `the app couldn’t check (${(e as Error).message ?? e})` };
+  }
+}
+
+/** Opens Android's "Share Wi-Fi with this device" sheet for a device's DPP
+ *  URI. `ok` once Android handed it a network; `error` is why it couldn't
+ *  (null when the person closed the sheet). */
+export async function easyConnect(uri: string): Promise<{ ok: boolean; error: string | null }> {
+  return invoke('plugin:nexora-easyconnect|share', { uri });
 }

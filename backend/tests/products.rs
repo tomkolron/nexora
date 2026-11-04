@@ -234,12 +234,11 @@ async fn a_unit_belongs_to_one_home_until_it_is_decommissioned() {
     let (_, rooms) = send(&app, "GET", "/templates", As::Bearer(&bob), None).await;
     assert!(rooms.as_array().unwrap().is_empty(), "nothing half-made");
 
-    // Deleting the device doesn't free it: only Ann decommissioning it does.
+    // Deleting the device frees it, like decommissioning: the device is told to
+    // wipe itself back into setup mode, and the label sets it up again.
     let (status, _) = send(&app, "DELETE", &format!("/devices/{device}"), As::Bearer(&ann), None).await;
     assert_eq!(status, 204);
-    assert_eq!(lookup(&app, &code).await.1["claimed"], true);
-    let (status, _) = claim(&app, &bob, json!({"code": code, "room_name": "Mine now"})).await;
-    assert_eq!(status, 409, "a deleted device is still Ann's unit");
+    assert_eq!(lookup(&app, &code).await.1["claimed"], false);
     // Ann can add it back to her home.
     let (status, again) = claim(&app, &ann, json!({"code": code, "room_name": "Hall"})).await;
     assert_eq!(status, 201, "{again}");
@@ -311,9 +310,9 @@ async fn a_right_code_does_not_reset_the_wrong_ones() {
 }
 
 #[actix_web::test]
-async fn someone_whose_home_owns_a_unit_cannot_join_another_home() {
-    // Their unit stays bound to their own home until decommissioned; in
-    // someone else's home they could neither add it back nor release it.
+async fn deleting_a_units_device_frees_its_owner_to_join_another_home() {
+    // Deleting the device releases the unit (it wipes itself back into setup
+    // mode), so nothing of Ann's is left in her home and she can join Bob's.
     let ctx = Ctx::new();
     let app = app!(ctx);
     let (ann, bob) = (ctx.user("ann"), ctx.user("bob"));
@@ -329,7 +328,8 @@ async fn someone_whose_home_owns_a_unit_cannot_join_another_home() {
     assert_eq!(status, 201, "{inv}");
     let token = ctx.invite_token("ann@example.com").unwrap();
     let (status, body) = send(&app, "POST", &format!("/invites/{token}/accept"), As::Bearer(&ann), None).await;
-    assert_eq!((status, body["error"].as_str()), (409, Some("has_own_home")), "{body}");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(lookup(&app, &code).await.1["claimed"], false);
 }
 
 #[actix_web::test]
@@ -350,11 +350,7 @@ async fn re_registering_issues_a_new_code() {
     claim(&app, &ann, json!({"code": new, "room_name": "Hall"})).await;
     let (status, _) = factory(&ctx, &app, json!({"model": "smart_dimmer", "mac": "AABBCCDDEE01"})).await;
     assert_eq!(status, 409);
-    let (_, devices) = send(&app, "GET", "/devices", As::Bearer(&ann), None).await;
-    let id = devices[0]["id"].as_str().unwrap().to_string();
-    send(&app, "DELETE", &format!("/devices/{id}"), As::Bearer(&ann), None).await;
-    let (status, _) = factory(&ctx, &app, json!({"model": "smart_dimmer", "mac": "AABBCCDDEE01"})).await;
-    assert_eq!(status, 409, "still Ann's after deleting the device");
+    // Taken back on purpose (a refurbished return) while it's still in her home.
     let (status, body) = factory(&ctx, &app, json!({"model": "smart_dimmer", "mac": "AABBCCDDEE01", "force": true})).await;
     assert_eq!(status, 200);
     assert_eq!(lookup(&app, body["code"].as_str().unwrap()).await.1["claimed"], false);

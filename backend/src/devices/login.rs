@@ -29,7 +29,7 @@ use rand::RngCore;
 use rumqttc::{AsyncClient, QoS};
 use serde_json::json;
 
-use crate::schema::{device_logins, device_migrations, managed_devices};
+use crate::schema::{device_logins, device_migrations, managed_devices, retired_device_logins};
 
 pub const REKEY: &str = "~rekey";
 /// Older secrets kept for a device that hasn't picked up its new ones (it can
@@ -125,6 +125,103 @@ pub fn for_device(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -
         }
     };
     Ok(Some(DeviceLogin { user: username(home_id, device_id), secret, lan_key }))
+}
+
+// ── Removing a device ─────────────────────────────────────────────────────────
+//
+// A device removed from its home (decommissioned or deleted) is told to wipe
+// its settings and go back into setup mode, so it can be set up again (from
+// its QR label, or over Bluetooth). The wipe is a retained `nvs_clear` on its
+// own topic, and its login is kept, in `retired_device_logins`, allowed only
+// to read that: so it gets the wipe whenever it next connects, including when
+// it was offline at the time. Revoking the login outright, as before, meant a
+// device that missed the one message could never get it.
+
+/// How long a removed device can still log in to fetch its wipe.
+pub const RETIRED_FOR_DAYS: i64 = 30;
+
+pub fn nvs_clear_topic(home_id: &str, device_id: &str) -> String {
+    format!("home/{home_id}/devices/{device_id}/nvs_clear")
+}
+
+/// Moves the device's login to the retired ones (call before the device row
+/// goes: its login is deleted with it), and drops retired logins past their
+/// time. Returns those dropped, as (home, device), so their retained wipes can
+/// be cleared.
+pub fn retire(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -> QueryResult<Vec<(String, String)>> {
+    conn.transaction(|conn| {
+        let secret: Option<String> = device_logins::table
+            .find(device_id)
+            .filter(device_logins::home_id.eq(home_id))
+            .select(device_logins::secret)
+            .first(conn)
+            .optional()?;
+        if let Some(secret) = secret {
+            diesel::replace_into(retired_device_logins::table)
+                .values((
+                    retired_device_logins::device_id.eq(device_id),
+                    retired_device_logins::home_id.eq(home_id),
+                    retired_device_logins::secret.eq(&secret),
+                    retired_device_logins::retired_at.eq(chrono::Utc::now().naive_utc()),
+                ))
+                .execute(conn)?;
+            diesel::delete(device_logins::table.find(device_id)).execute(conn)?;
+        }
+        let cutoff = chrono::Utc::now().naive_utc() - chrono::Duration::days(RETIRED_FOR_DAYS);
+        let expired: Vec<(String, String)> = retired_device_logins::table
+            .filter(retired_device_logins::retired_at.lt(cutoff))
+            .select((retired_device_logins::home_id, retired_device_logins::device_id))
+            .load(conn)?;
+        diesel::delete(retired_device_logins::table.filter(retired_device_logins::retired_at.lt(cutoff))).execute(conn)?;
+        Ok(expired)
+    })
+}
+
+/// The device is being set up again under the same id: its retired login is
+/// dropped. True when it had one, so the caller clears its retained wipe
+/// (or the device would wipe itself again on connecting).
+pub fn unretire(conn: &mut SqliteConnection, device_id: &str) -> QueryResult<bool> {
+    Ok(diesel::delete(retired_device_logins::table.find(device_id)).execute(conn)? > 0)
+}
+
+/// Clears the retained wipe on a device's topic.
+pub async fn clear_wipe(mqtt: &AsyncClient, home_id: &str, device_id: &str) {
+    mqtt.publish(nvs_clear_topic(home_id, device_id), QoS::AtLeastOnce, true, Vec::<u8>::new()).await.ok();
+}
+
+/// Whether `username`/`password` from `clientid` is a removed device's login,
+/// still within its time.
+pub fn check_retired(conn: &mut SqliteConnection, username: &str, password: &str, clientid: Option<&str>) -> QueryResult<bool> {
+    let Some((home_id, device_id)) = parse_username(username) else { return Ok(false) };
+    if clientid != Some(device_id) {
+        return Ok(false);
+    }
+    let cutoff = chrono::Utc::now().naive_utc() - chrono::Duration::days(RETIRED_FOR_DAYS);
+    let stored: Option<String> = retired_device_logins::table
+        .find(device_id)
+        .filter(retired_device_logins::home_id.eq(home_id))
+        .filter(retired_device_logins::retired_at.ge(cutoff))
+        .select(retired_device_logins::secret)
+        .first(conn)
+        .optional()?;
+    Ok(stored.is_some_and(|s| constant_time_eq(s.as_bytes(), password.as_bytes())))
+}
+
+/// Whether `username` is a removed device's (it then gets [`retired_acl`]).
+pub fn is_retired(conn: &mut SqliteConnection, username: &str) -> QueryResult<bool> {
+    let Some((home_id, device_id)) = parse_username(username) else { return Ok(false) };
+    diesel::select(diesel::dsl::exists(
+        retired_device_logins::table
+            .filter(retired_device_logins::device_id.eq(device_id))
+            .filter(retired_device_logins::home_id.eq(home_id)),
+    ))
+    .get_result(conn)
+}
+
+/// A removed device may only read its own wipe, from its own client id.
+pub fn retired_acl(username: &str, clientid: Option<&str>, topic: &str, acc: i32) -> bool {
+    let Some((home, device)) = parse_username(username) else { return false };
+    (acc == 1 || acc == 4) && clientid == Some(device) && topic == nvs_clear_topic(home, device)
 }
 
 /// Every LAN key in the home, by device: for the owner's apps.
