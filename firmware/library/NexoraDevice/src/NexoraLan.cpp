@@ -1,3 +1,7 @@
+// Compiled only into images built with NEXORA_WITH_LAN (see NexoraFeatures.h).
+#include "NexoraFeatures.h"
+#if NEXORA_WITH_LAN
+
 #include "NexoraLan.h"
 #include "NexoraDevice.h"
 #include <ArduinoJson.h>
@@ -411,3 +415,5 @@ bool NexoraLan::isTimestampValid(long ts) {
 }
 
 } // namespace nexora
+
+#endif  // NEXORA_WITH_LAN

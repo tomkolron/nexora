@@ -1,3 +1,7 @@
+// Compiled only into images built with NEXORA_WITH_PRESENCE (see NexoraFeatures.h).
+#include "NexoraFeatures.h"
+#if NEXORA_WITH_PRESENCE
+
 #include "NexoraPresence.h"
 #include "NexoraDevice.h"
 #include <WiFi.h>
@@ -276,3 +280,5 @@ void NexoraPresence::publish() {
 }
 
 } // namespace nexora
+
+#endif  // NEXORA_WITH_PRESENCE

@@ -7,11 +7,20 @@
 //   void loop()  { dev.loop(); }
 
 #include "NexoraConfig.h"
+#include "NexoraFeatures.h"
 #include "NexoraBLEProv.h"
+#if NEXORA_WITH_BRIDGE
 #include "NexoraBridge.h"
+#endif
+#if NEXORA_WITH_LAN
 #include "NexoraLan.h"
+#endif
+#if NEXORA_WITH_PRESENCE
 #include "NexoraPresence.h"
+#endif
+#if NEXORA_WITH_SCHEDULE
 #include "NexoraSchedule.h"
+#endif
 #include <WiFi.h>            // WiFi, WiFiClient (Arduino 3: no longer via WiFiClientSecure.h)
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
@@ -47,7 +56,8 @@ public:
   // Time-of-day states applied at boot from data baked into the firmware, so a
   // device that comes back from a power cut with no network still does the
   // right thing. See NexoraSchedule.h for the semantics and the caveats about
-  // knowing the time offline.
+  // knowing the time offline. In an image built with NEXORA_WITH_SCHEDULE=0
+  // these log and do nothing (addStartupRule returns false).
   //
   //   dev.setTimezone("GMT0BST,M3.5.0/1,M10.5.0");
   //   dev.addStartupRule("led", "18:00", "23:30", "ON");
@@ -133,11 +143,13 @@ public:
   void restart(uint32_t settleMs = 200);
 
   // Enable HTTP-over-MQTT bridge mode. Call before begin().
+  // A no-op (logged) in an image built with NEXORA_WITH_BRIDGE=0.
   // The device will forward HTTP requests arriving on bridge/req to local LAN
   // devices and publish the response back on bridge/res.
   void enableBridge();
 
   // Enable local-first LAN control. Call before begin().
+  // A no-op (logged) in an image built with NEXORA_WITH_LAN=0.
   // The device will advertise via mDNS and accept UDP commands on port 51999.
   void enableLan();
 
@@ -197,10 +209,18 @@ private:
   bool             _bleFallbackActive = false;
   NexoraOTA*       _ota = nullptr;
   NexoraBLEProv*   _bleProv = nullptr;
+#if NEXORA_WITH_BRIDGE
   NexoraBridge*    _bridge = nullptr;
+#endif
+#if NEXORA_WITH_LAN
   NexoraLan*       _lan = nullptr;
+#endif
+#if NEXORA_WITH_SCHEDULE
   NexoraSchedule*  _schedule = nullptr;
+#endif
+#if NEXORA_WITH_PRESENCE
   NexoraPresence*  _presence = nullptr; // idle until the backend sends presence/cfg
+#endif
   struct Outgoing { String key; String value; bool retain; bool log; };
   std::vector<Outgoing> _outbox;            // guarded by _outboxLock
   SemaphoreHandle_t _outboxLock = nullptr;

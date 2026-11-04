@@ -1,7 +1,5 @@
 #include "NexoraDevice.h"
 #include "NexoraOTA.h"
-#include "NexoraBridge.h"
-#include "NexoraLan.h"
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <esp_random.h>
@@ -177,18 +175,30 @@ NexoraDevice::NexoraDevice(const DeviceOptions& opts)
 
 // ── Bridge ────────────────────────────────────────────────────────────────────
 
+// Modules left out of this image (NexoraFeatures.h) keep their API as a logged
+// no-op, so a sketch written for a bigger tier still builds and runs.
+
 void NexoraDevice::enableBridge() {
+#if NEXORA_WITH_BRIDGE
   if (!_bridge) _bridge = new NexoraBridge(*this);
+#else
+  Serial.println("[nexora] bridge not in this firmware (NEXORA_WITH_BRIDGE=0) — ignored");
+#endif
 }
 
 void NexoraDevice::enableLan() {
+#if NEXORA_WITH_LAN
   if (!_lan) _lan = new NexoraLan(*this);
+#else
+  Serial.println("[nexora] LAN control not in this firmware (NEXORA_WITH_LAN=0) — ignored");
+#endif
 }
 
 // ── Startup states ────────────────────────────────────────────────────────────
 // The schedule is allocated on first use, so a device with no rules configured
 // pays nothing for the feature.
 
+#if NEXORA_WITH_SCHEDULE
 void NexoraDevice::setTimezone(const char* posixTz) {
   if (!_schedule) _schedule = new NexoraSchedule(*this);
   _schedule->setTimezone(posixTz);
@@ -204,6 +214,17 @@ void NexoraDevice::setStartupFallback(const String& key, const String& value) {
   if (!_schedule) _schedule = new NexoraSchedule(*this);
   _schedule->setFallback(key, value);
 }
+#else
+static void scheduleMissing() {
+  Serial.println("[nexora] startup states not in this firmware (NEXORA_WITH_SCHEDULE=0) — ignored");
+}
+void NexoraDevice::setTimezone(const char*) { scheduleMissing(); }
+bool NexoraDevice::addStartupRule(const String&, const String&, const String&, const String&) {
+  scheduleMissing();
+  return false;
+}
+void NexoraDevice::setStartupFallback(const String&, const String&) { scheduleMissing(); }
+#endif
 
 // ── Component registration ────────────────────────────────────────────────────
 
@@ -329,7 +350,9 @@ void NexoraDevice::begin() {
     }
   }
   if (!restored) s_restoreGuard = 0;
+#if NEXORA_WITH_SCHEDULE
   if (_schedule) _schedule->applyAtBoot();
+#endif
   // The output registers now hold the restored (or default) levels; hand the
   // latched pads back to them. Normally the same level, so the relay never
   // moves. A pin the new firmware no longer drives is released too — it then
@@ -434,10 +457,16 @@ void NexoraDevice::begin() {
 
   _client.setServer(_broker.c_str(), _mqttPort);
   _client.setCallback(mqttTrampoline);
+#if NEXORA_WITH_BRIDGE
   _client.setBufferSize(_bridge ? 8192 : 1024);
+#else
+  _client.setBufferSize(1024);
+#endif
 
   _ota = new NexoraOTA(*this);
+#if NEXORA_WITH_PRESENCE
   _presence = new NexoraPresence(*this);
+#endif
 
   _wifiDownMs = millis(); // start WiFi-down timer from boot
   startWifi(); // non-blocking; loop() drives the rest
@@ -449,7 +478,9 @@ void NexoraDevice::loop() {
   // Ahead of the Wi-Fi gate: checkpointing the clock is the one thing that has
   // to keep happening while the link is down, since that checkpoint is what the
   // next cold boot reads.
+#if NEXORA_WITH_SCHEDULE
   if (_schedule) _schedule->loop();
+#endif
   // Survived long enough after a restore that it was not the restore crashing us.
   if (s_restoreGuard && millis() >= NEXORA_RESTORE_GUARD_MS) s_restoreGuard = 0;
   // Same reasoning: a state changed by a LAN command or a startup rule while
@@ -478,9 +509,15 @@ void NexoraDevice::loop() {
   if (!_client.connected()) reconnect();
   _client.loop();
   flushOutbox();
+#if NEXORA_WITH_BRIDGE
   if (_bridge) _bridge->loop();
+#endif
+#if NEXORA_WITH_LAN
   if (_lan) _lan->loop();
+#endif
+#if NEXORA_WITH_PRESENCE
   if (_presence && _client.connected()) _presence->loop();
+#endif
 
   uint32_t now = millis();
   if (now - _lastSensorMs >= _opts.sensorIntervalMs) {
@@ -527,6 +564,7 @@ void NexoraDevice::onWifiConnected() {
   Serial.printf("[nexora] WiFi up: %s\n", WiFi.localIP().toString().c_str());
   syncTime();
 
+#if NEXORA_WITH_LAN
   // Start local LAN control if enabled
   if (_lan) {
     // Build caps string from registered components
@@ -553,6 +591,7 @@ void NexoraDevice::onWifiConnected() {
 
     _lan->begin(_deviceId, _homeId, _lanKey, _opts.fwVersion, caps.c_str());
   }
+#endif
 }
 
 // Correct wall-clock time is required for TLS certificate validity checks and
@@ -562,7 +601,9 @@ void NexoraDevice::syncTime() {
   const uint32_t startedMs = millis();
   configTime(0, 0, "pool.ntp.org", "time.google.com");
   // configTime() sets TZ to UTC; put ours back before anything reads local time.
+#if NEXORA_WITH_SCHEDULE
   if (_schedule) _schedule->applyTimezone();
+#endif
 
   Serial.print("[nexora] syncing time");
 
@@ -582,7 +623,11 @@ void NexoraDevice::syncTime() {
 
   // Only a real sync may correct the startup states; a stale restored clock
   // must keep its "restored" standing so a later sync can still fix it.
+#if NEXORA_WITH_SCHEDULE
   if (_schedule && synced) _schedule->onTimeSynced();
+#else
+  (void)synced;
+#endif
 }
 
 void NexoraDevice::reconnect() {
@@ -636,9 +681,13 @@ void NexoraDevice::subscribeAll() {
   _client.subscribe(topic("nvs_clear").c_str());
   if (_userId.indexOf('.') > 0) _client.subscribe(topic("keys/new").c_str());
   _client.subscribe(topic("debug").c_str());
+#if NEXORA_WITH_PRESENCE
   _client.subscribe(topic("presence/cfg").c_str());
   _client.subscribe(topic("presence/now").c_str());
+#endif
+#if NEXORA_WITH_BRIDGE
   if (_bridge) _bridge->subscribe();
+#endif
   for (size_t i = 0; i < _count; i++) {
     const Component& c = _components[i];
     switch (c.type) {
@@ -716,13 +765,32 @@ static const char* resetReasonName(esp_reset_reason_t r) {
   }
 }
 
+// The optional modules compiled into this image, e.g. "lan,presence".
+static const char* nexoraFeatureList() {
+  static const char list[] = ""
+#if NEXORA_WITH_BRIDGE
+      ",bridge"
+#endif
+#if NEXORA_WITH_LAN
+      ",lan"
+#endif
+#if NEXORA_WITH_PRESENCE
+      ",presence"
+#endif
+#if NEXORA_WITH_SCHEDULE
+      ",schedule"
+#endif
+      ;
+  return list[0] ? list + 1 : "core only";
+}
+
 void NexoraDevice::publishSystemInfo() {
   unsigned long up = millis() / 1000;
   char line[256];
   snprintf(line, sizeof(line),
-           "fw %s | %s | up %luh%02lum%02lus | heap %u KB free (min %u KB) | "
+           "fw %s (%s: %s) | %s | up %luh%02lum%02lus | heap %u KB free (min %u KB) | "
            "WiFi %d dBm ch %d | IP %s | last reset: %s",
-           _opts.fwVersion, ESP.getChipModel(), up / 3600, (up / 60) % 60, up % 60,
+           _opts.fwVersion, NEXORA_TIER, nexoraFeatureList(), ESP.getChipModel(), up / 3600, (up / 60) % 60, up % 60,
            (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getMinFreeHeap() / 1024),
            (int)WiFi.RSSI(), (int)WiFi.channel(), WiFi.localIP().toString().c_str(),
            resetReasonName(esp_reset_reason()));
@@ -761,9 +829,17 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
     restart();
     return;
   }
+#if NEXORA_WITH_BRIDGE
   if (suffix == "bridge/req") { if (_bridge) _bridge->onRequest(msg); return; }
+#else
+  if (suffix == "bridge/req") return;
+#endif
+#if NEXORA_WITH_PRESENCE
   if (suffix == "presence/cfg") { if (_presence) _presence->configure(msg); return; }
   if (suffix == "presence/now") { if (_presence) _presence->sweepNow(); return; }
+#else
+  if (suffix == "presence/cfg" || suffix == "presence/now") return;
+#endif
   if (suffix == "keys/new") { if (msg.length() > 0) applyNewLogin(msg); return; }
   if (suffix == "nvs_clear") {
     // Empty: the server clearing the retained wipe (the device was set up
@@ -1137,8 +1213,10 @@ void NexoraDevice::echoAc(const Component& c, const AcState& s) {
 
 void NexoraDevice::publishState(const String& key, const String& value, bool retain) {
   _client.publish(topic(key).c_str(), value.c_str(), retain);
+#if NEXORA_WITH_LAN
   // Also notify local LAN clients
   if (_lan) _lan->broadcastState(key, value);
+#endif
 }
 
 // ── Sensors ─────────────────────────────────────────────────────────────────

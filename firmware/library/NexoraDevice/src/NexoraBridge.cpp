@@ -1,3 +1,7 @@
+// Compiled only into images built with NEXORA_WITH_BRIDGE (see NexoraFeatures.h).
+#include "NexoraFeatures.h"
+#if NEXORA_WITH_BRIDGE
+
 #include "NexoraBridge.h"
 #include "NexoraDevice.h"
 #include <ArduinoJson.h>
@@ -121,3 +125,5 @@ void NexoraBridge::executeRequest() {
 }
 
 } // namespace nexora
+
+#endif  // NEXORA_WITH_BRIDGE

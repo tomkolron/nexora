@@ -1,3 +1,7 @@
+// Compiled only into images built with NEXORA_WITH_SCHEDULE (see NexoraFeatures.h).
+#include "NexoraFeatures.h"
+#if NEXORA_WITH_SCHEDULE
+
 #include "NexoraSchedule.h"
 #include "NexoraDevice.h"
 #include <Preferences.h>
@@ -228,3 +232,5 @@ void NexoraSchedule::apply(bool skipUserCommanded) {
 }
 
 } // namespace nexora
+
+#endif  // NEXORA_WITH_SCHEDULE
