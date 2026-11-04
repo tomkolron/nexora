@@ -1,7 +1,7 @@
-//! A change made in the component editor (a new pin, active-low) reaches the
-//! device on the next build, unless the user edited that part of the sketch
-//! by hand. A fake `pio` stands in for the compiler and keeps the source it
-//! was given.
+//! A change made in the component editor (a new pin, active-low) reaches a
+//! device that is still compiled for (no generic image for its board) on the
+//! next update. A fake `pio` stands in for the compiler and keeps the source
+//! it was given.
 
 mod common;
 
@@ -66,7 +66,7 @@ async fn set_pin<S: Svc<B>, B: actix_web::body::MessageBody>(app: &S, who: &Test
 }
 
 #[actix_web::test]
-async fn pin_changes_reach_the_device_unless_edited_by_hand() {
+async fn pin_changes_reach_a_compiled_device() {
     init_env();
     let root = fake_toolchain();
     // SAFETY: this binary's only test; set before any handler reads them.
@@ -96,10 +96,10 @@ async fn pin_changes_reach_the_device_unless_edited_by_hand() {
     assert_eq!(s, 201, "{c}");
     let relay = c["id"].as_str().unwrap().to_string();
 
-    // First build seeds the sketch.
+    // No generic image here (none in the test environment), so it compiles.
     assert!(build(&app, &ctx, &root, &u, &device).await.contains("dev.addToggle(\"relay\", 4, false);"));
 
-    // Edited in the component editor, then Build & Update: the new pin ships.
+    // Edited in the component editor, then Update: the new pin ships.
     set_pin(&app, &u, &relay, "{\"pin\":7,\"activeLow\":true}").await;
     let compiled = build(&app, &ctx, &root, &u, &device).await;
     assert!(compiled.contains("dev.addToggle(\"relay\", 7, true);"), "{compiled}");
@@ -109,21 +109,4 @@ async fn pin_changes_reach_the_device_unless_edited_by_hand() {
     let (secret, lan_key) = (login["secret"].as_str().unwrap(), login["lan_key"].as_str().unwrap());
     assert!(compiled.contains(&format!(".mqttSecret = \"{secret}\"")), "{compiled}");
     assert!(compiled.contains(&format!(".lanKey     = \"{lan_key}\"")), "{compiled}");
-    // And the editor shows what was built, secrets masked.
-    let (_, sketch) = send(&app, "GET", &format!("/devices/{device}/sketch"), As::Bearer(&u), None).await;
-    assert!(sketch["source"].as_str().unwrap().contains("dev.addToggle(\"relay\", 7, true);"));
-    assert!(!sketch.to_string().contains(secret) && !sketch.to_string().contains(lan_key));
-
-    // Hand-edited in the sketch editor: that line is the user's from now on.
-    let source = sketch["source"].as_str().unwrap().replace(
-        "dev.addToggle(\"relay\", 7, true);",
-        "dev.addToggle(\"relay\", 7, true);  // mine",
-    );
-    let (s, _) = send(&app, "PUT", &format!("/devices/{device}/sketch"), As::Bearer(&u), Some(&json!({"source": source}))).await;
-    assert_eq!(s, 200);
-    set_pin(&app, &u, &relay, "{\"pin\":9}").await;
-    let (_, preview) = send(&app, "POST", &format!("/devices/{device}/sketch/merge-preview"), As::Bearer(&u), None).await;
-    assert_eq!(preview["kept"].as_array().unwrap().len(), 1, "{preview}");
-    let compiled = build(&app, &ctx, &root, &u, &device).await;
-    assert!(compiled.contains("dev.addToggle(\"relay\", 7, true);  // mine"), "{compiled}");
 }

@@ -5,7 +5,7 @@
 //! the firmware then takes that login over whatever setup stored. Its first
 //! login as itself ends the move (`login::confirm`).
 //!
-//! Only devices whose firmware this server built or holds a sketch for: a
+//! Only devices this server has built or sent firmware for: a
 //! device running firmware flashed some other way isn't overwritten.
 
 use actix_web::web;
@@ -32,8 +32,7 @@ pub fn due(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -> Query
     if !in_home {
         return Ok(false);
     }
-    let ours = crate::ota::db::latest_success_build(conn, device_id)?.is_some()
-        || crate::ota::db::get_sketch(conn, device_id)?.is_some();
+    let ours = crate::ota::db::latest_success_build(conn, device_id)?.is_some();
     if !ours {
         return Ok(false);
     }

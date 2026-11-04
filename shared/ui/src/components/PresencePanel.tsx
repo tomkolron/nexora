@@ -337,7 +337,7 @@ function UpdateWatchersSheet({ devices, onClose }: { devices: ManagedDevice[]; o
                   <span style={{ flex: 1, minWidth: 0, fontWeight: 600, color: C.text }}>{d.name}</span>
                   {st === 'starting' ? <span style={{ color: C.muted }}>Starting…</span>
                     : st === 'started' ? (
-                      <NextLink href={`/devices/view?id=${d.id}&tab=code`} style={{ color: C.accent, fontWeight: 600, textDecoration: 'none' }}>Follow progress →</NextLink>
+                      <NextLink href={`/devices/view?id=${d.id}`} style={{ color: C.accent, fontWeight: 600, textDecoration: 'none' }}>Follow progress →</NextLink>
                     ) : <span style={{ color: C.off }}>{st}</span>}
                 </div>
               );

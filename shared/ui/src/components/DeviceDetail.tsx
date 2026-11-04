@@ -1,8 +1,7 @@
 'use client';
 
-// Device page (/devices/view?id=…): status, room, what the firmware contains,
-// rename / move, and — on the Code tab — the device's firmware source with
-// Build & Update. Shared by the web app and the Tauri app; each passes in its
+// Device page (/devices/view?id=…): status, room, its components, rename /
+// move, and its firmware (board, Update settings, device log). Shared by the web app and the Tauri app; each passes in its
 // own MQTT connection because the two connect differently.
 
 import { useEffect, useState, type CSSProperties } from 'react';
@@ -19,7 +18,7 @@ import { DEVICE_STATUS_COLOR, DEVICE_STATUS_LABEL, activeOta, deviceStatus, otaS
 import { useStillConnecting } from '../lib/connecting';
 import { apiErrorMessage } from '../lib/apiError';
 import DeviceFirmwarePanel from './DeviceFirmwarePanel';
-import { CodeIcon, EditIcon, IconButton } from './IconButton';
+import { EditIcon, IconButton } from './IconButton';
 import { homeIdOf } from '../lib/home';
 
 export interface DeviceMqtt {
@@ -55,17 +54,12 @@ const field: CSSProperties = {
   borderRadius: 10, padding: '10px 12px', color: '#f4f2f8', fontSize: 14, fontFamily: 'inherit', outline: 'none',
 };
 
-type Tab = 'overview' | 'code';
-
 export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps) {
   const { messages, timestamps, connected, publish } = mqtt;
   const stillConnecting = useStillConnecting(connected);
   const searchParams = useSearchParams();
   const router = useRouter();
   const id = searchParams.get('id') ?? '';
-  const tab: Tab = searchParams.get('tab') === 'code' ? 'code' : 'overview';
-  const setTab = (t: Tab) =>
-    router.replace(`/devices/view?id=${id}${t === 'code' ? '&tab=code' : ''}`, { scroll: false });
   const isWide = useIsWide();
 
   const [device, setDevice] = useState<ManagedDevice | null>(null);
@@ -183,26 +177,6 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
     </div>
   );
 
-  const tabBar = (
-    <div style={{ display: 'flex', gap: 26, padding: isWide ? '0 22px' : '0 16px', borderBottom: '1px solid #27262d', flexShrink: 0 }}>
-      {([['overview', 'Overview'], ['code', 'Code']] as const).map(([key, label]) => {
-        const active = tab === key;
-        return (
-          <button
-            key={key}
-            onClick={() => setTab(key)}
-            style={{
-              background: 'transparent', border: 'none', cursor: 'pointer', fontFamily: 'inherit',
-              fontSize: isWide ? 14 : 13, fontWeight: 600, padding: isWide ? '14px 0' : '11px 0',
-              color: active ? '#fff' : '#6b7280',
-              borderBottom: `3px solid ${active ? '#b197fc' : 'transparent'}`, marginBottom: -2,
-            }}
-          >{label}</button>
-        );
-      })}
-    </div>
-  );
-
   const infoRow = (label: string, value: React.ReactNode) => (
     <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, padding: '7px 0', borderBottom: '1px solid #1f2229' }}>
       <span style={{ width: 92, flexShrink: 0, fontSize: 12.5, color: '#6a6775', fontWeight: 600 }}>{label}</span>
@@ -251,7 +225,7 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
       <div style={card}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 10 }}>
           <p style={{ ...sectionLabel, margin: 0 }}>
-            {components.length ? `COMPONENTS IN FIRMWARE · ${components.length}` : 'COMPONENTS IN FIRMWARE'}
+            {components.length ? `COMPONENTS · ${components.length}` : 'COMPONENTS'}
           </p>
           {room && (
             <IconButton icon={EditIcon} label={`Edit components in ${room.name}`} href={`/rooms/view?id=${room.id}`} />
@@ -259,12 +233,12 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
         </div>
         {!room ? (
           <div style={{ color: '#938f9e', fontSize: 13, lineHeight: 1.5 }}>
-            Assign this device to a room, then add components (lights, sensors, …) in the room to build them into its firmware.
+            Assign this device to a room, then add components (lights, sensors, …) in the room for it to run.
             <div style={{ marginTop: 12 }}><button onClick={startEdit} style={primaryBtn}>Assign to a room</button></div>
           </div>
         ) : components.length === 0 ? (
           <div style={{ color: '#938f9e', fontSize: 13, lineHeight: 1.5 }}>
-            No components build into this device yet. Add them from the room’s layout.
+            No components on this device yet. Add them from the room’s layout.
           </div>
         ) : (
           <div style={{ display: 'grid', gap: 8 }}>
@@ -278,15 +252,13 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
         )}
       </div>
 
-      <div style={{ ...card, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-        <div style={{ flex: 1, minWidth: 200 }}>
-          <div style={{ fontSize: 14, fontWeight: 600, color: '#f4f2f8' }}>Firmware code</div>
-          <div style={{ fontSize: 12.5, color: '#938f9e', marginTop: 3 }}>View or edit the sketch, sync components and push an update over the air.</div>
-        </div>
-        <button onClick={() => setTab('code')} style={{ ...primaryBtn, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-          <CodeIcon size={15} aria-hidden /> Edit code
-        </button>
-      </div>
+      {user && (
+        <DeviceFirmwarePanel
+          user={user} device={device} online={online}
+          messages={messages} timestamps={timestamps} connected={connected} publish={publish}
+          isWide={isWide}
+        />
+      )}
     </div>
   );
 
@@ -308,14 +280,6 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
         <button onClick={goBack} style={primaryBtn}>All devices</button>
       </div>
     );
-  } else if (tab === 'code' && user) {
-    body = (
-      <DeviceFirmwarePanel
-        user={user} device={device} online={online}
-        messages={messages} timestamps={timestamps} connected={connected} publish={publish}
-        isWide={isWide}
-      />
-    );
   } else {
     body = overview;
   }
@@ -327,7 +291,6 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
     }}>
       {isWide && <NavBar />}
       {header}
-      {device && tabBar}
       <div style={isWide
         ? { padding: 22 }
         : { flex: 1, overflowY: 'auto', padding: '16px 16px calc(16px + env(safe-area-inset-bottom, 0px))' }}

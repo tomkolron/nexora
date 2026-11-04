@@ -27,8 +27,8 @@ use crate::integrations::{
 };
 use crate::login_throttle::LoginThrottle;
 use crate::ota::{
-    boards_api, build_firmware_api, download_firmware_api, get_sketch_api, merge_preview_api,
-    ota_status_api, save_sketch_api, sketch_settings_api, trigger_ota_api, upload_firmware_api,
+    boards_api, build_firmware_api, download_firmware_api, get_board_api, ota_status_api,
+    set_board_api, trigger_ota_api, upload_firmware_api,
 };
 use crate::rate_limit::ClientIpKeyExtractor;
 use crate::sync::web::{changes_api, push_api, snapshot_api};
@@ -348,17 +348,9 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
             "/firmware/{build_id}/binary",
             web::get().to(download_firmware_api),
         )
-        // Editable sketch + board registry
-        .route("/devices/{id}/sketch", web::get().to(get_sketch_api))
-        .route("/devices/{id}/sketch", web::put().to(save_sketch_api))
-        .route(
-            "/devices/{id}/sketch/merge-preview",
-            web::post().to(merge_preview_api),
-        )
-        .route(
-            "/devices/{id}/sketch/settings",
-            web::post().to(sketch_settings_api),
-        )
+        // Which board a device is (picks its generic image)
+        .route("/devices/{id}/board", web::get().to(get_board_api))
+        .route("/devices/{id}/board", web::put().to(set_board_api))
         .route("/boards", web::get().to(boards_api))
         // Commands (cross-room scenes)
         .route("/commands", web::get().to(list_commands_api))

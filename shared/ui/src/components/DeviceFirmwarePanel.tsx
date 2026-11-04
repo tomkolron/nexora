@@ -1,17 +1,17 @@
 'use client';
 
-// A device's firmware: editable sketch (with "Sync components"), Update settings
-// over the air, and the live device log. Lives on the device page — it used to
-// be the room page's "ESP32 code" tab, which mixed per-device code into the
-// room's layout editor.
+// A device's firmware on its device page: what it runs, which board it is,
+// "Update settings" (its components go out as settings, plus the standard
+// image for its board when it isn't on it yet), and the live device log.
+// There is no per-device code any more: every device on a board runs the
+// same CI-built image.
 
 import { useEffect, useRef, useState } from 'react';
 import {
-  BoardInfo, ManagedDevice, User, buildFirmware, listBoards, triggerOta,
+  BoardInfo, ManagedDevice, User, buildFirmware, getDeviceBoard, listBoards, setDeviceBoard, triggerOta,
 } from '@/lib/api';
 import { activeOta, otaProgress, otaStateTopic } from '@/lib/otaState';
 import { apiErrorMessage } from '../lib/apiError';
-import SketchPanel from './SketchPanel';
 import { homeIdOf } from '../lib/home';
 
 const DEBUG_POLL_MS = 30_000;
@@ -43,9 +43,13 @@ export default function DeviceFirmwarePanel({
   const base = `home/${homeIdOf(user)}/devices/${device.id}`;
 
   const [boards, setBoards] = useState<BoardInfo[]>([]);
+  const [board, setBoard] = useState('');
   useEffect(() => { listBoards().then(r => setBoards(r.boards)).catch(() => {}); }, []);
-  // Set by <SketchPanel> so Build can persist unsaved edits before compiling.
-  const sketchSaveRef = useRef<null | (() => Promise<void>)>(null);
+  useEffect(() => { getDeviceBoard(device.id).then(setBoard).catch(() => {}); }, [device.id]);
+  const changeBoard = (b: string) => {
+    setBoard(b);
+    setDeviceBoard(device.id, b).catch(() => {});
+  };
 
   // ── OTA ──────────────────────────────────────────────────────────────────
   const [ownRun, setOwnRun] = useState<OtaRun | null>(null);
@@ -69,9 +73,6 @@ export default function DeviceFirmwarePanel({
 
   const runOta = async () => {
     if (otaBusy) return;
-    if (sketchSaveRef.current) {
-      try { await sketchSaveRef.current(); } catch { /* SketchPanel shows its own save error */ }
-    }
     setOwnRun({ status: 'building' });
     try {
       // The backend deploys on success, so leaving this tab or page mid-build
@@ -193,7 +194,7 @@ export default function DeviceFirmwarePanel({
             <div style={{ height: '100%', width: `${Math.round(progress.fraction * 100)}%`, background: '#b197fc', borderRadius: 999, transition: 'width 0.8s ease' }} />
           </div>
           <div style={{ fontSize: 12, color: '#938f9e', marginTop: 9, lineHeight: 1.45 }}>
-            You can leave this page or close the app — the build runs on the server and the device installs the update by itself.
+            You can leave this page or close the app — the device installs the update by itself.
             {!online && ' The device is offline right now; it gets the update when it reconnects.'}
           </div>
         </div>
@@ -224,25 +225,35 @@ export default function DeviceFirmwarePanel({
         </div>
       )}
 
-      <SketchPanel
-        key={device.id}
-        deviceId={device.id}
-        boards={boards}
-        readOnly={otaBusy}
-        isWide={isWide}
-        saveRef={sketchSaveRef}
-        showDebug={showDebug}
-        onToggleDebug={() => setShowDebug(v => !v)}
-        railTop={
-          <div>
-            <div style={{ fontSize: 12.5, fontWeight: 600, color: '#f4f2f8' }}>Firmware</div>
-            <div style={{ fontSize: 11.5, color: '#938f9e', marginTop: 3 }}>
+      <div style={{ background: '#1c1b21', border: '1px solid #2d2c33', borderRadius: 14, padding: '16px 18px' }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+          <div style={{ flex: 1, minWidth: 200 }}>
+            <div style={{ fontSize: 14, fontWeight: 600, color: '#f4f2f8' }}>Firmware</div>
+            <div style={{ fontSize: 12.5, color: '#938f9e', marginTop: 3 }}>
               Running: <span style={{ color: '#c4c1cc', fontWeight: 600 }}>{fwVersion ?? '—'}</span>
             </div>
             {otaPhase && (
-              <div style={{ fontSize: 11.5, marginTop: 2, color: otaPhase === 'failed' ? '#f08a7a' : '#5ed0c5', fontWeight: 600 }}>
-                OTA: {otaPhase}{otaTargetVersion ? ` → ${otaTargetVersion}` : ''}
+              <div style={{ fontSize: 12, marginTop: 2, color: otaPhase === 'failed' ? '#f08a7a' : '#5ed0c5', fontWeight: 600 }}>
+                Update: {otaPhase}{otaTargetVersion ? ` → ${otaTargetVersion}` : ''}
               </div>
+            )}
+            <div style={{ fontSize: 12, color: '#6a6775', marginTop: 6, lineHeight: 1.45 }}>
+              Its components go to it as settings; it restarts once to apply them.
+            </div>
+          </div>
+          <div style={{ display: 'grid', gap: 8, minWidth: 200 }}>
+            {boards.length > 0 && (
+              <label style={{ display: 'grid', gap: 4 }}>
+                <span style={{ fontSize: 10.5, color: '#6a6775', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.3 }}>Board</span>
+                <select
+                  value={board}
+                  onChange={e => changeBoard(e.target.value)}
+                  disabled={otaBusy}
+                  style={{ background: '#25242b', border: '1px solid #2d2c33', borderRadius: 10, padding: '8px 10px', color: '#f4f2f8', fontSize: 13, fontFamily: 'inherit' }}
+                >
+                  {boards.map(b => <option key={b.id} value={b.id}>{b.label}</option>)}
+                </select>
+              </label>
             )}
             <button
               onClick={runOta}
@@ -251,17 +262,18 @@ export default function DeviceFirmwarePanel({
               style={{
                 background: otaBusy ? '#2a2e38' : '#b197fc',
                 color: otaBusy ? '#6a6775' : '#16141c',
-                border: 'none', borderRadius: 10, padding: isWide ? '10px 12px' : '12px 14px', marginTop: 9,
-                fontSize: isWide ? 13 : 14.5, fontWeight: 600, cursor: otaBusy ? 'not-allowed' : 'pointer',
-                fontFamily: 'inherit', width: '100%',
+                border: 'none', borderRadius: 10, padding: '10px 14px',
+                fontSize: 13, fontWeight: 600, cursor: otaBusy ? 'not-allowed' : 'pointer', fontFamily: 'inherit',
               }}
             >
               {otaBusy ? (run?.status === 'deploying' ? 'Updating…' : 'Preparing…') : 'Update settings'}
             </button>
+            <button
+              onClick={() => setShowDebug(v => !v)}
+              style={{ background: 'transparent', border: '1px solid #2d2c33', borderRadius: 10, padding: '7px 13px', color: showDebug ? '#5ed0c5' : '#c4c1cc', fontSize: 12.5, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}
+            >{showDebug ? 'Hide device log' : 'Device log'}</button>
           </div>
-        }
-        belowEditor={
-          <>
+        </div>
             {run?.log && run.status === 'error' && (
               <pre style={{
                 marginTop: 10, padding: '10px 12px', borderRadius: 8,
@@ -272,15 +284,14 @@ export default function DeviceFirmwarePanel({
               }}>{run.log}</pre>
             )}
             {showDebug && (
-              // On phones the log has the screen to itself (the Log tab).
               <div ref={logBox} onScroll={e => {
                 const el = e.currentTarget;
                 pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
               }} style={{
-                background: '#0b0c10', border: '1px solid #1c2e2b', borderRadius: 12, marginTop: isWide ? 10 : 0,
+                background: '#0b0c10', border: '1px solid #1c2e2b', borderRadius: 12, marginTop: 12,
                 padding: isWide ? '12px 16px' : '10px 12px', overflowY: 'auto', fontFamily: mono,
                 fontSize: isWide ? 11 : 12.5, lineHeight: 1.6, overflowWrap: 'anywhere',
-                ...(isWide ? { maxHeight: 200 } : { height: 'max(260px, calc(100dvh - 380px))' }),
+                maxHeight: isWide ? 260 : 320,
               }}>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginBottom: 6, position: 'sticky', top: isWide ? -12 : -10, padding: '4px 0', background: '#0b0c10' }}>
                   <button
@@ -301,16 +312,14 @@ export default function DeviceFirmwarePanel({
                 {debugLogs.length === 0
                   ? <span style={{ color: '#6a6775' }}>
                       {online
-                        ? 'Waiting for the device… Firmware built before system reporting was added stays silent here until it is updated once.'
+                        ? 'Waiting for the device… Older firmware stays silent here until it is updated once.'
                         : 'The device is offline, so it cannot report.'}
                     </span>
                   : debugLogs.map((m, i) => <div key={i} style={{ color: '#5ed0c5' }}>{m}</div>)
                 }
               </div>
             )}
-          </>
-        }
-      />
+      </div>
     </div>
   );
 }

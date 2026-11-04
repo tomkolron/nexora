@@ -9,8 +9,8 @@ import {
  * Editor for a component's baked-in startup states.
  *
  * These are not automations: they never run on a schedule, and nothing here
- * reaches the device at runtime. They are saved on the device (as settings, or
- * compiled into an older sketch) and read
+ * reaches the device at runtime. They are saved on the device with its
+ * settings and read
  * once, at boot, before the device has a network — so the wording throughout
  * says "when it powers on", because that is the only moment they apply.
  */
@@ -41,7 +41,7 @@ export default function StartupScheduleEditor({
   const removeRule = (i: number) => {
     const rules = (value?.rules ?? []).filter((_, n) => n !== i);
     // Dropping the last rule with no fallback set clears the schedule entirely,
-    // which is what removes the managed region from the sketch.
+    // so the device's settings carry none.
     if (rules.length === 0 && !value?.fallback) onChange(null);
     else patch({ rules });
   };

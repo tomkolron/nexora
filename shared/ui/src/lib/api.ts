@@ -395,18 +395,7 @@ export const triggerOta = async (deviceId: string, buildId?: string) => {
   return res.data as { ok: boolean; version: string; url: string };
 };
 
-// ── Editable firmware source + boards ─────────────────────────────────────────
-
-export type DeviceSketch = {
-  /** Full Arduino .ino with `nexora:managed` region sentinels. */
-  source: string;
-  /** PlatformIO board-profile id (see listBoards). */
-  board: string;
-  /** 'managed' = generator maintains regions | 'custom' = user owns whole file. */
-  mode: 'managed' | 'custom';
-  /** Ids of the managed regions in `source` (used to mark them read-only). */
-  managed_regions: string[];
-};
+// ── Boards ────────────────────────────────────────────────────────────────────
 
 export type BoardInfo = {
   id: string;
@@ -416,32 +405,14 @@ export type BoardInfo = {
   defaultLedPin: number;
 };
 
-/** Fetch a device's editable firmware source (server seeds one on first read). */
-export const getSketch = async (deviceId: string): Promise<DeviceSketch> => {
-  const res = await api.get(`/devices/${deviceId}/sketch`);
-  return res.data;
+/** Which board a device is: picks the firmware image its updates send. */
+export const getDeviceBoard = async (deviceId: string): Promise<string> => {
+  const res = await api.get(`/devices/${deviceId}/board`);
+  return res.data.board;
 };
 
-/** Save user-edited source (rejected if managed-region sentinels are unbalanced). */
-export const saveSketch = async (deviceId: string, source: string): Promise<void> => {
-  await api.put(`/devices/${deviceId}/sketch`, { source });
-};
-
-/** Merge current component regions into the stored source without saving.
- *  `kept`: managed regions left as the user hand-edited them (not regenerated). */
-export const mergeSketchPreview = async (
-  deviceId: string,
-): Promise<{ source: string; changed: boolean; kept?: string[] }> => {
-  const res = await api.post(`/devices/${deviceId}/sketch/merge-preview`, {});
-  return res.data;
-};
-
-/** Set the device's board and/or merge mode. */
-export const setSketchSettings = async (
-  deviceId: string,
-  settings: { board?: string; mode?: 'managed' | 'custom' },
-): Promise<void> => {
-  await api.post(`/devices/${deviceId}/sketch/settings`, settings);
+export const setDeviceBoard = async (deviceId: string, board: string): Promise<void> => {
+  await api.put(`/devices/${deviceId}/board`, { board });
 };
 
 /** The supported board registry for UI selectors. */

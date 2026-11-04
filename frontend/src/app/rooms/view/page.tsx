@@ -1338,7 +1338,7 @@ function RoomPageContent() {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
         <div>
           <div style={{ fontSize: isWide ? 18 : 16, fontWeight: 600, color: '#fff' }}>Assigned devices</div>
-          <div style={{ fontSize: 13, color: '#85818e', marginTop: 3 }}>ESP32 devices in this room. Open one to see its status, firmware code and updates.</div>
+          <div style={{ fontSize: 13, color: '#85818e', marginTop: 3 }}>ESP32 devices in this room. Open one to see its status, firmware and updates.</div>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           {roomDevices.length > 0 && (

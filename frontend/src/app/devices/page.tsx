@@ -213,7 +213,7 @@ export default function DevicesPage() {
       if (user.mqtt_port) await session.write(MPRT_CHAR, String(user.mqtt_port), true);
       await session.write(CMIT_CHAR, '1', true);
       setProvPhase('done');
-      // Kick off a firmware build so the freshly provisioned device gets its sketch.
+      // Send the freshly provisioned device its settings (and firmware, if needed).
       setProvFwStatus('building');
       buildFirmware(provDevice.id, {})
         .then(r => setProvBuildId(r.build_id))

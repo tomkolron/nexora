@@ -211,7 +211,8 @@ pub fn record_report(
         // A device that applied an update and then comes back on the version it
         // had before was rolled back by the bootloader (the new image didn't
         // confirm itself healthy). Builds stamp their version into the image
-        // (sketch::stamp_version), so a good update reports the target instead.
+        // (the rendered sketch, or NEXORA_FW_VERSION in a generic image), so a
+        // good update reports the target instead.
         // Record the rollback so the build isn't pushed again automatically.
         let before = get_device_firmware(conn, device_id)?;
         let rolled_back_from = before.as_ref().and_then(|f| {
@@ -304,91 +305,19 @@ pub fn get_sketch(
     device_sketch::table.find(device_id).first(conn).optional()
 }
 
-/// Insert or replace the stored sketch for a device.
-pub fn upsert_sketch(
-    conn: &mut SqliteConnection,
-    device_id: &str,
-    board: &str,
-    source: &str,
-    mode: &str,
-) -> QueryResult<DeviceSketch> {
-    diesel::replace_into(device_sketch::table)
+/// Records which board a device is (kept in its `device_sketch` row, which
+/// once also held its editable source).
+pub fn set_board(conn: &mut SqliteConnection, device_id: &str, board: &str) -> QueryResult<()> {
+    diesel::insert_into(device_sketch::table)
         .values(NewDeviceSketch {
             device_id: device_id.to_string(),
             board: board.to_string(),
-            source: source.to_string(),
-            mode: mode.to_string(),
+            source: String::new(),
+            mode: "managed".to_string(),
         })
+        .on_conflict(device_sketch::device_id)
+        .do_update()
+        .set((device_sketch::board.eq(board), device_sketch::updated_at.eq(Utc::now().naive_utc())))
         .execute(conn)?;
-    device_sketch::table.find(device_id).first(conn)
-}
-
-/// The stored sketch's region baseline (`regions::Baseline`); None for a
-/// sketch saved before baselines.
-pub fn sketch_base(sketch: &DeviceSketch) -> Option<super::regions::Baseline> {
-    sketch.base_hash.as_deref().and_then(|b| serde_json::from_str(b).ok())
-}
-
-/// [`upsert_sketch`] with its region baseline (the upsert alone clears it).
-pub fn save_sketch(
-    conn: &mut SqliteConnection,
-    device_id: &str,
-    board: &str,
-    source: &str,
-    mode: &str,
-    base: &super::regions::Baseline,
-) -> QueryResult<DeviceSketch> {
-    upsert_sketch(conn, device_id, board, source, mode)?;
-    set_sketch_base_hash(conn, device_id, &serde_json::to_string(base).unwrap_or_default())?;
-    device_sketch::table.find(device_id).first(conn)
-}
-
-/// Update only the source (used when merging component regions / saving edits).
-pub fn set_sketch_source(
-    conn: &mut SqliteConnection,
-    device_id: &str,
-    source: &str,
-) -> QueryResult<usize> {
-    diesel::update(device_sketch::table.find(device_id))
-        .set((
-            device_sketch::source.eq(source),
-            device_sketch::updated_at.eq(Utc::now().naive_utc()),
-        ))
-        .execute(conn)
-}
-
-pub fn set_sketch_board(
-    conn: &mut SqliteConnection,
-    device_id: &str,
-    board: &str,
-) -> QueryResult<usize> {
-    diesel::update(device_sketch::table.find(device_id))
-        .set((
-            device_sketch::board.eq(board),
-            device_sketch::updated_at.eq(Utc::now().naive_utc()),
-        ))
-        .execute(conn)
-}
-
-pub fn set_sketch_mode(
-    conn: &mut SqliteConnection,
-    device_id: &str,
-    mode: &str,
-) -> QueryResult<usize> {
-    diesel::update(device_sketch::table.find(device_id))
-        .set((
-            device_sketch::mode.eq(mode),
-            device_sketch::updated_at.eq(Utc::now().naive_utc()),
-        ))
-        .execute(conn)
-}
-
-pub fn set_sketch_base_hash(
-    conn: &mut SqliteConnection,
-    device_id: &str,
-    base_hash: &str,
-) -> QueryResult<usize> {
-    diesel::update(device_sketch::table.find(device_id))
-        .set(device_sketch::base_hash.eq(base_hash))
-        .execute(conn)
+    Ok(())
 }

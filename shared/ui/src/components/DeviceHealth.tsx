@@ -111,7 +111,7 @@ function FixButton({ action, target, onChanged }: { action: HealthAction; target
       case 'reconnect_integration': router.push('/integrations'); return;
       // The firmware tab builds, sends and shows progress; re-sending the last
       // build blindly would just fail the same way with no feedback.
-      case 'update_firmware': router.push(`/devices/view?id=${encodeURIComponent(target)}&tab=code`); return;
+      case 'update_firmware': router.push(`/devices/view?id=${encodeURIComponent(target)}`); return;
     }
     setState({ busy: true });
     try {

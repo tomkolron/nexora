@@ -248,7 +248,7 @@ async fn fingerprint<S: Svc<B>, B: MessageBody>(app: &S, w: &World) -> String {
         format!("/integrations/{}/devices", w.integration),
         format!("/devices/{}/readings?topic=temp", w.device),
         format!("/devices/{}/ota", w.device),
-        format!("/devices/{}/sketch", w.device),
+        format!("/devices/{}/board", w.device),
         "/automations".to_string(),
         "/automations/settings".to_string(),
         "/presence/people".to_string(),
@@ -524,29 +524,16 @@ static ROUTES: &[Route] = &[
     ),
     r!(
         "GET",
-        "/devices/{id}/sketch",
-        "/devices/{device}/sketch",
+        "/devices/{id}/board",
+        "/devices/{device}/board",
         Authed
     ),
     r!(
         "PUT",
-        "/devices/{id}/sketch",
-        "/devices/{device}/sketch",
+        "/devices/{id}/board",
+        "/devices/{device}/board",
         Authed,
-        || json!({"source": "// edited"})
-    ),
-    r!(
-        "POST",
-        "/devices/{id}/sketch/merge-preview",
-        "/devices/{device}/sketch/merge-preview",
-        Authed
-    ),
-    r!(
-        "POST",
-        "/devices/{id}/sketch/settings",
-        "/devices/{device}/sketch/settings",
-        Authed,
-        || json!({})
+        || json!({"board": "c3_supermini"})
     ),
     r!(
         "GET",
@@ -878,7 +865,7 @@ async fn cookie_and_bearer_sessions_are_equivalent() {
 }
 
 /// A device can't be attached to someone else's room. Before the fix this
-/// let B render A's room into B's own firmware sketch, and left a foreign
+/// let B render A's room into B's own firmware, and left a foreign
 /// key that stopped A from ever deleting the room.
 #[actix_web::test]
 async fn a_device_cannot_join_another_users_room() {
@@ -915,19 +902,9 @@ async fn a_device_cannot_join_another_users_room() {
     .await;
     assert_eq!(status, 404);
 
-    let (status, sketch) = send(
-        &app,
-        "GET",
-        &format!("/devices/{spy}/sketch"),
-        As::Bearer(&w.b),
-        None,
-    )
-    .await;
-    assert_eq!(status, 200);
-    assert!(
-        !sketch.to_string().contains("A-lamp"),
-        "B's sketch contains A's component"
-    );
+    // What B's device would be sent: none of A's components.
+    let settings = nexora::ota::web::device_settings(&mut ctx.conn(), &w.b.id, spy).unwrap();
+    assert_eq!(settings["components"], json!([]), "B's device gets A's components: {settings}");
 
     let (status, _) = send(
         &app,

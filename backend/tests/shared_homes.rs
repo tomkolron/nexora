@@ -709,24 +709,14 @@ async fn firmware_carries_the_devices_own_login_never_its_secrets() {
     join(&app, &owner, &admin, "admin", json!([])).await;
     let living = room(&app, &owner, "Living").await;
     let esp = device(&app, &admin, &living, "ESP").await;
-    let sketch_url = format!("/devices/{esp}/sketch");
-    let (status, sketch) = send(&app, "GET", &sketch_url, As::Bearer(&admin), None).await;
-    assert_eq!(status, 200, "{sketch}");
-    let source = sketch["source"].as_str().unwrap().to_string();
-    assert!(source.contains(&format!("{}.{esp}", owner.id)), "the device's own login");
-    assert!(source.contains(".mqttSecret = \"***\""), "{source}");
-    assert!(source.contains(".lanKey     = \"***\""), "{source}");
-    let text = sketch.to_string();
-    assert!(!text.contains(&owner.mqtt_secret), "never the owner's password");
-    assert!(!text.contains(&admin.mqtt_secret));
+    // What the device is sent carries no login at all: it has its own from setup.
+    let settings = nexora::ota::web::device_settings(&mut ctx.conn(), &owner.id, &esp).unwrap().to_string();
+    assert!(!settings.contains(&owner.mqtt_secret), "never the owner's password");
+    assert!(!settings.contains(&admin.mqtt_secret));
     let (status, login) = send(&app, "POST", &format!("/devices/{esp}/login"), As::Bearer(&admin), None).await;
     assert_eq!(status, 200, "{login}");
     let (secret, lan_key) = (login["secret"].as_str().unwrap(), login["lan_key"].as_str().unwrap());
-    for who in [&owner, &admin] {
-        let (_, s) = send(&app, "GET", &sketch_url, As::Bearer(who), None).await;
-        let s = s.to_string();
-        assert!(!s.contains(secret) && !s.contains(lan_key), "not even for the owner");
-    }
+    assert!(!settings.contains(secret) && !settings.contains(lan_key));
     // The LAN key is the owner's apps' only.
     let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&admin), None).await;
     assert_eq!(me["home"]["lan_keys"], Value::Null);
@@ -735,23 +725,9 @@ async fn firmware_carries_the_devices_own_login_never_its_secrets() {
     let (_, me) = send(&app, "GET", "/users/me", As::Bearer(&owner), None).await;
     assert_eq!(me["home"]["lan_keys"][&esp], login["lan_key"]);
 
-    // Secrets pasted into the editor are masked before they're stored.
-    let pasted = source
-        .replacen("\"***\"", &format!("\"{secret}\""), 1)
-        .replacen("\"***\"", &format!("\"{lan_key}\""), 1);
-    assert!(pasted.contains(secret) && pasted.contains(lan_key));
-    let body = json!({ "source": pasted });
-    assert_eq!(send(&app, "PUT", &sketch_url, As::Bearer(&admin), Some(&body)).await.0, 200);
-    let (_, stored) = send(&app, "GET", &sketch_url, As::Bearer(&owner), None).await;
-    let stored = stored.to_string();
-    assert!(!stored.contains(secret) && !stored.contains(lan_key), "{stored}");
-    let (_, preview) = send(&app, "POST", &format!("{sketch_url}/merge-preview"), As::Bearer(&admin), None).await;
-    let preview = preview.to_string();
-    assert!(!preview.contains(secret) && !preview.contains(lan_key), "{preview}");
-
     let member = ctx.user("max");
     join(&app, &owner, &member, "member", json!([])).await;
-    assert_eq!(send(&app, "GET", &format!("/devices/{esp}/sketch"), As::Bearer(&member), None).await.0, 403);
+    assert_eq!(send(&app, "GET", &format!("/devices/{esp}/board"), As::Bearer(&member), None).await.0, 403);
     assert_eq!(send(&app, "POST", &format!("/devices/{esp}/login"), As::Bearer(&member), None).await.0, 403);
 }
 
@@ -950,7 +926,8 @@ async fn devices_still_on_the_owners_login_are_moved_once() {
     let conn = &mut ctx.conn();
     assert!(!migrate::due(conn, &owner.id, &esp).unwrap(), "no firmware of ours on it: left alone");
     assert!(!migrate::due(conn, &owner.id, "the-app").unwrap(), "the owner's app isn't a device");
-    assert_eq!(send(&app, "GET", &format!("/devices/{esp}/sketch"), As::Bearer(&owner), None).await.0, 200);
+    let image = json!(format!("{IMAGE_PREFIX}v1"));
+    assert_eq!(send(&app, "POST", &format!("/devices/{esp}/ota/upload"), As::Bearer(&owner), Some(&image)).await.0, 200);
     assert!(migrate::due(conn, &owner.id, &esp).unwrap());
     assert!(!migrate::due(conn, &owner.id, &esp).unwrap(), "one try per few hours, not per reconnect");
     let other = ctx.user("eve");

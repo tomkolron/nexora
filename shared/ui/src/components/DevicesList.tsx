@@ -1,7 +1,7 @@
 'use client';
 // The ESP32 controllers on the Devices page: a table when the column is wide
 // enough (device, status, signal, firmware, uptime), stacked cards below that.
-// Each row has an update button (the device's code tab) and a ⋯ menu.
+// Each row has an update button (the device's page) and a ⋯ menu.
 
 import NextLink from 'next/link';
 import { WifiOff } from 'lucide-react';
@@ -68,7 +68,7 @@ function Actions({ row, menu, wide }: { row: DeviceRow; menu: MenuItem[]; wide: 
   const [open, setOpen] = usePopover(`device:${row.device.id}`);
   return (
     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 0, position: 'relative' }}>
-      <IconButton icon={UpdateIcon} label={`Update ${row.device.name}`} size={32} href={`/devices/view?id=${row.device.id}&tab=code`} />
+      <IconButton icon={UpdateIcon} label={`Update ${row.device.name}`} size={32} href={`/devices/view?id=${row.device.id}`} />
       <IconButton icon={MoreIcon} label={`${row.device.name} actions`} size={32} pressed={open} onClick={() => setOpen(!open)} />
       <HomeMenu open={open} onClose={() => setOpen(false)} items={menu} wide={wide} title={wide ? undefined : row.device.name} />
     </div>

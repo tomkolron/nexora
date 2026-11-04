@@ -400,11 +400,12 @@ async fn its_owner_can_build_a_units_firmware_and_it_stays_pinned() {
     .await;
     let (_, added) = claim(&app, &ann, json!({"code": body["code"], "room_name": "Hall"})).await;
     let device = added["device"]["id"].as_str().unwrap();
-    let (status, sketch) = send(&app, "GET", &format!("/devices/{device}/sketch"), As::Bearer(&ann), None).await;
-    assert_eq!(status, 200, "{sketch}");
-    let source = sketch["source"].as_str().unwrap_or_default().to_string();
-    let text = if source.is_empty() { sketch.to_string() } else { source };
-    assert!(text.contains("nexora_roots.h") && text.contains("NEXORA_ROOT_CAS"), "pinned roots");
-    assert!(text.contains(".statusLedPin = 3") && text.contains(".statusLedActiveLow = false"), "its LED");
-    assert_eq!(sketch["board"], "c3_supermini", "its board");
+    // Its LED goes out with its settings (the generic image pins our roots,
+    // like its factory firmware did).
+    let home = ann.id.clone();
+    let settings = nexora::ota::web::device_settings(&mut ctx.conn(), &home, device).unwrap();
+    assert_eq!((settings["statusLedPin"].clone(), settings["statusLedActiveLow"].clone()), (json!(3), json!(false)), "its LED");
+    let (status, board) = send(&app, "GET", &format!("/devices/{device}/board"), As::Bearer(&ann), None).await;
+    assert_eq!(status, 200, "{board}");
+    assert_eq!(board["board"], "c3_supermini", "its board");
 }

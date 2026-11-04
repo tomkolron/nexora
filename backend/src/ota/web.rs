@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use super::db;
-use super::regions;
 use super::sketch;
 use super::state;
 use super::workspace;
@@ -16,7 +15,6 @@ use crate::db::{DbPool, db_conn};
 use crate::templates::db::{get_managed_device, list_components, list_devices_for_template};
 use crate::templates::models::{ManagedDevice, TemplateComponent};
 use crate::tokens::{create_download_token, verify_download_token};
-use crate::users::models::User;
 use crate::homes::require_home;
 
 // Serialise concurrent firmware builds: only one pio invocation may write to the
@@ -80,19 +78,6 @@ pub struct BuildBody {
     /// the new login compiled in. Never from a client.
     #[serde(skip)]
     pub force_compile: bool,
-}
-
-/// The home owner's account (firmware always carries the owner's MQTT login).
-macro_rules! owner_of {
-    ($home:expr, $conn:expr) => {
-        match $home.owner($conn) {
-            Ok(o) => o,
-            Err(e) => {
-                log::error!("[ota] home owner lookup failed: {e}");
-                return HttpResponse::InternalServerError().finish();
-            }
-        }
-    };
 }
 
 fn build_config_json(
@@ -301,16 +286,6 @@ fn unit_or_none(conn: &mut diesel::SqliteConnection, device_id: &str) -> Option<
         .flatten()
 }
 
-fn current_cfg(
-    conn: &mut diesel::SqliteConnection,
-    user: &User,
-    device: &ManagedDevice,
-    device_id: &str,
-) -> Value {
-    let components = device_components(conn, device, device_id, &user.id);
-    let unit = unit_or_none(conn, device_id);
-    build_config_json(&login_or_blank(conn, &user.id, device_id), unit.as_ref(), device, &components, "", "", "0.0.0")
-}
 
 pub async fn build_firmware_api(
     pool: web::Data<DbPool>,
@@ -397,82 +372,28 @@ pub async fn start_build(
         // active-low, a part added or removed), or a change made in the
         // component editor would never reach the device; hand-edited regions
         // and all the user's own code are compiled exactly as saved.
-        let stored = db::get_sketch(conn, &device_id).ok().flatten();
-        // A unit we sold starts out on its own board.
-        let board_id = stored
-            .as_ref()
-            .map(|s| s.board.clone())
-            .or_else(|| unit.as_ref().map(|u| u.board.clone()))
-            .unwrap_or_else(|| boards::default_id().to_string());
-        let mode = stored
-            .as_ref()
-            .map(|s| s.mode.clone())
-            .unwrap_or_else(|| "managed".to_string());
-
-        let generated = sketch::generate_regions(&cfg);
+        let board_id = device_board(conn, &device_id);
 
         // The generic image for the board, with the settings over MQTT, unless
-        // this device needs something only a compile can give it: code its
-        // owner wrote or edited, or its own login (a pending move off the
-        // owner's). Those still compile until the sketch editor goes.
-        let hand_written = match &stored {
-            Some(s) if s.mode == "managed" => {
-                let base = db::sketch_base(s);
-                !regions::sync_tracked(&s.source, &generated, sketch::is_structural, base.as_ref()).kept.is_empty()
-            }
-            Some(_) => true,
-            None => false,
-        };
+        // this device needs its own login compiled in (a pending move off the
+        // owner's), or there is no image for its board yet.
         let moving_login = crate::devices::migrate::pending(conn, &device_id).unwrap_or(true);
-        if !body.force_compile && !hand_written && !moving_login && generic_fits_server() {
+        if !body.force_compile && !moving_login && generic_fits_server() {
             if let Some(image) = super::release::for_board(&board_id) {
                 return deliver_generic(conn, mqtt.get_ref(), &home_id, &device_id, &board_id, &cfg, image, body.deploy).await;
             }
             log::info!("[ota] build device={device_id}: no generic image for board {board_id}; compiling");
         }
 
-        let source = match stored {
-            Some(s) if s.mode == "managed" => {
-                let base = db::sketch_base(&s);
-                let synced = regions::sync_tracked(&s.source, &generated, sketch::is_structural, base.as_ref());
-                if !synced.kept.is_empty() {
-                    log::info!("[ota] build device={device_id}: kept hand-edited regions {:?}", synced.kept);
-                }
-                if synced.source != s.source || base.as_ref() != Some(&synced.base) {
-                    db::save_sketch(conn, &device_id, &board_id, &sketch::masked(&synced.source), &mode, &synced.base).ok();
-                }
-                synced.source
-            }
-            Some(s) => s.source,
-            None => {
-                let seeded = sketch::render(&cfg);
-                db::save_sketch(conn, &device_id, &board_id, &seeded, "managed", &regions::baseline(&generated)).ok();
-                seeded
-            }
-        };
-        // Always the current login: a sketch saved before device logins
-        // carries the owner's, which must not ship again.
-        let source = regions::replace_region(&source, "identity", &sketch::identity_block(&cfg));
-        // The image has to report this build's version, or a successful update
-        // looks like a rollback (see db::record_report).
-        let source = match sketch::stamp_version(&source, &version) {
-            Some(s) => s,
-            None => {
-                log::warn!(
-                    "[ota] build device={device_id}: sketch has no identity .fwVersion; \
-                     v{version} won't be reported by the device"
-                );
-                source
-            }
-        };
-        // The only place the real secrets go in: the copy handed to the
-        // compiler, never stored or sent back. The identity region was just
-        // regenerated, so both lines are there.
+        // Compiled from the components alone: there is no hand-written code
+        // any more. The only place the real secrets go in is this copy, handed
+        // to the compiler, never stored or sent back.
+        let source = sketch::render(&cfg);
         let source = sketch::with_secrets(&source, [&login.secret, &login.lan_key]).unwrap_or(source);
         let board = boards::resolve(Some(&board_id));
         let (benv, board_key) = (board.pio_env.clone(), board.id.clone());
         log::info!(
-            "[ota] build queued device={device_id} version={version} board={board_id} env={benv} mode={mode} components={comp_count}"
+            "[ota] build queued device={device_id} version={version} board={board_id} env={benv} components={comp_count}"
         );
 
         // One build or update per device at a time, whichever client starts it:
@@ -1311,7 +1232,7 @@ pub async fn download_firmware_api(
     }
 }
 
-// ── Editable sketch API ────────────────────────────────────────────────────────
+// ── Board ──────────────────────────────────────────────────────────────────────
 
 fn board_json(b: &Board) -> Value {
     json!({
@@ -1320,12 +1241,18 @@ fn board_json(b: &Board) -> Value {
     })
 }
 
-/// GET /devices/{id}/sketch — the device's editable source (seeded on first read).
-pub async fn get_sketch_api(
-    pool: web::Data<DbPool>,
-    path: web::Path<String>,
-    req: HttpRequest,
-) -> HttpResponse {
+/// The board a device is on: chosen in the app, else a sold unit's own,
+/// else the default. It picks the generic image an update sends.
+fn device_board(conn: &mut diesel::SqliteConnection, device_id: &str) -> String {
+    db::get_sketch(conn, device_id)
+        .ok()
+        .flatten()
+        .map(|s| s.board)
+        .unwrap_or_else(|| default_board(conn, device_id))
+}
+
+/// GET /devices/{id}/board
+pub async fn get_board_api(pool: web::Data<DbPool>, path: web::Path<String>, req: HttpRequest) -> HttpResponse {
     let device_id = path.into_inner();
     let conn = &mut db_conn!(pool);
     let home = match require_home(&req, conn) {
@@ -1335,55 +1262,21 @@ pub async fn get_sketch_api(
     if let Err(r) = home.require_manage() {
         return r;
     }
-    let device = match get_managed_device(conn, &device_id, &home.home_id) {
-        Ok(Some(d)) => d,
-        Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
-        Err(e) => {
-            log::error!("{e}");
-            return HttpResponse::InternalServerError().finish();
-        }
-    };
-
-    let sketch = match db::get_sketch(conn, &device_id) {
-        Ok(Some(s)) => s,
-        Ok(None) => {
-            // Seed a fresh managed sketch from the current components.
-            let owner = owner_of!(home, conn);
-            let cfg = current_cfg(conn, &owner, &device, &device_id);
-            let source = sketch::render(&cfg);
-            let base = regions::baseline(&sketch::generate_regions(&cfg));
-            let board = default_board(conn, &device_id);
-            match db::save_sketch(conn, &device_id, &board, &source, "managed", &base) {
-                Ok(s) => s,
-                Err(e) => {
-                    log::error!("[ota] seed sketch: {e}");
-                    return HttpResponse::InternalServerError().finish();
-                }
-            }
-        }
-        Err(e) => {
-            log::error!("{e}");
-            return HttpResponse::InternalServerError().finish();
-        }
-    };
-
-    HttpResponse::Ok().json(json!({
-        "source": sketch::masked(&sketch.source),
-        "board": sketch.board,
-        "mode": sketch.mode,
-        "managed_regions": regions::managed_ids(&sketch.source),
-    }))
+    if get_managed_device(conn, &device_id, &home.home_id).ok().flatten().is_none() {
+        return HttpResponse::NotFound().json(json!({"error": "device not found"}));
+    }
+    HttpResponse::Ok().json(json!({ "board": device_board(conn, &device_id) }))
 }
 
 #[derive(Deserialize)]
-pub struct SaveSketchBody {
-    pub source: String,
+pub struct BoardBody {
+    pub board: String,
 }
 
-/// PUT /devices/{id}/sketch — save user-edited source.
-pub async fn save_sketch_api(
+/// PUT /devices/{id}/board — which board the device is, for its next update.
+pub async fn set_board_api(
     pool: web::Data<DbPool>,
-    body: web::Json<SaveSketchBody>,
+    body: web::Json<BoardBody>,
     path: web::Path<String>,
     req: HttpRequest,
 ) -> HttpResponse {
@@ -1396,128 +1289,29 @@ pub async fn save_sketch_api(
     if let Err(r) = home.require_manage() {
         return r;
     }
-    let Some(device) = get_managed_device(conn, &device_id, &home.home_id).ok().flatten() else {
+    if get_managed_device(conn, &device_id, &home.home_id).ok().flatten().is_none() {
         return HttpResponse::NotFound().json(json!({"error": "device not found"}));
-    };
-    if let Err(e) = regions::validate_balanced(&body.source) {
-        return HttpResponse::BadRequest().json(json!({"error": e}));
     }
-    // Preserve the existing board/mode; only the source changes.
-    let stored = db::get_sketch(conn, &device_id).ok().flatten();
-    let (board, mode) = stored
-        .as_ref()
-        .map(|s| (s.board.clone(), s.mode.clone()))
-        .unwrap_or_else(|| (default_board(conn, &device_id), "managed".to_string()));
-    // Regions the user changed by hand are theirs from now on; ones in step
-    // with their components keep following them (see the build).
-    let owner = owner_of!(home, conn);
-    let generated = sketch::generate_regions(&current_cfg(conn, &owner, &device, &device_id));
-    // Whatever the editor sent (a pasted secret, say), the stored copy is masked.
-    let source = sketch::masked(&body.source);
-    let base = regions::baseline_after_save(
-        stored.as_ref().map_or("", |s| s.source.as_str()),
-        &source,
-        &generated,
-        stored.as_ref().and_then(db::sketch_base).as_ref(),
-    );
-    match db::save_sketch(conn, &device_id, &board, &source, &mode, &base) {
-        Ok(_) => HttpResponse::Ok().json(json!({"ok": true})),
+    if boards::get(&body.board).is_none() {
+        return HttpResponse::BadRequest().json(json!({"error": "unknown board"}));
+    }
+    match db::set_board(conn, &device_id, &body.board) {
+        Ok(()) => HttpResponse::Ok().json(json!({ "board": body.board })),
         Err(e) => {
-            log::error!("[ota] save sketch: {e}");
+            log::error!("[ota] set board device={device_id}: {e}");
             HttpResponse::InternalServerError().finish()
         }
     }
 }
 
-/// POST /devices/{id}/sketch/merge-preview — merge current component regions into
-/// the stored source and return the result WITHOUT saving (editor "sync" preview).
-pub async fn merge_preview_api(
-    pool: web::Data<DbPool>,
-    path: web::Path<String>,
-    req: HttpRequest,
-) -> HttpResponse {
-    let device_id = path.into_inner();
-    let conn = &mut db_conn!(pool);
-    let home = match require_home(&req, conn) {
-        Ok(h) => h,
-        Err(r) => return r,
-    };
-    if let Err(r) = home.require_manage() {
-        return r;
-    }
-    let device = match get_managed_device(conn, &device_id, &home.home_id) {
-        Ok(Some(d)) => d,
-        Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
-        Err(e) => {
-            log::error!("{e}");
-            return HttpResponse::InternalServerError().finish();
-        }
-    };
-    let owner = owner_of!(home, conn);
-    let cfg = current_cfg(conn, &owner, &device, &device_id);
-    let stored = db::get_sketch(conn, &device_id).ok().flatten();
-    let current = stored.as_ref().map_or_else(|| sketch::render(&cfg), |s| sketch::masked(&s.source));
-    let synced = regions::sync_tracked(
-        &current,
-        &sketch::generate_regions(&cfg),
-        sketch::is_structural,
-        stored.as_ref().and_then(db::sketch_base).as_ref(),
-    );
-    // `kept`: regions left as the user edited them instead of regenerated.
-    HttpResponse::Ok().json(json!({ "source": synced.source, "changed": synced.source != current, "kept": synced.kept }))
-}
-
-#[derive(Deserialize)]
-pub struct SketchSettingsBody {
-    pub board: Option<String>,
-    pub mode: Option<String>,
-}
-
-/// POST /devices/{id}/sketch/settings — set board and/or merge mode.
-pub async fn sketch_settings_api(
-    pool: web::Data<DbPool>,
-    body: web::Json<SketchSettingsBody>,
-    path: web::Path<String>,
-    req: HttpRequest,
-) -> HttpResponse {
-    let device_id = path.into_inner();
-    let conn = &mut db_conn!(pool);
-    let home = match require_home(&req, conn) {
-        Ok(h) => h,
-        Err(r) => return r,
-    };
-    if let Err(r) = home.require_manage() {
-        return r;
-    }
-    let device = match get_managed_device(conn, &device_id, &home.home_id) {
-        Ok(Some(d)) => d,
-        Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
-        Err(e) => {
-            log::error!("{e}");
-            return HttpResponse::InternalServerError().finish();
-        }
-    };
-    // Ensure a row exists to update.
-    if db::get_sketch(conn, &device_id).ok().flatten().is_none() {
-        let owner = owner_of!(home, conn);
-        let cfg = current_cfg(conn, &owner, &device, &device_id);
-        let board = default_board(conn, &device_id);
-        let base = regions::baseline(&sketch::generate_regions(&cfg));
-        db::save_sketch(conn, &device_id, &board, &sketch::render(&cfg), "managed", &base).ok();
-    }
-    if let Some(board) = &body.board {
-        if boards::get(board).is_none() {
-            return HttpResponse::BadRequest().json(json!({"error": "unknown board"}));
-        }
-        db::set_sketch_board(conn, &device_id, board).ok();
-    }
-    if let Some(mode) = &body.mode {
-        if mode != "managed" && mode != "custom" {
-            return HttpResponse::BadRequest().json(json!({"error": "mode must be managed|custom"}));
-        }
-        db::set_sketch_mode(conn, &device_id, mode).ok();
-    }
-    HttpResponse::Ok().json(json!({"ok": true}))
+/// The settings document an update sends `device_id` (ota::settings), with
+/// the home's current components. None if the device isn't in `home_id`.
+pub fn device_settings(conn: &mut diesel::SqliteConnection, home_id: &str, device_id: &str) -> Option<Value> {
+    let device = get_managed_device(conn, device_id, home_id).ok().flatten()?;
+    let components = device_components(conn, &device, device_id, home_id);
+    let unit = unit_or_none(conn, device_id);
+    let cfg = build_config_json(&login_or_blank(conn, home_id, device_id), unit.as_ref(), &device, &components, "", "", "0.0.0");
+    Some(super::settings::document(&cfg))
 }
 
 /// GET /boards — the supported board registry for UI selectors.
