@@ -524,14 +524,15 @@ export default function DevicesPage() {
             {confirmAction.type === 'decommission' ? (
               <>
                 <span style={{ color: '#f4f2f8', fontWeight: 600 }}>{confirmAction.device.name}</span> will be
-                detached from its room and its stored WiFi + MQTT credentials erased. The device will restart
-                into BLE provisioning mode. If it&apos;s a Nexora product, it&apos;s released from your home so
-                someone else can set it up with its QR code.
+                detached from its room and its stored Wi‑Fi and login erased: it restarts into setup mode, right
+                away if it&apos;s online or the next time it connects. Then it can be set up again over Bluetooth, or
+                with its QR code if it&apos;s a Nexora product (which is released from your home).
               </>
             ) : (
               <>
                 <span style={{ color: '#f4f2f8', fontWeight: 600 }}>{confirmAction.device.name}</span> will be
-                permanently removed. This cannot be undone.
+                permanently removed, with its settings and history. This cannot be undone. Like decommissioning,
+                its stored Wi‑Fi and login are erased and it restarts into setup mode, so it can be set up again.
               </>
             )}
           </div>

@@ -60,7 +60,11 @@ pub async fn mqtt_auth_api(
                 }
                 HttpResponse::Ok().finish()
             }
-            _ => HttpResponse::Unauthorized().finish(),
+            // A removed device, coming for its wipe (its ACL allows nothing else).
+            _ => match login::check_retired(conn, &body.username, &body.password, clientid) {
+                Ok(true) => HttpResponse::Ok().finish(),
+                _ => HttpResponse::Unauthorized().finish(),
+            },
         };
     }
     // A device fetching new secrets with an older one.
@@ -129,6 +133,20 @@ pub async fn mqtt_acl_api(pool: web::Data<DbPool>, body: web::Json<MqttAclReques
     // A device's own login: its own topics and nothing else.
     if login::is_device(&body.username) {
         let conn = &mut db_conn!(pool);
+        match login::is_retired(conn, &body.username) {
+            Ok(true) => {
+                return if login::retired_acl(&body.username, body.clientid.as_deref(), &body.topic, body.acc.unwrap_or(1)) {
+                    HttpResponse::Ok().finish()
+                } else {
+                    HttpResponse::Unauthorized().finish()
+                };
+            }
+            Ok(false) => {}
+            Err(e) => {
+                log::error!("[mqtt] acl: retired login of {}: {e}", body.username);
+                return HttpResponse::Unauthorized().finish();
+            }
+        }
         let pending = match login::pending(conn, &body.username) {
             Ok(p) => p,
             Err(e) => {

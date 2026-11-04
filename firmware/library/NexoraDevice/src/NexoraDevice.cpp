@@ -766,6 +766,9 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
   if (suffix == "presence/now") { if (_presence) _presence->sweepNow(); return; }
   if (suffix == "keys/new") { if (msg.length() > 0) applyNewLogin(msg); return; }
   if (suffix == "nvs_clear") {
+    // Empty: the server clearing the retained wipe (the device was set up
+    // again). Only "1" means wipe.
+    if (msg.length() == 0) return;
     Serial.println("[nexora] nvs_clear received — erasing credentials and restarting");
     Preferences prefs;
     prefs.begin(NVS_NS, false);

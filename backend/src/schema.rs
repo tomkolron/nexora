@@ -385,6 +385,15 @@ diesel::table! {
 }
 
 diesel::table! {
+    retired_device_logins (device_id) {
+        device_id -> Text,
+        home_id -> Text,
+        secret -> Text,
+        retired_at -> Timestamp,
+    }
+}
+
+diesel::table! {
     device_units (serial) {
         serial -> Text,
         model -> Text,
@@ -439,6 +448,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     ota_events,
     presence_people,
     presence_scanners,
+    retired_device_logins,
     sensor_readings,
     sync_tombstones,
     template_components,

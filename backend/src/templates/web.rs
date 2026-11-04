@@ -588,6 +588,22 @@ pub async fn update_device_api(
     }
 }
 
+/// Takes a device out of its home, for decommissioning or deleting it: it's
+/// told to wipe its settings and go back into setup mode (a retained
+/// `nvs_clear` it can fetch with its retired login whenever it next connects,
+/// devices/login.rs), and a unit we sold is free to be claimed again. Call
+/// before the device row changes.
+async fn remove_device(conn: &mut diesel::SqliteConnection, mqtt: &AsyncClient, home_id: &str, device_id: &str) -> Result<(), diesel::result::Error> {
+    use crate::devices::login;
+    let expired = login::retire(conn, home_id, device_id)?;
+    mqtt.publish(login::nvs_clear_topic(home_id, device_id), QoS::AtLeastOnce, true, b"1".to_vec()).await.ok();
+    for (home, device) in expired {
+        login::clear_wipe(mqtt, &home, &device).await;
+    }
+    crate::products::db::release_device(conn, home_id, device_id)?;
+    Ok(())
+}
+
 pub async fn decommission_device_api(
     pool: web::Data<DbPool>,
     mqtt: web::Data<AsyncClient>,
@@ -612,24 +628,13 @@ pub async fn decommission_device_api(
             return HttpResponse::InternalServerError().finish();
         }
     };
-    // Publish nvs_clear so the device erases its NVS credentials and restarts.
-    let topic = format!("home/{}/devices/{}/nvs_clear", home.home_id, device.id);
-    mqtt.publish(&topic, QoS::AtLeastOnce, false, b"1")
-        .await
-        .ok();
+    if let Err(e) = remove_device(conn, mqtt.get_ref(), &home.home_id, &device.id).await {
+        log::error!("{e}");
+        return HttpResponse::InternalServerError().finish();
+    }
     match decommission_managed_device(conn, &device_id_str, &home.home_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {
-            // Its login ends with it (the wipe may not reach an offline device).
-            if let Err(e) = crate::devices::login::revoke(conn, &device_id_str) {
-                log::error!("{e}");
-                return HttpResponse::InternalServerError().finish();
-            }
-            // A unit we sold is free for its next owner once decommissioned.
-            if let Err(e) = crate::products::db::release_device(conn, &home.home_id, &device_id_str) {
-                log::error!("{e}");
-                return HttpResponse::InternalServerError().finish();
-            }
             publish_sync_available(mqtt.get_ref(), &home.home_id).await;
             HttpResponse::NoContent().finish()
         }
@@ -654,7 +659,24 @@ pub async fn delete_device_api(
     if let Err(r) = home.require_manage() {
         return r;
     }
-    match delete_managed_device(conn, &path.into_inner(), &home.home_id) {
+    let device_id = path.into_inner();
+    // Same as decommissioning first: the device wipes itself and a unit we sold
+    // can be claimed again (a deleted device was left logged in, holding its
+    // unit, with no way back to setup mode).
+    match get_managed_device(conn, &device_id, &home.home_id) {
+        Ok(Some(_)) => {
+            if let Err(e) = remove_device(conn, mqtt.get_ref(), &home.home_id, &device_id).await {
+                log::error!("{e}");
+                return HttpResponse::InternalServerError().finish();
+            }
+        }
+        Ok(None) => return HttpResponse::NotFound().finish(),
+        Err(e) => {
+            log::error!("{e}");
+            return HttpResponse::InternalServerError().finish();
+        }
+    }
+    match delete_managed_device(conn, &device_id, &home.home_id) {
         Ok(0) => HttpResponse::NotFound().finish(),
         Ok(_) => {
             publish_sync_available(mqtt.get_ref(), &home.home_id).await;
@@ -669,7 +691,12 @@ pub async fn delete_device_api(
 
 /// The device's own MQTT login and the home's LAN key, for setting it up over
 /// Bluetooth or USB. Owner and admins (they set devices up).
-pub async fn device_login_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+pub async fn device_login_api(
+    pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
+    req: HttpRequest,
+    path: web::Path<String>,
+) -> HttpResponse {
     let conn = &mut db_conn!(pool);
     let home = match require_home(&req, conn) {
         Ok(h) => h,
@@ -678,7 +705,17 @@ pub async fn device_login_api(pool: web::Data<DbPool>, req: HttpRequest, path: w
     if let Err(r) = home.require_manage() {
         return r;
     }
-    match crate::devices::login::for_device(conn, &home.home_id, &path.into_inner()) {
+    let device_id = path.into_inner();
+    // Set up again after being decommissioned: it mustn't fetch the old wipe.
+    match crate::devices::login::unretire(conn, &device_id) {
+        Ok(true) => crate::devices::login::clear_wipe(mqtt.get_ref(), &home.home_id, &device_id).await,
+        Ok(false) => {}
+        Err(e) => {
+            log::error!("{e}");
+            return HttpResponse::InternalServerError().finish();
+        }
+    }
+    match crate::devices::login::for_device(conn, &home.home_id, &device_id) {
         Ok(Some(l)) => HttpResponse::Ok().json(serde_json::json!({ "user": l.user, "secret": l.secret, "lan_key": l.lan_key })),
         Ok(None) => HttpResponse::NotFound().finish(),
         Err(e) => {
