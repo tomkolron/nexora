@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Checks that a real device refuses OTA updates that aren't signed by the
+server, against the local dev stack (scripts/start_dev).
+
+    scripts/ota-signature-check <device-id>
+
+The device must be online, running firmware built with signature checks
+(backend/src/ota/signing.rs, NexoraOTA.cpp). It sends the device four OTA
+commands straight over MQTT, as an attacker on the broker could:
+
+  1. unsigned                      -> must fail with "bad signature"
+  2. signed with another key       -> must fail with "bad signature"
+  3. signed, then the size changed -> must fail with "bad signature"
+  4. signed with the dev key       -> must be accepted (it starts downloading)
+
+Every URL points at firmware that doesn't exist, so even an accepted command
+installs nothing: the download fails and the device keeps running.
+Development only: it signs with secrets/development.env's key.
+"""
+import base64, json, os, subprocess, sys, tempfile, threading, time
+
+BROKER = "nexora-mosquitto-1"
+BACKEND = "nexora-backend-1"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PKCS8_ED25519_PREFIX = bytes.fromhex("302e020100300506032b657004220420")
+
+
+def dev_secret(name):
+    out = subprocess.run(
+        ["sops", "-d", "--extract", f'["{name}"]', os.path.join(ROOT, "secrets/development.env")],
+        capture_output=True, text=True, check=True,
+    )
+    return out.stdout.strip()
+
+
+def mqtt(tool, *args, user, password, timeout=None):
+    cmd = ["docker", "exec", BROKER, tool, "-h", "localhost", "-u", user, "-P", password, *args]
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def sign(key_der, message):
+    with tempfile.TemporaryDirectory() as d:
+        k, m = os.path.join(d, "k.der"), os.path.join(d, "m")
+        with open(k, "wb") as f:
+            f.write(key_der)
+        with open(m, "wb") as f:
+            f.write(message.encode())
+        out = subprocess.run(
+            ["openssl", "pkeyutl", "-sign", "-inkey", k, "-keyform", "DER", "-rawin", "-in", m],
+            capture_output=True, check=True,
+        ).stdout
+    assert len(out) == 64, "openssl didn't make an Ed25519 signature"
+    return base64.b64encode(out).decode()
+
+
+def other_key():
+    return subprocess.run(
+        ["openssl", "genpkey", "-algorithm", "ed25519", "-outform", "DER"], capture_output=True, check=True,
+    ).stdout
+
+
+def canonical(m):
+    return f'{m["version"]}\n{m["url"]}\n{m["sha256"]}\n{m["size"]}\n{m["expires"]}'
+
+
+def main():
+    if len(sys.argv) != 2:
+        print(__doc__)
+        sys.exit(2)
+    device = sys.argv[1]
+    user, password = dev_secret("MQTT_USER"), dev_secret("MQTT_PASSWORD")
+    dev_key = PKCS8_ED25519_PREFIX + base64.b64decode(dev_secret("NEXORA_OTA_SIGNING_KEY"))
+
+    # Its home, from the firmware version it keeps retained on its own topic.
+    found = mqtt("mosquitto_sub", "-t", f"home/+/devices/{device}/fw", "-C", "1", "-W", "5", "-v",
+                 user=user, password=password)
+    if not found.stdout.strip():
+        sys.exit(f"Device {device} hasn't reported a firmware version: is it online on the dev stack?")
+    topic_fw, version = found.stdout.split(" ", 1)
+    home = topic_fw.split("/")[1]
+    print(f"Device {device} in home {home}, running {version.strip()}")
+    base = subprocess.run(["docker", "exec", BACKEND, "printenv", "NEXORA_FIRMWARE_BASE_URL"],
+                          capture_output=True, text=True).stdout.strip() or "http://127.0.0.1:8080"
+    cmd_topic = f"home/{home}/devices/{device}/ota/cmd"
+    status_topic = f"home/{home}/devices/{device}/ota/status"
+
+    def manifest(name):
+        return {
+            "build_id": f"sigcheck-{name}", "version": f"0.0.0-sigcheck-{name}",
+            "url": f"{base.rstrip('/')}/firmware/sigcheck-{name}/binary?token=none",
+            "sha256": "00" * 32, "size": 123456, "expires": int(time.time()) + 600,
+        }
+
+    cases = []
+    m = manifest("unsigned"); m["signature"] = ""
+    cases.append(("unsigned", m, False))
+    m = manifest("other-key"); m["signature"] = sign(other_key(), canonical(m))
+    cases.append(("signed with another key", m, False))
+    m = manifest("tampered"); m["signature"] = sign(dev_key, canonical(m)); m["size"] = 654321
+    cases.append(("signed, then tampered with", m, False))
+    m = manifest("valid"); m["signature"] = sign(dev_key, canonical(m))
+    cases.append(("signed with the server's key", m, True))
+
+    failures = 0
+    for name, body, should_accept in cases:
+        seen = []
+        def listen():
+            r = mqtt("mosquitto_sub", "-t", status_topic, "-W", "12", user=user, password=password, timeout=20)
+            seen.extend(l for l in r.stdout.splitlines() if l.strip())
+        t = threading.Thread(target=listen)
+        t.start()
+        time.sleep(1.5)  # subscribed before the command goes out
+        mqtt("mosquitto_pub", "-t", cmd_topic, "-q", "1", "-m", json.dumps(body), user=user, password=password)
+        t.join()
+        phases = [json.loads(l) for l in seen if l.startswith("{")]
+        rejected = any(p.get("phase") == "failed" and p.get("detail") == "bad signature" for p in phases)
+        started = any(p.get("phase") == "downloading" for p in phases)
+        ok = (started and not rejected) if should_accept else (rejected and not started)
+        failures += not ok
+        what = "accepted" if started else "refused (bad signature)" if rejected else "no answer"
+        print(f"{'PASS' if ok else 'FAIL'}  {name}: {what}")
+
+    if failures:
+        print(f"\n{failures} check(s) failed. A device that accepts forged commands is running firmware "
+              "without signature checks: update it to a build from this branch first.")
+        sys.exit(1)
+    print("\nThe device refuses updates the server didn't sign, and accepts the ones it did.")
+
+
+if __name__ == "__main__":
+    main()
