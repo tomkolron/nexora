@@ -40,8 +40,12 @@ RUN python3 -m venv /opt/pio && /opt/pio/bin/pip install --no-cache-dir platform
 
 WORKDIR /app
 COPY --from=builder /app/target/release/nexora ./nexora
+# The generic firmware images CI built (firmware:release), which devices are
+# updated with instead of compiling. Only a README when built without them.
+COPY firmware-release ./firmware-release
 
 ENV RUST_LOG=info \
-    NEXORA_PIO=/opt/pio/bin/pio
+    NEXORA_PIO=/opt/pio/bin/pio \
+    NEXORA_FIRMWARE_RELEASE_DIR=/app/firmware-release
 EXPOSE 8080
 CMD ["./nexora"]

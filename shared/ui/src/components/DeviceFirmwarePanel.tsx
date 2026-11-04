@@ -1,6 +1,6 @@
 'use client';
 
-// A device's firmware: editable sketch (with "Sync components"), Build & Update
+// A device's firmware: editable sketch (with "Sync components"), Update settings
 // over the air, and the live device log. Lives on the device page — it used to
 // be the room page's "ESP32 code" tab, which mixed per-device code into the
 // room's layout editor.
@@ -80,7 +80,7 @@ export default function DeviceFirmwarePanel({
       // Build result arrives via MQTT: home/{userId}/builds/{buildId}
       setOwnRun({ status: 'building', buildId: build_id });
     } catch (e) {
-      setOwnRun({ status: 'error', error: apiErrorMessage(e, 'Build failed') });
+      setOwnRun({ status: 'error', error: apiErrorMessage(e, 'Update failed') });
     }
   };
 
@@ -102,7 +102,7 @@ export default function DeviceFirmwarePanel({
       } else if (result.status === 'failed') {
         setOwnRun({
           status: 'error',
-          error: result.error || 'Build failed',
+          error: result.error || 'Update failed',
           log: result.log ? result.log.split('\n').slice(-50).join('\n') : undefined,
         });
       }
@@ -210,9 +210,9 @@ export default function DeviceFirmwarePanel({
             fontSize: 12.5, fontWeight: 600, minWidth: 0,
             color: run.status === 'error' ? '#f08a7a' : (run.status === 'done' || run.status === 'built') ? '#7ccf9a' : '#c4c1cc',
           }}>
-            {run.status === 'built'     ? '✓ Build succeeded — device is offline, so it was not deployed' :
+            {run.status === 'built'     ? '✓ Ready — the device gets it when it’s back online' :
              run.status === 'done'      ? '✓ Updated' :
-             `Build failed: ${run.error ?? 'unknown error'}`}
+             `Update failed: ${run.error ?? 'unknown error'}`}
           </span>
           {run.status === 'error' && (
             <button
@@ -247,7 +247,7 @@ export default function DeviceFirmwarePanel({
             <button
               onClick={runOta}
               disabled={otaBusy}
-              title={online ? undefined : 'The device is offline — the build will be kept and deployed on the next update'}
+              title={online ? undefined : 'The device is offline — it gets the update when it’s back online'}
               style={{
                 background: otaBusy ? '#2a2e38' : '#b197fc',
                 color: otaBusy ? '#6a6775' : '#16141c',
@@ -256,7 +256,7 @@ export default function DeviceFirmwarePanel({
                 fontFamily: 'inherit', width: '100%',
               }}
             >
-              {otaBusy ? (run?.status === 'deploying' ? 'Updating…' : 'Building…') : 'Build & Update'}
+              {otaBusy ? (run?.status === 'deploying' ? 'Updating…' : 'Preparing…') : 'Update settings'}
             </button>
           </div>
         }

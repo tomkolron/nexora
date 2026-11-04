@@ -9,7 +9,8 @@ import {
  * Editor for a component's baked-in startup states.
  *
  * These are not automations: they never run on a schedule, and nothing here
- * reaches the device at runtime. They are compiled into the firmware and read
+ * reaches the device at runtime. They are saved on the device (as settings, or
+ * compiled into an older sketch) and read
  * once, at boot, before the device has a network — so the wording throughout
  * says "when it powers on", because that is the only moment they apply.
  */
@@ -50,7 +51,7 @@ export default function StartupScheduleEditor({
       <div style={sectionStyle}>
         <label style={labelStyle}>WHEN IT POWERS ON</label>
         <p style={helpStyle}>
-          Baked into the firmware, so this still works after a power cut with the
+          Saved on the device, so this still works after a power cut with the
           network down.
         </p>
         <button type="button" onClick={() => onChange({ ...emptySchedule(), rules: [
@@ -67,7 +68,7 @@ export default function StartupScheduleEditor({
       <label style={labelStyle}>WHEN IT POWERS ON</label>
       <p style={helpStyle}>
         Checked when the power comes back, in order — the first window that
-        contains the current time wins. Baked into the firmware, so it works
+        contains the current time wins. Saved on the device, so it works
         with the network down. A restart that keeps the power on, like a
         firmware update, leaves the output as it was.
       </p>

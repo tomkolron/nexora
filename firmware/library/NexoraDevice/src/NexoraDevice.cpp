@@ -338,12 +338,19 @@ void NexoraDevice::begin() {
   // if the holds outlived it, skipping this would leave those relays deaf to
   // every command until a power cycle. Releasing a pad that isn't held is a
   // no-op, so a stale record costs nothing.
-  if (s_heldMagic == HELD_PINS_MAGIC) {
-    for (int pin = 0; pin < 64; pin++) {
-      if (s_heldPins & (1ULL << pin)) gpio_hold_dis((gpio_num_t)pin);
+  //
+  // Except while awaiting settings (the generic image's first boot after an
+  // update from a compiled sketch): nothing is registered yet, so releasing
+  // the pads would drop every relay until the settings arrive a moment later.
+  // They stay latched, and the record with them, for the boot that has them.
+  if (!awaitingSettings()) {
+    if (s_heldMagic == HELD_PINS_MAGIC) {
+      for (int pin = 0; pin < 64; pin++) {
+        if (s_heldPins & (1ULL << pin)) gpio_hold_dis((gpio_num_t)pin);
+      }
     }
+    s_heldMagic = 0;
   }
-  s_heldMagic = 0;
   // Not restored: the outputs are now at defaults plus whatever the schedule
   // drove, so NVS must say so. Otherwise an OTA before the next command would
   // "restore" the state from before the power cut.
@@ -434,7 +441,8 @@ void NexoraDevice::begin() {
 
   _client.setServer(_broker.c_str(), _mqttPort);
   _client.setCallback(mqttTrampoline);
-  _client.setBufferSize(_bridge ? 8192 : 1024);
+  // Settings documents run to a few KB (the server caps them at 3 KB).
+  _client.setBufferSize(_bridge ? 8192 : _settingsEnabled ? 4096 : 1024);
 
   _ota = new NexoraOTA(*this);
   _presence = new NexoraPresence(*this);
@@ -610,6 +618,8 @@ void NexoraDevice::reconnect() {
     // Report identity/version (retained so the dashboard always knows the build).
     _client.publish(topic("fw").c_str(), _opts.fwVersion, true);
     _client.publish(topic("status").c_str(), "online", true);
+    // Which settings this device runs, so the server knows they arrived.
+    if (_settingsEnabled) _client.publish(topic("settings/applied").c_str(), _settingsRev.c_str(), true);
     // Anything driven while the broker was unreachable — a startup rule, a LAN
     // command, a button — is invisible to the app until we say so.
     republishStates();
@@ -638,6 +648,7 @@ void NexoraDevice::subscribeAll() {
   _client.subscribe(topic("debug").c_str());
   _client.subscribe(topic("presence/cfg").c_str());
   _client.subscribe(topic("presence/now").c_str());
+  if (_settingsEnabled) _client.subscribe(topic("settings").c_str());
   if (_bridge) _bridge->subscribe();
   for (size_t i = 0; i < _count; i++) {
     const Component& c = _components[i];
@@ -765,6 +776,7 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
   if (suffix == "presence/cfg") { if (_presence) _presence->configure(msg); return; }
   if (suffix == "presence/now") { if (_presence) _presence->sweepNow(); return; }
   if (suffix == "keys/new") { if (msg.length() > 0) applyNewLogin(msg); return; }
+  if (suffix == "settings") { onSettings(msg); return; }
   if (suffix == "nvs_clear") {
     // Empty: the server clearing the retained wipe (the device was set up
     // again). Only "1" means wipe.
@@ -774,6 +786,8 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
     prefs.begin(NVS_NS, false);
     prefs.clear();
     prefs.end();
+    // The next home sends its own settings; these were this one's.
+    clearSettings();
     restart(500);
     return;
   }
@@ -1064,7 +1078,10 @@ void NexoraDevice::restart(uint32_t settleMs) {
   // Latch the relays last, after the settle delay, so nothing can drive them
   // in between. Toggles only: a PWM pin held mid-cycle would freeze fully on
   // or fully off, which is worse than the dip it would be saving.
-  uint64_t held = 0;
+  // Awaiting settings, the pads the previous firmware latched are still held
+  // (see begin()): pass the record on, or the boot that registers them would
+  // never release them.
+  uint64_t held = (awaitingSettings() && s_heldMagic == HELD_PINS_MAGIC) ? s_heldPins : 0;
   for (size_t i = 0; i < _count; i++) {
     const Component& c = _components[i];
     if (c.type != ComponentType::Toggle) continue;
@@ -1078,6 +1095,9 @@ void NexoraDevice::restart(uint32_t settleMs) {
 
 void NexoraDevice::persistStates() {
   _statesDirty = false;
+  // Nothing registered yet: the saved state belongs to the components the
+  // settings will bring, and must survive the restart into them.
+  if (awaitingSettings()) return;
 
   JsonDocument doc;
   for (size_t i = 0; i < _count; i++) {

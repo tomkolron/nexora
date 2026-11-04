@@ -1,3 +1,8 @@
+// Generates the per-device sketch that is compiled for devices the generic
+// image (firmware/sketch/generic.cpp) does not cover yet. generic.cpp does the
+// same registration at runtime from the same component config: keep the two
+// in step until this goes.
+
 use serde_json::Value;
 
 struct Parts {

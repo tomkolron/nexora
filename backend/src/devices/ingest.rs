@@ -250,6 +250,10 @@ fn write_one(
         || m.suffix.starts_with("bridge/")
         // presence/cfg is the backend's own retained scanner setting.
         || m.suffix.starts_with("presence/")
+        // The backend's own retained settings (they can hold an AUX login),
+        // and the device's echo of which it runs.
+        || m.suffix == crate::ota::settings::SUFFIX
+        || m.suffix == "settings/applied"
         || m.payload.is_empty()
     {
         return Ok(());

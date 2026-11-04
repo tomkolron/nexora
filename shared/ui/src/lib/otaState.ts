@@ -98,14 +98,14 @@ export function otaProgress(ota: ActiveOta, now = Date.now()): { fraction: numbe
   const took = elapsed !== undefined ? formatDuration(elapsed) : null;
   switch (ota.step ?? (ota.phase === 'building' ? 'compiling' : 'sending')) {
     case 'queued':
-      return { fraction: 0.03, label: 'Waiting for another build to finish', detail: took ? `Queued for ${took}` : 'Queued' };
+      return { fraction: 0.03, label: 'Waiting for another update to finish', detail: took ? `Queued for ${took}` : 'Queued' };
     case 'compiling': {
       const est = ota.estimate ? ota.estimate * 1000 : undefined;
       const part = est && elapsed !== undefined ? Math.min(elapsed / est, 0.95) : 0.3;
       const detail = took
         ? est ? `${took} of about ${formatDuration(est)}` : `${took} so far`
-        : 'Compiling';
-      return { fraction: 0.05 + part * 0.65, label: 'Building firmware', detail };
+        : 'Preparing';
+      return { fraction: 0.05 + part * 0.65, label: 'Preparing the update', detail };
     }
     case 'sending':
       return { fraction: 0.72, label: 'Sending the update to the device', detail: 'Waiting for the device to start the download' };

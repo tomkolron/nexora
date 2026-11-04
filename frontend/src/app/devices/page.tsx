@@ -537,7 +537,7 @@ export default function DevicesPage() {
                   The device will restart and connect within a few seconds.
                 </Box>
                 {provFwStatus === 'building' && (
-                  <Box fontSize="sm" color="#e3b341">⟳ Building firmware…</Box>
+                  <Box fontSize="sm" color="#e3b341">⟳ Sending the device its settings…</Box>
                 )}
                 {provFwStatus === 'deploying' && (
                   <Box fontSize="sm" color="#e3b341">⟳ Deploying firmware to device…</Box>
@@ -546,7 +546,7 @@ export default function DevicesPage() {
                   <Box fontSize="sm" color="green.300">✓ Firmware deployed — device will update on next boot.</Box>
                 )}
                 {provFwStatus === 'error' && (
-                  <Box fontSize="sm" color="#f08a7a">Firmware build failed. Open the device and use Build &amp; Update on its Code tab to retry.</Box>
+                  <Box fontSize="sm" color="#f08a7a">Couldn’t send the device its settings. Open the device and use Update settings to retry.</Box>
                 )}
               </Box>
             )}

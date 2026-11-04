@@ -75,6 +75,11 @@ pub struct BuildBody {
     /// for it is closed or navigated away from mid-build.
     #[serde(default)]
     pub deploy: bool,
+    /// Compile the device's sketch even when a generic image would do: for
+    /// moving a device off the owner's login (devices::migrate), which needs
+    /// the new login compiled in. Never from a client.
+    #[serde(skip)]
+    pub force_compile: bool,
 }
 
 /// The home owner's account (firmware always carries the owner's MQTT login).
@@ -405,6 +410,27 @@ pub async fn start_build(
             .unwrap_or_else(|| "managed".to_string());
 
         let generated = sketch::generate_regions(&cfg);
+
+        // The generic image for the board, with the settings over MQTT, unless
+        // this device needs something only a compile can give it: code its
+        // owner wrote or edited, or its own login (a pending move off the
+        // owner's). Those still compile until the sketch editor goes.
+        let hand_written = match &stored {
+            Some(s) if s.mode == "managed" => {
+                let base = db::sketch_base(s);
+                !regions::sync_tracked(&s.source, &generated, sketch::is_structural, base.as_ref()).kept.is_empty()
+            }
+            Some(_) => true,
+            None => false,
+        };
+        let moving_login = crate::devices::migrate::pending(conn, &device_id).unwrap_or(true);
+        if !body.force_compile && !hand_written && !moving_login && generic_fits_server() {
+            if let Some(image) = super::release::for_board(&board_id) {
+                return deliver_generic(conn, mqtt.get_ref(), &home_id, &device_id, &board_id, &cfg, image, body.deploy).await;
+            }
+            log::info!("[ota] build device={device_id}: no generic image for board {board_id}; compiling");
+        }
+
         let source = match stored {
             Some(s) if s.mode == "managed" => {
                 let base = db::sketch_base(&s);
@@ -612,6 +638,127 @@ pub async fn start_build(
     });
 
     HttpResponse::Ok().json(json!({ "build_id": build_id, "status": "building" }))
+}
+
+/// Whether this server's devices can run the generic image. It trusts only
+/// our pinned roots for TLS (firmware/sketch/nexora_roots.h), like the units we
+/// sell, so a server whose device broker is some other one keeps compiling.
+fn generic_fits_server() -> bool {
+    !device_mqtt_tls() || device_broker() == crate::defaults::DEVICE_BROKER
+}
+
+/// Updates a device without compiling: sends its settings, and the current
+/// generic image for its board if it isn't already running it. The response
+/// and the `builds/<id>` message are the same a compile gives, so clients
+/// follow it the same way; `settingsOnly` says no firmware was sent.
+#[allow(clippy::too_many_arguments)]
+async fn deliver_generic(
+    conn: &mut diesel::SqliteConnection,
+    mqtt: &AsyncClient,
+    home_id: &str,
+    device_id: &str,
+    board_id: &str,
+    cfg: &Value,
+    image: super::release::ReleaseImage,
+    deploy: bool,
+) -> HttpResponse {
+    let doc = super::settings::document(cfg);
+    if let Err(e) = super::settings::payload(&doc) {
+        return HttpResponse::BadRequest().json(json!({ "error": e }));
+    }
+    let current = db::get_device_firmware(conn, device_id)
+        .ok()
+        .flatten()
+        .and_then(|f| f.current_version);
+    let needs_image = current.as_deref() != Some(image.version.as_str());
+
+    // The same one-at-a-time rule as a compile: an update already on its way
+    // to the device would race this one.
+    let claimed = conn.immediate_transaction(|conn| {
+        let busy = state::current(conn, device_id)?;
+        if !busy.is_idle() {
+            return Ok(Err(busy.phase));
+        }
+        if !needs_image {
+            return Ok(Ok(None));
+        }
+        let build = db::create_build(conn, home_id, device_id, &image.version, Some(board_id))?;
+        let path = image.path.to_string_lossy();
+        db::finish_build(conn, &build.id, "success", Some(&image.sha256), Some(image.size), Some(&path), Some("generic image"))?;
+        db::get_build(conn, &build.id).map(Ok)
+    });
+    let build = match claimed {
+        Ok(Ok(b)) => b,
+        Ok(Err(phase)) => {
+            let error = if phase == "building" {
+                "a build is already running for this device"
+            } else {
+                "this device is being updated"
+            };
+            return HttpResponse::Conflict().json(json!({ "error": error, "phase": phase }));
+        }
+        Err(e) => {
+            log::error!("[ota] generic build row device={device_id}: {e}");
+            return HttpResponse::InternalServerError().finish();
+        }
+    };
+
+    // Settings first: a device updated from a compiled sketch boots the
+    // generic image with nothing registered, and takes them from here.
+    let rev = match super::settings::publish(mqtt, home_id, device_id, &doc).await {
+        Ok(r) => r,
+        Err(e) => {
+            log::error!("[ota] settings publish device={device_id}: {e}");
+            return HttpResponse::InternalServerError().json(json!({ "error": "could not send the settings" }));
+        }
+    };
+
+    let mut deployed = false;
+    if let Some(build) = &build {
+        if deploy {
+            match deploy_build(conn, mqtt, home_id, device_id, build).await {
+                Ok(()) => deployed = true,
+                Err(e) => log::error!("[ota] deploy generic image device={device_id}: {e}"),
+            }
+        }
+        if !deployed {
+            // Delivered when it next comes online (ota::auto).
+            state::publish(conn, mqtt, home_id, device_id).await;
+        }
+    } else {
+        // Settings alone: the device applies them itself, online now or later.
+        deployed = deploy;
+    }
+    log::info!(
+        "[ota] update device={device_id} board={board_id}: settings rev={rev}{}",
+        match &build {
+            Some(_) if deployed => format!(", generic image v{} sent", image.version),
+            Some(_) => format!(", generic image v{} waits for the device", image.version),
+            None => String::new(),
+        }
+    );
+
+    // A settings-only update has no build row; the id only pairs this
+    // response with its message.
+    let build_id = build.as_ref().map_or_else(|| uuid::Uuid::new_v4().to_string(), |b| b.id.clone());
+    let message = json!({
+        "status": "success",
+        "build_id": build_id,
+        "version": image.version,
+        "deployed": deployed,
+        "settingsOnly": build.is_none(),
+    });
+    // After the response, so the client knows the id when the message lands.
+    let (topic, mqtt) = (format!("home/{home_id}/builds/{build_id}"), mqtt.clone());
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        mqtt.publish(&topic, QoS::AtMostOnce, false, message.to_string().into_bytes()).await.ok();
+    });
+    HttpResponse::Ok().json(json!({
+        "build_id": build_id,
+        "status": "building",
+        "settingsOnly": build.is_none(),
+    }))
 }
 
 fn pio_build_dir(fw_src: &str) -> String {
@@ -1120,6 +1267,7 @@ pub struct DownloadQuery {
 }
 
 pub async fn download_firmware_api(
+    pool: web::Data<DbPool>,
     path: web::Path<String>,
     query: web::Query<DownloadQuery>,
 ) -> HttpResponse {
@@ -1144,7 +1292,17 @@ pub async fn download_firmware_api(
         }
         Err(e) => return HttpResponse::Unauthorized().json(json!({"error": e})),
     }
-    let file = PathBuf::from(firmware_dir()).join(format!("{}.bin", build_id));
+    // A compiled build's image is named after it; a generic one is the
+    // release's shared file, which its row points at.
+    let file = {
+        let conn = &mut db_conn!(pool);
+        db::get_build(conn, &build_id)
+            .ok()
+            .flatten()
+            .and_then(|b| b.artifact_path)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(firmware_dir()).join(format!("{}.bin", build_id)))
+    };
     match std::fs::read(&file) {
         Ok(bytes) => HttpResponse::Ok()
             .content_type("application/octet-stream")

@@ -1,0 +1,75 @@
+#!/bin/sh
+# Builds the generic firmware images (firmware/sketch/generic.cpp), one per
+# board in backend/src/ota/boards.json that has a generic_<board> env, and the
+# manifest the backend reads them by (backend/src/ota/release.rs), into $1.
+#
+#   scripts/build-firmware-release backend/firmware-release
+#
+# CI runs this (firmware:release) and the images ship inside the backend
+# image, so the server updates devices without compiling anything.
+#
+# The version is the date and commit of the last change under firmware/, so
+# it only moves when the firmware does: a backend-only deploy must not look
+# like a new firmware to every device.
+#
+# The images verify OTA signatures, so they need firmware/keys/ota_public_key.h
+# (or a CI file variable OTA_PUBLIC_KEY_H holding it). Without one, no images
+# are built and the server keeps compiling, as before.
+set -eu
+
+OUT="${1:?usage: build-firmware-release <out dir>}"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+FW="$REPO/firmware"
+mkdir -p "$OUT"
+rm -f "$OUT"/*.bin "$OUT/manifest.json"
+
+KEY="$FW/keys/ota_public_key.h"
+if [ ! -f "$KEY" ]; then
+  if [ -n "${OTA_PUBLIC_KEY_H:-}" ] && [ -f "$OTA_PUBLIC_KEY_H" ]; then
+    mkdir -p "$FW/keys"
+    cp "$OTA_PUBLIC_KEY_H" "$KEY"
+  else
+    echo "No OTA public key (firmware/keys/ota_public_key.h, or the OTA_PUBLIC_KEY_H file variable):" >&2
+    echo "building no generic images; the server will keep compiling firmware." >&2
+    exit 0
+  fi
+fi
+
+SHA="$(git -C "$REPO" log -1 --format=%h --abbrev=8 -- firmware)"
+DATE="$(TZ=UTC git -C "$REPO" log -1 --format=%cd --date=format-local:%Y.%m%d.%H%M%S -- firmware)"
+if [ -z "$SHA" ] || [ -z "$DATE" ]; then
+  echo "No commit touches firmware/ in this clone (shallow? set GIT_DEPTH: 0)" >&2
+  exit 1
+fi
+VERSION="$DATE+$SHA"
+echo "Generic firmware $VERSION"
+
+BOARDS="$(python3 -c 'import json, sys; print(" ".join(b["id"] for b in json.load(open(sys.argv[1]))["boards"]))' \
+  "$REPO/backend/src/ota/boards.json")"
+for board in $BOARDS; do
+  env="generic_$board"
+  if ! grep -q "^\[env:$env\]" "$FW/platformio.ini"; then
+    echo "No $env env in platformio.ini: no generic image for $board (it keeps compiling)"
+    continue
+  fi
+  PLATFORMIO_BUILD_FLAGS="-DNEXORA_FW_VERSION=\\\"$VERSION\\\"" pio run -d "$FW" -e "$env"
+  cp "$FW/.pio/build/$env/firmware.bin" "$OUT/$env.bin"
+done
+
+python3 - "$OUT" "$VERSION" <<'EOF'
+import hashlib, json, os, sys
+out, version = sys.argv[1], sys.argv[2]
+images = {}
+for name in sorted(os.listdir(out)):
+    if name.startswith("generic_") and name.endswith(".bin"):
+        data = open(os.path.join(out, name), "rb").read()
+        images[name[len("generic_"):-len(".bin")]] = {
+            "file": name, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
+        }
+if images:
+    with open(os.path.join(out, "manifest.json"), "w") as f:
+        json.dump({"version": version, "images": images}, f, indent=2)
+    print(f"manifest: {version}, boards {', '.join(images)}")
+else:
+    print("no images built")
+EOF

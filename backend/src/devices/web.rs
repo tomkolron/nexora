@@ -160,8 +160,9 @@ pub async fn mqtt_acl_api(pool: web::Data<DbPool>, body: web::Json<MqttAclReques
             HttpResponse::Unauthorized().finish()
         };
     }
-    // Devices' key exchange is between each device and the server alone.
-    if login::is_key_topic(&body.topic) {
+    // Devices' key exchange and settings are between each device and the
+    // server alone.
+    if login::is_server_only_topic(&body.topic) {
         return HttpResponse::Unauthorized().finish();
     }
     // A user's own home (and older devices, which log in as the owner).

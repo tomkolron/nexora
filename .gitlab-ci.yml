@@ -73,12 +73,16 @@ default:
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes: &backend-image-paths
-        # Everything backend/Dockerfile copies (integration_runner/ is its own image).
+        # Everything backend/Dockerfile copies (integration_runner/ is its own image),
+        # including the generic firmware images firmware:release builds into it.
         - backend/src/**/*
         - backend/migrations/**/*
         - backend/Cargo.toml
         - backend/Cargo.lock
         - backend/Dockerfile
+        - backend/firmware-release/**/*
+        - firmware/**/*
+        - scripts/build-firmware-release
         - .gitlab-ci.yml
     - if: $CI_COMMIT_BRANCH
       changes:
@@ -378,6 +382,44 @@ firmware:host-test:
   script:
     - firmware/test/run_host_tests.sh
 
+# ── Generic firmware images ───────────────────────────────────────────────────
+# One image per board, the same for every device (firmware/sketch/generic.cpp),
+# built here once instead of per device on the server. They go into the backend
+# image (build:backend gets this job's artifacts, being a later stage), and the
+# server updates devices with them plus their settings over MQTT.
+#
+# Runs whenever build:backend does, so its image always carries them. The
+# version only moves when firmware/ changes (scripts/build-firmware-release),
+# so the full history is fetched to find that commit.
+#
+# Needs the OTA public key: firmware/keys/ota_public_key.h if committed, else a
+# file-type CI/CD variable OTA_PUBLIC_KEY_H with its contents (it is public).
+# Without either it builds no images and the server keeps compiling.
+firmware:release:
+  stage: test
+  extends: [.changes:backend-image]
+  image: python:3.12-slim
+  # The first run downloads the toolchain and rebuilds the IDF libraries for
+  # Wi-Fi DPP (custom_sdkconfig); the cache makes later runs a few minutes.
+  timeout: 45m
+  retry:
+    max: 1
+    when: [runner_system_failure, stuck_or_timeout_failure]
+  variables:
+    GIT_DEPTH: "0"
+    PLATFORMIO_CORE_DIR: $CI_PROJECT_DIR/.platformio
+  cache:
+    key: firmware-release-platformio
+    paths: [.platformio]
+  script:
+    - apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - pip install --no-cache-dir platformio
+    - scripts/build-firmware-release backend/firmware-release
+  artifacts:
+    paths: [backend/firmware-release/]
+    expire_in: 1 week
+
 # ── Deploy ────────────────────────────────────────────────────────────────────
 # Runs only on main. Requires these CI/CD variables (Settings → CI/CD → Variables):
 #
@@ -415,8 +457,11 @@ deploy:production:
       optional: true
     - job: secrets:check
       optional: true
-    # firmware/ is bind-mounted into the backend, which builds OTA images from it.
+    # firmware/ is bind-mounted into the backend, which still compiles for
+    # devices the generic images don't cover yet.
     - job: firmware:host-test
+      optional: true
+    - job: firmware:release
       optional: true
   before_script:
     - apk add --no-cache curl openssh-client

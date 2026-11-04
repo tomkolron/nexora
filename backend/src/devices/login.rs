@@ -336,9 +336,23 @@ pub fn acl(username: &str, clientid: Option<&str>, topic: &str, acc: i32, pendin
 /// Whether `topic` is a device's key exchange, which no person's login may
 /// touch, the owner's included.
 pub fn is_key_topic(topic: &str) -> bool {
+    matches!(device_sub(topic), Some(sub) if sub == "keys" || sub.starts_with("keys/"))
+}
+
+/// Whether `topic` is between a device and the server alone: its key exchange,
+/// and the settings the server sends it (which can hold a cloud AC's login).
+/// No person's login may touch these, the owner's included.
+pub fn is_server_only_topic(topic: &str) -> bool {
+    is_key_topic(topic) || device_sub(topic) == Some(crate::ota::settings::SUFFIX)
+}
+
+/// The part of a device topic after `home/<home>/devices/<device>/`.
+fn device_sub(topic: &str) -> Option<&str> {
     let mut parts = topic.splitn(5, '/');
-    matches!((parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
-        (Some("home"), Some(_), Some("devices"), Some(_), Some(sub)) if sub == "keys" || sub.starts_with("keys/"))
+    match (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some("home"), Some(_), Some("devices"), Some(_), Some(sub)) => Some(sub),
+        _ => None,
+    }
 }
 
 /// A device sent its key (it does on every connect). The first one counts:
@@ -479,5 +493,7 @@ mod tests {
         assert!(!acl(u, Some("lamp"), &t("relay_cmd"), 1, true));
         assert!(acl(u, Some("lamp"), &t("keys/new"), 1, true) && acl(u, Some("lamp"), &t("keys"), 2, true));
         assert!(is_key_topic(&t("keys")) && is_key_topic(&t("keys/new")) && !is_key_topic(&t("keyset")));
+        assert!(is_server_only_topic(&t("settings")) && is_server_only_topic(&t("keys")));
+        assert!(!is_server_only_topic(&t("settings/applied")) && !is_server_only_topic(&t("led")));
     }
 }

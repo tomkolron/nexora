@@ -62,6 +62,13 @@ pub fn due(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -> Query
     })
 }
 
+/// Whether `device_id` is being moved off the owner's login (it has logged
+/// in as the owner and not yet as itself). Such a device gets compiled
+/// firmware, which carries its new login, rather than the generic image.
+pub fn pending(conn: &mut SqliteConnection, device_id: &str) -> QueryResult<bool> {
+    diesel::select(diesel::dsl::exists(device_migrations::table.find(device_id))).get_result(conn)
+}
+
 /// Called when the owner's login connects with `clientid`: if that's one of
 /// the home's devices due a move, rebuilds and updates it in the background.
 pub fn seen(pool: &web::Data<DbPool>, mqtt: &web::Data<AsyncClient>, home_id: &str, clientid: &str) {
@@ -79,7 +86,9 @@ pub fn seen(pool: &web::Data<DbPool>, mqtt: &web::Data<AsyncClient>, home_id: &s
     let (pool, mqtt) = (pool.clone(), mqtt.clone());
     let (home_id, device_id) = (home_id.to_string(), clientid.to_string());
     actix_web::rt::spawn(async move {
-        let body = crate::ota::web::BuildBody { deploy: true, ..Default::default() };
+        // Compiled even where the generic image would do: the new login has
+        // to be in the firmware for the device to pick it up.
+        let body = crate::ota::web::BuildBody { deploy: true, force_compile: true, ..Default::default() };
         let res = crate::ota::web::start_build(pool, mqtt, home_id, device_id.clone(), body).await;
         if !res.status().is_success() {
             log::warn!("[migrate] device={device_id}: build not started ({})", res.status());
