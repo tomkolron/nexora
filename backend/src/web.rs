@@ -105,7 +105,9 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
         mqtt_options.set_transport(Transport::Tls(TlsConfiguration::Native));
     }
 
-    let (mqtt_client, mut eventloop) = AsyncClient::new(mqtt_options, 10);
+    // Room for a burst of requests (a health ping per device goes out at once,
+    // before the broker even answers); try_publish drops beyond it.
+    let (mqtt_client, mut eventloop) = AsyncClient::new(mqtt_options, 1024);
     let subscriber = mqtt_client.clone();
     let ingest = crate::devices::ingest::start(mqtt_client.clone());
     // Timers + presence rules; scan reports are routed to it, not to ingest.
@@ -115,7 +117,14 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
         loop {
             match eventloop.poll().await {
                 Ok(Event::Incoming(Packet::ConnAck(_))) => {
-                    subscriber.subscribe("home/#", QoS::AtMostOnce).await.ok();
+                    // Not awaited here: subscribe() waits for room in the request
+                    // queue, which only this loop empties. With the queue full
+                    // (requests made while disconnected) it never returned, and
+                    // every publish after it hung.
+                    let subscriber = subscriber.clone();
+                    tokio::spawn(async move {
+                        subscriber.subscribe("home/#", QoS::AtMostOnce).await.ok();
+                    });
                 }
                 Ok(Event::Incoming(Packet::Publish(msg))) => {
                     // Parse and queue only — the DB work happens on the ingest
