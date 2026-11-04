@@ -5,10 +5,10 @@ pub mod db;
 pub mod models;
 pub mod release;
 pub mod settings;
-mod sketch;
+
 pub mod state;
 pub mod web;
-pub mod workspace;
+
 
 pub use web::{
     boards_api, build_firmware_api, download_firmware_api, get_board_api, ota_status_api, set_board_api,

@@ -28,6 +28,11 @@ struct ManifestImage {
     file: String,
     sha256: String,
     size: i32,
+    /// For flashing a new unit over USB (the factory panel).
+    #[serde(default)]
+    bootloader: Option<String>,
+    #[serde(default)]
+    partitions: Option<String>,
 }
 
 /// One board's image of the current release.
@@ -37,6 +42,9 @@ pub struct ReleaseImage {
     pub path: PathBuf,
     pub sha256: String,
     pub size: i32,
+    /// The rest of a full flash, when the release has them.
+    pub bootloader: Option<PathBuf>,
+    pub partitions: Option<PathBuf>,
 }
 
 pub fn release_dir() -> PathBuf {
@@ -60,9 +68,10 @@ pub fn for_board_in(dir: &Path, board: &str) -> Option<ReleaseImage> {
         }
     };
     let image = manifest.images.get(board)?;
-    // A bare file name only: the manifest must not point outside its directory.
-    if image.file.contains('/') || image.file.contains("..") {
-        log::error!("[ota] release manifest: bad file name {:?}", image.file);
+    // Bare file names only: the manifest must not point outside its directory.
+    let names = std::iter::once(&image.file).chain(image.bootloader.iter()).chain(image.partitions.iter());
+    if let Some(bad) = names.into_iter().find(|f| f.contains('/') || f.contains("..")) {
+        log::error!("[ota] release manifest: bad file name {bad:?}");
         return None;
     }
     let path = dir.join(&image.file);
@@ -75,6 +84,8 @@ pub fn for_board_in(dir: &Path, board: &str) -> Option<ReleaseImage> {
         path,
         sha256: image.sha256.clone(),
         size: image.size,
+        bootloader: image.bootloader.as_ref().map(|f| dir.join(f)).filter(|p| p.is_file()),
+        partitions: image.partitions.as_ref().map(|f| dir.join(f)).filter(|p| p.is_file()),
     })
 }
 

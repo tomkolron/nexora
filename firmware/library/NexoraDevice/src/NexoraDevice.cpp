@@ -614,7 +614,9 @@ void NexoraDevice::reconnect() {
     }
     subscribeAll();
     // Our key for sealing new logins; the server keeps the first it gets.
-    if (_userId.indexOf('.') > 0) _client.publish(topic("keys").c_str(), _devKeyHex.c_str(), false);
+    // A generic image still on the owner's login sends it too: that is how
+    // it is moved to its own (the server seals one for it on keys/new).
+    if (_userId.indexOf('.') > 0 || _settingsEnabled) _client.publish(topic("keys").c_str(), _devKeyHex.c_str(), false);
     // Report identity/version (retained so the dashboard always knows the build).
     _client.publish(topic("fw").c_str(), _opts.fwVersion, true);
     _client.publish(topic("status").c_str(), "online", true);
@@ -644,7 +646,7 @@ void NexoraDevice::subscribeAll() {
   _client.subscribe(topic("ping").c_str());
   _client.subscribe(topic("ota/cmd").c_str());
   _client.subscribe(topic("nvs_clear").c_str());
-  if (_userId.indexOf('.') > 0) _client.subscribe(topic("keys/new").c_str());
+  if (_userId.indexOf('.') > 0 || _settingsEnabled) _client.subscribe(topic("keys/new").c_str());
   _client.subscribe(topic("debug").c_str());
   _client.subscribe(topic("presence/cfg").c_str());
   _client.subscribe(topic("presence/now").c_str());

@@ -52,6 +52,23 @@ using namespace nexora;
 // Created in setup(), once the status LED is known from the settings.
 static NexoraDevice* dev = nullptr;
 
+// A unit's factory settings: the factory panel's server writes them into its
+// copy of this image (backend/src/products/factory_image.rs) after the
+// marker, as NUL-terminated JSON of the same shape the server sends, plus the
+// broker. Used until the server sends settings, so a unit we sell drives its
+// own pins from the first boot. Empty in the image devices update to.
+// volatile: the compiler must not fold in the bytes it was built with.
+#define NEXORA_FACTORY_MARKER "NXFACTORY1:"
+__attribute__((used)) static const volatile char s_factory[1024] = NEXORA_FACTORY_MARKER;
+
+static String factorySettings() {
+  String out;
+  for (size_t i = sizeof(NEXORA_FACTORY_MARKER) - 1; i < sizeof(s_factory) && s_factory[i]; i++) {
+    out += (char)s_factory[i];
+  }
+  return out;
+}
+
 // ── Settings → registration ─────────────────────────────────────────────────
 
 static String str(JsonVariantConst v, const char* fallback = "") {
@@ -360,23 +377,27 @@ static void addComponent(JsonObjectConst c) {
   if (fallback.length() > 0) dev->setStartupFallback(key, fallback);
 }
 
-// The timezone string has to outlive setTimezone (it keeps the pointer).
-static String s_tz;
+// These have to outlive the calls that take them (they keep the pointers).
+static String s_tz, s_broker;
 
 void setup() {
   // Read before the device exists: the status LED is a constructor option.
   JsonDocument doc;
   String raw = NexoraDevice::storedSettings();
+  if (raw.length() == 0) raw = factorySettings();
   if (raw.length() > 0 && deserializeJson(doc, raw)) {
     Serial.println("[generic] stored settings unreadable; starting without");
     doc.clear();
   }
 
   DeviceOptions opts;
-  opts.broker     = NEXORA_GENERIC_BROKER;
-  opts.mqttPort   = NEXORA_GENERIC_MQTT_PORT;
+  // The broker setup stores wins; this is the fallback (a factory image
+  // carries the server it was made on).
+  s_broker = str(doc["broker"], NEXORA_GENERIC_BROKER);
+  opts.broker     = s_broker.c_str();
+  opts.mqttPort   = doc["mqttPort"] | NEXORA_GENERIC_MQTT_PORT;
   opts.fwVersion  = NEXORA_FW_VERSION;
-  opts.mqttTls    = NEXORA_GENERIC_MQTT_PORT != 1883;
+  opts.mqttTls    = opts.mqttPort != 1883;
   opts.caCert     = NEXORA_ROOT_CAS;
   opts.otaPubKey  = NEXORA_OTA_PUBLIC_KEY;
   opts.statusLedPin = doc["statusLedPin"] | -1;

@@ -9,6 +9,7 @@
 //! decommissions it; deleting the device isn't enough, so nobody can take
 //! over a unit that's in someone's home.
 
+pub mod factory_image;
 pub mod admin;
 pub mod db;
 pub mod web;
@@ -25,8 +26,6 @@ pub struct Model {
     pub id: String,
     pub name: String,
     pub board: String,
-    #[serde(rename = "pioEnv")]
-    pub pio_env: String,
     /// The status LED's pin when a unit doesn't say otherwise.
     #[serde(rename = "ledPin")]
     pub led_pin: i64,

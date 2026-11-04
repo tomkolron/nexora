@@ -153,10 +153,11 @@ public:
   // device is constructed, since the status LED is a constructor option.
   static String storedSettings();
   const String& settingsRev() const { return _settingsRev; }
-  // Enabled but nothing saved yet: a fresh unit, or the first boot after an
+  // Enabled, nothing saved and nothing registered: the first boot after an
   // update from a compiled sketch. Outputs are left as the last firmware held
-  // them until the settings arrive.
-  bool   awaitingSettings() const { return _settingsEnabled && _settingsRev.length() == 0; }
+  // them until the settings arrive. (A unit running its factory settings has
+  // components, so it isn't waiting.)
+  bool   awaitingSettings() const { return _settingsEnabled && _settingsRev.length() == 0 && _count == 0; }
 
 private:
   void onSettings(const String& msg);

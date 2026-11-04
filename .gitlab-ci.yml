@@ -394,7 +394,8 @@ firmware:host-test:
 #
 # Needs the OTA public key: firmware/keys/ota_public_key.h if committed, else a
 # file-type CI/CD variable OTA_PUBLIC_KEY_H with its contents (it is public).
-# Without either it builds no images and the server keeps compiling.
+# Without either the job fails: the server compiles nothing, so a backend
+# image without these couldn't update a single device.
 firmware:release:
   stage: test
   extends: [.changes:backend-image]
@@ -457,8 +458,7 @@ deploy:production:
       optional: true
     - job: secrets:check
       optional: true
-    # firmware/ is bind-mounted into the backend, which still compiles for
-    # devices the generic images don't cover yet.
+    # The backend image carries the generic firmware images.
     - job: firmware:host-test
       optional: true
     - job: firmware:release

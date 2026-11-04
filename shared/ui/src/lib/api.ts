@@ -403,6 +403,8 @@ export type BoardInfo = {
   chip: string;
   usbNative: boolean;
   defaultLedPin: number;
+  /** Whether devices on it can be updated (it has a standard firmware image). */
+  supported?: boolean;
 };
 
 /** Which board a device is: picks the firmware image its updates send. */

@@ -13,8 +13,8 @@
 # like a new firmware to every device.
 #
 # The images verify OTA signatures, so they need firmware/keys/ota_public_key.h
-# (or a CI file variable OTA_PUBLIC_KEY_H holding it). Without one, no images
-# are built and the server keeps compiling, as before.
+# (or a CI file variable OTA_PUBLIC_KEY_H holding it). Without one it fails:
+# the server has no other way to update devices.
 set -eu
 
 OUT="${1:?usage: build-firmware-release <out dir>}"
@@ -29,9 +29,9 @@ if [ ! -f "$KEY" ]; then
     mkdir -p "$FW/keys"
     cp "$OTA_PUBLIC_KEY_H" "$KEY"
   else
-    echo "No OTA public key (firmware/keys/ota_public_key.h, or the OTA_PUBLIC_KEY_H file variable):" >&2
-    echo "building no generic images; the server will keep compiling firmware." >&2
-    exit 0
+    echo "No OTA public key (firmware/keys/ota_public_key.h, or the OTA_PUBLIC_KEY_H file variable)." >&2
+    echo "The server updates devices only from these images, so this is an error." >&2
+    exit 1
   fi
 fi
 
@@ -49,11 +49,14 @@ BOARDS="$(python3 -c 'import json, sys; print(" ".join(b["id"] for b in json.loa
 for board in $BOARDS; do
   env="generic_$board"
   if ! grep -q "^\[env:$env\]" "$FW/platformio.ini"; then
-    echo "No $env env in platformio.ini: no generic image for $board (it keeps compiling)"
+    echo "No $env env in platformio.ini: $board is not supported yet"
     continue
   fi
   PLATFORMIO_BUILD_FLAGS="-DNEXORA_FW_VERSION=\\\"$VERSION\\\"" pio run -d "$FW" -e "$env"
   cp "$FW/.pio/build/$env/firmware.bin" "$OUT/$env.bin"
+  # For flashing a new unit over USB (the factory panel): the full set.
+  cp "$FW/.pio/build/$env/bootloader.bin" "$OUT/$env.bootloader.bin"
+  cp "$FW/.pio/build/$env/partitions.bin" "$OUT/$env.partitions.bin"
 done
 
 python3 - "$OUT" "$VERSION" <<'EOF'
@@ -61,10 +64,12 @@ import hashlib, json, os, sys
 out, version = sys.argv[1], sys.argv[2]
 images = {}
 for name in sorted(os.listdir(out)):
-    if name.startswith("generic_") and name.endswith(".bin"):
+    if name.startswith("generic_") and name.endswith(".bin") and name.count(".") == 1:
         data = open(os.path.join(out, name), "rb").read()
-        images[name[len("generic_"):-len(".bin")]] = {
+        stem = name[:-len(".bin")]
+        images[stem[len("generic_"):]] = {
             "file": name, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
+            "bootloader": f"{stem}.bootloader.bin", "partitions": f"{stem}.partitions.bin",
         }
 if images:
     with open(os.path.join(out, "manifest.json"), "w") as f:

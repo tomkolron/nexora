@@ -932,4 +932,33 @@ async fn devices_still_on_the_owners_login_are_moved_once() {
     assert!(!migrate::due(conn, &owner.id, &esp).unwrap(), "one try per few hours, not per reconnect");
     let other = ctx.user("eve");
     assert!(!migrate::due(conn, &other.id, &esp).unwrap(), "someone else's device");
+    assert!(migrate::pending(conn, &esp).unwrap());
+
+    // On the owner's login, from its own client id, the device may do its key
+    // exchange and read its settings; nobody else may, the owner's app included.
+    let acl = |topic: &str, acc: i32, clientid: &str| {
+        json!({"username": owner.id, "topic": format!("home/{}/devices/{esp}/{topic}", owner.id), "acc": acc, "clientid": clientid})
+    };
+    let mqtt_acl = |body: Value| {
+        let app = &app;
+        async move { send(app, "POST", "/mqtt/acl", As::Anonymous, Some(&body)).await.0 }
+    };
+    assert_eq!(mqtt_acl(acl("keys", 2, &esp)).await, 200);
+    assert_eq!(mqtt_acl(acl("keys/new", 1, &esp)).await, 200);
+    assert_eq!(mqtt_acl(acl("settings", 1, &esp)).await, 200);
+    assert_eq!(mqtt_acl(acl("keys", 1, &esp)).await, 401, "can't read its key back");
+    assert_eq!(mqtt_acl(acl("settings", 1, "the-app")).await, 401, "not the owner's app");
+    assert_eq!(mqtt_acl(acl("keys/new", 1, "the-app")).await, 401);
+
+    // Its key arrives: its own login is sealed to it, for its keys/new.
+    let key = "11".repeat(32);
+    migrate::key_received(conn, &ctx.mqtt, &owner.id, &esp, &key);
+    let sealed = nexora::devices::login::seal_current(conn, &owner.id, &esp).unwrap().expect("sealed to its key");
+    assert_eq!(sealed.topic, format!("home/{}/devices/{esp}/keys/new", owner.id));
+    let opened = nexora::devices::login::unseal(&key, &esp, &sealed.payload).unwrap();
+    assert!(opened.contains(&format!("\"user\":\"{}.{esp}\"", owner.id)), "its own login: {opened}");
+
+    // Its first login as itself ends the move.
+    nexora::devices::login::confirm(conn, &ctx.mqtt, &format!("{}.{esp}", owner.id)).unwrap();
+    assert!(!migrate::pending(conn, &esp).unwrap());
 }

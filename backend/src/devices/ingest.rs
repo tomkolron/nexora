@@ -130,6 +130,11 @@ fn run_writer(rx: Receiver<Incoming>, mqtt: AsyncClient) {
             for (user_id, device_id) in online {
                 deliver_waiting_build(&mut conn, &mqtt, &user_id, &device_id);
             }
+            // A device being moved off the owner's login sent its key: send it
+            // its own login (devices::migrate).
+            for m in batch.iter().filter(|m| m.suffix == "keys") {
+                crate::devices::migrate::key_received(&mut conn, &mqtt, &m.user_id, &m.device_id, &m.payload);
+            }
             // An OTA report can end an update (or fail it): tell every client.
             let mut reported = HashSet::new();
             for m in batch.iter().filter(|m| m.suffix == "fw" || m.suffix == "ota/status") {

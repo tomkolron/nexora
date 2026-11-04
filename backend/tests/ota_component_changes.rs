@@ -1,60 +1,10 @@
-//! A change made in the component editor (a new pin, active-low) reaches a
-//! device that is still compiled for (no generic image for its board) on the
-//! next update. A fake `pio` stands in for the compiler and keeps the source
-//! it was given.
+//! A change made in the component editor (a new pin, active-low) reaches the
+//! device with its next update, as settings: no firmware is built for it.
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
-use std::time::{Duration, Instant};
-
 use common::*;
-use diesel::prelude::*;
 use serde_json::json;
-
-fn fake_toolchain() -> std::path::PathBuf {
-    let root = std::env::temp_dir().join(format!("nexora-fake-pio-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(root.join("sketch")).unwrap();
-    let pio = root.join("pio");
-    // Invoked as `pio run -e <env>`: keep the sketch, produce the image.
-    std::fs::write(
-        &pio,
-        "#!/bin/sh\ncp sketch/nexora_device.ino \"$NEXORA_FIRMWARE_SRC_DIR/compiled.ino\"\n\
-         mkdir -p \"$PLATFORMIO_BUILD_DIR/$3\" && echo firmware > \"$PLATFORMIO_BUILD_DIR/$3/firmware.bin\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&pio, std::fs::Permissions::from_mode(0o755)).unwrap();
-    root
-}
-
-/// Builds the device and returns the source the compiler got.
-async fn build<S: Svc<B>, B: actix_web::body::MessageBody>(
-    app: &S,
-    ctx: &Ctx,
-    root: &std::path::Path,
-    who: &TestUser,
-    device: &str,
-) -> String {
-    use nexora::schema::firmware_builds;
-    let (s, body) = send(app, "POST", &format!("/devices/{device}/ota/build"), As::Bearer(who), Some(&json!({}))).await;
-    assert_eq!(s, 200, "{body}");
-    let build = body["build_id"].as_str().unwrap().to_string();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let status: String = firmware_builds::table
-            .filter(firmware_builds::id.eq(&build))
-            .select(firmware_builds::status)
-            .first(&mut ctx.conn())
-            .unwrap();
-        if status != "building" {
-            assert_eq!(status, "success");
-            break;
-        }
-        assert!(Instant::now() < deadline, "build never finished");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    std::fs::read_to_string(root.join("compiled.ino")).unwrap()
-}
 
 async fn set_pin<S: Svc<B>, B: actix_web::body::MessageBody>(app: &S, who: &TestUser, component: &str, config: &str) {
     let body = json!({
@@ -66,18 +16,7 @@ async fn set_pin<S: Svc<B>, B: actix_web::body::MessageBody>(app: &S, who: &Test
 }
 
 #[actix_web::test]
-async fn pin_changes_reach_a_compiled_device() {
-    init_env();
-    let root = fake_toolchain();
-    // SAFETY: this binary's only test; set before any handler reads them.
-    unsafe {
-        std::env::set_var("NEXORA_PIO", root.join("pio"));
-        std::env::set_var("NEXORA_FIRMWARE_SRC_DIR", &root);
-        std::env::set_var("PLATFORMIO_BUILD_DIR", root.join("build"));
-        // Per-board PlatformIO homes (ota/workspace.rs): not in the real ~/.platformio.
-        std::env::set_var("PLATFORMIO_CORE_DIR", root.join("core"));
-        std::env::set_var("NEXORA_FIRMWARE_DIR", root.join("out"));
-    }
+async fn pin_changes_reach_the_device_as_settings() {
     let ctx = Ctx::new();
     let app = app!(ctx);
     let u = ctx.user("olivia");
@@ -96,17 +35,20 @@ async fn pin_changes_reach_a_compiled_device() {
     assert_eq!(s, 201, "{c}");
     let relay = c["id"].as_str().unwrap().to_string();
 
-    // No generic image here (none in the test environment), so it compiles.
-    assert!(build(&app, &ctx, &root, &u, &device).await.contains("dev.addToggle(\"relay\", 4, false);"));
+    let settings = || nexora::ota::web::device_settings(&mut ctx.conn(), &u.id, &device).unwrap();
+    let before = settings();
+    assert_eq!(before["components"], json!([{ "type": "toggle", "key": "relay", "pin": 4, "activeLow": false }]));
 
-    // Edited in the component editor, then Update: the new pin ships.
     set_pin(&app, &u, &relay, "{\"pin\":7,\"activeLow\":true}").await;
-    let compiled = build(&app, &ctx, &root, &u, &device).await;
-    assert!(compiled.contains("dev.addToggle(\"relay\", 7, true);"), "{compiled}");
-    assert!(!compiled.contains("dev.addToggle(\"relay\", 4"));
-    // The compiled copy, and only that, gets the device's real secrets.
+    let after = settings();
+    assert_eq!(after["components"], json!([{ "type": "toggle", "key": "relay", "pin": 7, "activeLow": true }]));
+    assert_ne!(
+        nexora::ota::settings::rev(&before),
+        nexora::ota::settings::rev(&after),
+        "a new rev, so the device applies it"
+    );
+    // Nothing secret goes with them.
     let (_, login) = send(&app, "POST", &format!("/devices/{device}/login"), As::Bearer(&u), None).await;
-    let (secret, lan_key) = (login["secret"].as_str().unwrap(), login["lan_key"].as_str().unwrap());
-    assert!(compiled.contains(&format!(".mqttSecret = \"{secret}\"")), "{compiled}");
-    assert!(compiled.contains(&format!(".lanKey     = \"{lan_key}\"")), "{compiled}");
+    let text = after.to_string();
+    assert!(!text.contains(login["secret"].as_str().unwrap()) && !text.contains(login["lan_key"].as_str().unwrap()));
 }

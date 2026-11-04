@@ -1,5 +1,5 @@
-//! The factory panel's API, for app admins only (see crate::admin): build a
-//! model's firmware with the pins a unit has, then register the unit (its
+//! The factory panel's API, for app admins only (see crate::admin): a
+//! model's firmware with the pins a unit has (no compiling: factory_image), then register the unit (its
 //! chip's MAC, read over USB) for a setup code to print on its label. The
 //! code is shown once and never stored in the clear.
 
@@ -58,41 +58,25 @@ pub async fn list_products(pool: web::Data<DbPool>, req: HttpRequest) -> HttpRes
 }
 
 // ── Firmware ─────────────────────────────────────────────────────────────────
+//
+// No compiling: a unit's firmware is its board's CI-built generic image with
+// the unit's factory settings written in (factory_image), made on request.
 
-#[derive(Clone)]
-enum Build {
-    Building,
-    Ready(PathBuf),
-    Failed(String),
-}
+/// Made images by id (release version + model + pins), for this run of the
+/// server.
+static BUILDS: Mutex<Option<HashMap<String, PathBuf>>> = Mutex::new(None);
 
-/// Builds by id (model + pins), for this run of the server: a restart, which
-/// is also when the firmware source changes, builds afresh.
-static BUILDS: Mutex<Option<HashMap<String, Build>>> = Mutex::new(None);
-
-fn build_id(model: &str, pins: &UnitPins, low: &ActiveLow) -> String {
+fn build_id(version: &str, model: &str, pins: &UnitPins, low: &ActiveLow) -> String {
     let key = format!(
-        "{model}|{}|{}",
+        "{version}|{model}|{}|{}",
         serde_json::to_string(pins).unwrap_or_default(),
         serde_json::to_string(low).unwrap_or_default()
     );
     Sha256::digest(key.as_bytes())[..12].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn build_status(id: &str) -> Option<Build> {
+fn built(id: &str) -> Option<PathBuf> {
     BUILDS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(id).cloned())
-}
-
-fn set_build(id: &str, b: Build) {
-    BUILDS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(id.to_string(), b);
-}
-
-fn build_json(id: &str, b: &Build) -> serde_json::Value {
-    match b {
-        Build::Building => json!({ "id": id, "status": "building" }),
-        Build::Ready(_) => json!({ "id": id, "status": "ready" }),
-        Build::Failed(log) => json!({ "id": id, "status": "failed", "log": log }),
-    }
 }
 
 #[derive(Deserialize)]
@@ -104,8 +88,27 @@ pub struct FirmwareBody {
     pub active_low: ActiveLow,
 }
 
-/// The firmware for a model with these pins: starts building it unless it's
-/// built or building already. Poll GET /admin/firmware/{id}.
+/// Writes the unit's full flash (bootloader, partitions, its firmware) into `out`.
+fn make_images(
+    image: &crate::ota::release::ReleaseImage,
+    settings: &serde_json::Value,
+    out: &std::path::Path,
+) -> Result<(), String> {
+    let (Some(bootloader), Some(partitions)) = (&image.bootloader, &image.partitions) else {
+        return Err("this server's firmware release has no bootloader or partition table".into());
+    };
+    let app = std::fs::read(&image.path).map_err(|e| format!("read {}: {e}", image.path.display()))?;
+    let app = super::factory_image::patch(&app, settings)?;
+    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    std::fs::write(out.join("firmware.bin"), app).map_err(|e| e.to_string())?;
+    std::fs::copy(bootloader, out.join("bootloader.bin")).map_err(|e| e.to_string())?;
+    std::fs::copy(partitions, out.join("partitions.bin")).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The firmware for a unit of a model with these pins, ready at once: the
+/// response says "ready" (or "failed", with why). Fetch its parts from
+/// GET /admin/firmware/{id}/{part}.
 pub async fn request_firmware(pool: web::Data<DbPool>, req: HttpRequest, body: web::Json<FirmwareBody>) -> HttpResponse {
     {
         let conn = &mut db_conn!(pool);
@@ -121,46 +124,43 @@ pub async fn request_firmware(pool: web::Data<DbPool>, req: HttpRequest, body: w
         Ok(l) => l,
         Err(msg) => return bad_request(&msg),
     };
-    let id = build_id(&m.id, &pins, &low);
-    match build_status(&id) {
-        Some(b @ (Build::Building | Build::Ready(_))) => return HttpResponse::Ok().json(build_json(&id, &b)),
-        _ => set_build(&id, Build::Building),
+    let Some(image) = crate::ota::release::for_board(&m.board) else {
+        let log = format!("This server has no firmware release for the {} board (CI's firmware:release job).", m.board);
+        error!("[factory] {log}");
+        return HttpResponse::Ok().json(json!({ "id": "", "status": "failed", "log": log }));
+    };
+    let id = build_id(&image.version, &m.id, &pins, &low);
+    if built(&id).is_some() {
+        return HttpResponse::Ok().json(json!({ "id": id, "status": "ready" }));
     }
-    let (env, board) = (m.pio_env.clone(), crate::ota::boards::resolve(Some(&m.board)).id.clone());
+    let settings = super::factory_image::factory_settings(
+        &m,
+        &pins,
+        &low,
+        &crate::ota::web::device_broker(),
+        crate::ota::web::device_mqtt_port(),
+    );
     let out = PathBuf::from(crate::ota::web::firmware_dir()).join("products").join(&id);
-    let part = m.components[0].clone();
-    let flags = vec![
-        ("NEXORA_UNIT_PIN", pins.get(&part.key).unwrap_or(part.pin)),
-        ("NEXORA_UNIT_LED_PIN", m.led_with(&pins)),
-        ("NEXORA_UNIT_ACTIVE_LOW", i64::from(low.get(&part.key).unwrap_or(part.active_low))),
-        ("NEXORA_UNIT_LED_ACTIVE_LOW", i64::from(low.get("led").unwrap_or(LED_ACTIVE_LOW))),
-    ];
-    let bid = id.clone();
-    tokio::spawn(async move {
-        let result = tokio::task::spawn_blocking(move || {
-            let flags: Vec<(&str, i64)> = flags.iter().map(|(n, p)| (*n, *p)).collect();
-            crate::ota::web::build_product_images(&env, &board, &flags, &out).map(|_| out)
-        })
-        .await;
-        match result {
-            Ok(Ok(dir)) => set_build(&bid, Build::Ready(dir)),
-            Ok(Err(log)) => {
-                error!("[factory] build {bid} failed:\n{log}");
-                set_build(&bid, Build::Failed(log));
-            }
-            Err(e) => set_build(&bid, Build::Failed(format!("build task panicked: {e}"))),
+    match make_images(&image, &settings, &out) {
+        Ok(()) => {
+            info!("[factory] firmware {id}: {} v{} with {settings}", m.id, image.version);
+            BUILDS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(id.clone(), out);
+            HttpResponse::Ok().json(json!({ "id": id, "status": "ready" }))
         }
-    });
-    HttpResponse::Accepted().json(build_json(&id, &Build::Building))
+        Err(log) => {
+            error!("[factory] firmware {id}: {log}");
+            HttpResponse::Ok().json(json!({ "id": id, "status": "failed", "log": log }))
+        }
+    }
 }
 
 pub async fn firmware_status(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
     let conn = &mut db_conn!(pool);
     admin!(req, conn);
     let id = path.into_inner();
-    match build_status(&id) {
-        Some(b) => HttpResponse::Ok().json(build_json(&id, &b)),
-        None => HttpResponse::NotFound().json(json!({ "error": "not_found", "message": "No such build. Start it again." })),
+    match built(&id) {
+        Some(_) => HttpResponse::Ok().json(json!({ "id": id, "status": "ready" })),
+        None => HttpResponse::NotFound().json(json!({ "error": "not_found", "message": "No such firmware. Request it again." })),
     }
 }
 
@@ -173,7 +173,7 @@ pub async fn firmware_part(pool: web::Data<DbPool>, req: HttpRequest, path: web:
         "bootloader" | "partitions" | "firmware" => format!("{part}.bin"),
         _ => return HttpResponse::NotFound().finish(),
     };
-    let Some(Build::Ready(dir)) = build_status(&id) else { return HttpResponse::NotFound().finish() };
+    let Some(dir) = built(&id) else { return HttpResponse::NotFound().finish() };
     match std::fs::read(dir.join(file)) {
         Ok(bytes) => HttpResponse::Ok().content_type("application/octet-stream").body(bytes),
         Err(e) => {

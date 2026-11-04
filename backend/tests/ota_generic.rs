@@ -1,10 +1,8 @@
 //! Updating a device without compiling: with a CI-built generic image for its
 //! board, "Update" sends the device its settings and, if it isn't running it
-//! yet, that image. The fake `pio` here fails, so any compile would show.
+//! yet, that image.
 
 mod common;
-
-use std::os::unix::fs::PermissionsExt;
 
 use common::*;
 use diesel::prelude::*;
@@ -26,9 +24,6 @@ fn setup() -> std::path::PathBuf {
         .to_string(),
     )
     .unwrap();
-    let pio = root.join("pio");
-    std::fs::write(&pio, "#!/bin/sh\necho 'compiled when it should not have' >&2\nexit 1\n").unwrap();
-    std::fs::set_permissions(&pio, std::fs::Permissions::from_mode(0o755)).unwrap();
     root
 }
 
@@ -56,10 +51,6 @@ async fn devices_are_updated_from_the_generic_image_and_settings_without_compili
     let root = setup();
     // SAFETY: this binary's only test; set before any handler reads them.
     unsafe {
-        std::env::set_var("NEXORA_PIO", root.join("pio"));
-        std::env::set_var("NEXORA_FIRMWARE_SRC_DIR", &root);
-        std::env::set_var("PLATFORMIO_BUILD_DIR", root.join("build"));
-        std::env::set_var("PLATFORMIO_CORE_DIR", root.join("core"));
         std::env::set_var("NEXORA_FIRMWARE_DIR", root.join("out"));
         std::env::set_var("NEXORA_FIRMWARE_RELEASE_DIR", root.join("release"));
     }
@@ -100,6 +91,22 @@ async fn devices_are_updated_from_the_generic_image_and_settings_without_compili
     assert_eq!(body["settingsOnly"], true, "{body}");
     assert_eq!(builds(&ctx, &device).len(), 1, "no new build");
     assert_eq!(triggered(&ctx, &device), 1, "no new firmware sent");
+
+    // Without deploy (the device is offline) the image waits for it: the
+    // server delivers it when it next comes online (ota::auto).
+    let (_, other) = send(&app, "POST", "/devices", As::Bearer(&u), Some(&json!({"name": "Offline"}))).await;
+    let other = other["id"].as_str().unwrap().to_string();
+    let (s, body) = send(&app, "POST", &format!("/devices/{other}/ota/build"), As::Bearer(&u), Some(&json!({ "deploy": false }))).await;
+    assert_eq!(s, 200, "{body}");
+    assert_eq!(builds(&ctx, &other).len(), 1);
+    assert_eq!(triggered(&ctx, &other), 0);
+
+    // A board with no generic image isn't supported (nothing is compiled).
+    let (s, _) = send(&app, "PUT", &format!("/devices/{other}/board"), As::Bearer(&u), Some(&json!({"board": "esp32dev"}))).await;
+    assert_eq!(s, 200);
+    let (s, body) = send(&app, "POST", &format!("/devices/{other}/ota/build"), As::Bearer(&u), Some(&json!({ "deploy": true }))).await;
+    assert_eq!(s, 400, "{body}");
+    assert_eq!(body["unsupported_board"], "esp32dev");
 
     std::fs::remove_dir_all(root).ok();
 }

@@ -251,7 +251,11 @@ export default function DeviceFirmwarePanel({
                   disabled={otaBusy}
                   style={{ background: '#25242b', border: '1px solid #2d2c33', borderRadius: 10, padding: '8px 10px', color: '#f4f2f8', fontSize: 13, fontFamily: 'inherit' }}
                 >
-                  {boards.map(b => <option key={b.id} value={b.id}>{b.label}</option>)}
+                  {boards.map(b => (
+                    <option key={b.id} value={b.id} disabled={b.supported === false && b.id !== board}>
+                      {b.label}{b.supported === false ? ' (not supported yet)' : ''}
+                    </option>
+                  ))}
                 </select>
               </label>
             )}
