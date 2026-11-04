@@ -600,6 +600,11 @@ async fn remove_device(conn: &mut diesel::SqliteConnection, mqtt: &AsyncClient, 
     for (home, device) in expired {
         login::clear_wipe(mqtt, &home, &device).await;
     }
+    // Its retained state goes too: the backend would otherwise keep replaying
+    // it, for a device it no longer has, on every reconnect.
+    for sub in ["fw", "status"] {
+        mqtt.publish(format!("home/{home_id}/devices/{device_id}/{sub}"), QoS::AtLeastOnce, true, Vec::<u8>::new()).await.ok();
+    }
     crate::products::db::release_device(conn, home_id, device_id)?;
     Ok(())
 }
