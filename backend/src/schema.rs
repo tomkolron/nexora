@@ -394,6 +394,15 @@ diesel::table! {
 }
 
 diesel::table! {
+    device_ota_keys (device_id) {
+        device_id -> Text,
+        home_id -> Text,
+        key_ids -> Text,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::table! {
     device_units (serial) {
         serial -> Text,
         model -> Text,
@@ -429,6 +438,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     device_firmware,
     device_logins,
     device_migrations,
+    device_ota_keys,
     device_health,
     device_sketch,
     device_states,

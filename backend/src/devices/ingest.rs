@@ -232,6 +232,10 @@ fn write_one(
     if m.suffix.starts_with("keys/") {
         return Ok(());
     }
+    // The OTA signing keys its firmware trusts (ota/signing.rs).
+    if m.suffix == "ota/keys" {
+        return crate::ota::signing::record_device_keys(conn, &m.user_id, &m.device_id, &m.payload);
+    }
     if m.suffix == "log" {
         log::debug!("[device] {}: {}", m.device_id, m.payload);
         return Ok(());

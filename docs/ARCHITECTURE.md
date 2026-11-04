@@ -755,7 +755,8 @@ Every 30 seconds (background Tokio task):
 
 - Every OTA manifest is Ed25519-signed over `version\nurl\nsha256\nsize\nexpires` with `NEXORA_OTA_SIGNING_KEY` (`backend/src/ota/signing.rs`)
 - Firmware verifies it with the public key in `firmware/keys/ota_public_key.h` and refuses unsigned or mis-signed manifests (`NexoraOTA.cpp`, rweather Crypto)
-- Firmware builds are refused when the server's key doesn't pair with that header; `/health` reports `ota_signing`
+- Several keys can be trusted and held at once, so the key rotates with no USB flash: devices report theirs on `ota/keys`, `/admin/ota-keys` says when an old one can go (docs/secrets.md)
+- Firmware builds are refused when the header trusts a key the server can't sign with; `/health` reports `ota_signing`
 
 ### Credential Protection
 

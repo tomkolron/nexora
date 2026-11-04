@@ -617,6 +617,9 @@ void NexoraDevice::reconnect() {
     publishSystemInfo();
     publishHealth();
     _lastHealthMs = millis();
+    // Which update-signing keys this firmware trusts, so the server knows when
+    // an old one can be retired (backend/src/ota/signing.rs). Retained.
+    if (_ota) _client.publish(topic("ota/keys").c_str(), _ota->trustedKeyIds().c_str(), true);
   } else {
     int rc = _client.state();
     Serial.printf("failed rc=%d\n", rc);

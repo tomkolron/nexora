@@ -674,6 +674,7 @@ static ROUTES: &[Route] = &[
         || json!({"code": "0000-0000-0000", "room_id": "{room}"})
     ),
     r!("GET", "/admin/products", "/admin/products", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
+    r!("GET", "/admin/ota-keys", "/admin/ota-keys", Unauthed("app admins only; 404 for everyone else (tests/ota_signing.rs)")),
     r!("POST", "/admin/units", "/admin/units", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
     r!("POST", "/admin/firmware", "/admin/firmware", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
     r!("GET", "/admin/firmware/{id}", "/admin/firmware/x", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),

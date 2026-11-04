@@ -298,6 +298,7 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/units/claim", web::post().to(crate::products::web::claim_unit))
         // The factory panel (app admins only; everyone else gets 404)
         .route("/admin/products", web::get().to(crate::products::admin::list_products))
+        .route("/admin/ota-keys", web::get().to(crate::products::admin::ota_keys))
         .route("/admin/units", web::post().to(crate::products::admin::register_unit))
         .route("/admin/firmware", web::post().to(crate::products::admin::request_firmware))
         .route("/admin/firmware/{id}", web::get().to(crate::products::admin::firmware_status))
