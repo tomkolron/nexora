@@ -666,6 +666,8 @@ static ROUTES: &[Route] = &[
     r!("POST", "/admin/firmware", "/admin/firmware", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
     r!("GET", "/admin/firmware/{id}", "/admin/firmware/x", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
     r!("GET", "/admin/firmware/{id}/{part}", "/admin/firmware/x/firmware", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
+    r!("GET", "/admin/monitoring", "/admin/monitoring", Unauthed("app admins only; 404 for everyone else (tests/monitoring.rs)")),
+    r!("GET", "/admin/monitoring/devices/{id}", "/admin/monitoring/devices/x", Unauthed("app admins only; 404 for everyone else (tests/monitoring.rs)")),
     r!(
         "POST",
         "/invites/{token}/signup",

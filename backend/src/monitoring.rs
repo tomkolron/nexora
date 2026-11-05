@@ -1,0 +1,435 @@
+//! The monitoring panel's API, for app admins only (see crate::admin): every
+//! customer device across every home, with the firmware it runs, its vitals and
+//! connection history, and the alerts each home has been shown. With settings
+//! pushed to devices instead of new firmware for each change, this is where we
+//! check which versions are out there and what's going wrong.
+//!
+//! Read-only: everything here is what ingest and the health monitor already
+//! record (device_health, device_events, health_issues, device_firmware).
+
+use std::collections::HashMap;
+
+use actix_web::{HttpRequest, HttpResponse, web};
+use chrono::NaiveDateTime;
+use diesel::prelude::*;
+use diesel::sqlite::SqliteConnection;
+use serde::Serialize;
+
+use crate::admin::require_app_admin;
+use crate::db::{DbPool, db_conn};
+use crate::health::models::{DeviceHealth, HealthIssue};
+use crate::schema::{device_events, device_firmware, device_health, device_units, health_issues, managed_devices, ota_events, users};
+
+/// Connection events shown for one device (the table keeps up to 1000).
+const EVENTS_SHOWN: i64 = 300;
+/// Alerts shown for one device, open and resolved.
+const ISSUES_SHOWN: i64 = 100;
+/// Update attempts shown for one device.
+const OTA_SHOWN: i64 = 50;
+
+#[derive(Serialize, Default)]
+pub struct Severities {
+    pub critical: usize,
+    pub warning: usize,
+    pub info: usize,
+}
+
+impl Severities {
+    fn add(&mut self, severity: &str) {
+        match severity {
+            "critical" => self.critical += 1,
+            "warning" => self.warning += 1,
+            _ => self.info += 1,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct VersionCount {
+    /// None: the device hasn't reported a version yet.
+    pub version: Option<String>,
+    pub devices: usize,
+}
+
+#[derive(Serialize)]
+pub struct Summary {
+    pub homes: usize,
+    pub devices: usize,
+    pub online: usize,
+    pub offline: usize,
+    /// Never heard from since it was added.
+    pub unknown: usize,
+    pub alerts: Severities,
+    /// Newest first.
+    pub versions: Vec<VersionCount>,
+    pub newest_version: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct DeviceRow {
+    pub id: String,
+    pub name: String,
+    pub home_id: String,
+    pub owner_name: String,
+    pub owner_email: String,
+    /// The product it was sold as, for units from the factory.
+    pub model: Option<String>,
+    pub serial: Option<String>,
+    pub created_at: NaiveDateTime,
+    /// online / offline / unknown
+    pub status: String,
+    pub status_changed_at: Option<NaiveDateTime>,
+    pub last_seen_at: Option<NaiveDateTime>,
+    pub uptime_s: Option<i64>,
+    pub rssi: Option<i32>,
+    pub free_heap: Option<i32>,
+    pub min_free_heap: Option<i32>,
+    pub reset_reason: Option<String>,
+    pub version: Option<String>,
+    pub target_version: Option<String>,
+    pub ota_status: Option<String>,
+    pub ota_error: Option<String>,
+    pub open_alerts: Severities,
+}
+
+#[derive(Serialize)]
+pub struct AlertRow {
+    pub id: String,
+    pub home_id: String,
+    pub owner_name: String,
+    pub owner_email: String,
+    pub subject_kind: String,
+    pub subject_id: String,
+    /// The device's name, for alerts about a device.
+    pub subject_name: Option<String>,
+    pub code: String,
+    pub severity: String,
+    pub title: String,
+    pub detail: String,
+    pub first_seen_at: NaiveDateTime,
+    pub last_seen_at: NaiveDateTime,
+    pub resolved_at: Option<NaiveDateTime>,
+    pub dismissed_at: Option<NaiveDateTime>,
+}
+
+#[derive(Serialize)]
+pub struct Overview {
+    pub summary: Summary,
+    pub devices: Vec<DeviceRow>,
+    /// Open alerts in every home (dismissed ones included, marked), most severe
+    /// first, then newest.
+    pub alerts: Vec<AlertRow>,
+}
+
+#[derive(Serialize)]
+pub struct EventRow {
+    pub kind: String,
+    pub detail: Option<String>,
+    pub created_at: NaiveDateTime,
+}
+
+#[derive(Serialize)]
+pub struct OtaRow {
+    pub version: String,
+    pub phase: String,
+    pub detail: Option<String>,
+    pub created_at: NaiveDateTime,
+}
+
+#[derive(Serialize)]
+pub struct DeviceDetail {
+    pub device: DeviceRow,
+    /// connect / disconnect / reboot, newest first.
+    pub events: Vec<EventRow>,
+    /// Open and resolved, newest first.
+    pub alerts: Vec<AlertRow>,
+    pub updates: Vec<OtaRow>,
+}
+
+/// Orders "1.10.2" after "1.9.0": numeric parts compared as numbers, the rest
+/// as text.
+fn version_key(v: &str) -> Vec<(u64, String)> {
+    v.trim_start_matches('v')
+        .split(['.', '-', '+'])
+        .map(|p| (p.parse::<u64>().unwrap_or(0), p.to_string()))
+        .collect()
+}
+
+fn severity_rank(s: &str) -> u8 {
+    match s {
+        "critical" => 0,
+        "warning" => 1,
+        _ => 2,
+    }
+}
+
+struct Owner {
+    name: String,
+    email: String,
+}
+
+fn owners(conn: &mut SqliteConnection) -> QueryResult<HashMap<String, Owner>> {
+    Ok(users::table
+        .select((users::id, users::name, users::email))
+        .load::<(String, String, String)>(conn)?
+        .into_iter()
+        .map(|(id, name, email)| (id, Owner { name, email }))
+        .collect())
+}
+
+type Firmware = (Option<String>, Option<String>, String, Option<String>);
+
+/// Every device row, optionally just one.
+fn device_rows(conn: &mut SqliteConnection, only: Option<&str>) -> QueryResult<Vec<DeviceRow>> {
+    let mut q = managed_devices::table
+        .select((managed_devices::id, managed_devices::user_id, managed_devices::name, managed_devices::created_at))
+        .into_boxed();
+    if let Some(id) = only {
+        q = q.filter(managed_devices::id.eq(id.to_string()));
+    }
+    let devices = q.load::<(String, String, String, NaiveDateTime)>(conn)?;
+
+    let owners = owners(conn)?;
+    let mut hq = device_health::table.select(DeviceHealth::as_select()).into_boxed();
+    if let Some(id) = only {
+        hq = hq.filter(device_health::device_id.eq(id.to_string()));
+    }
+    let health: HashMap<(String, String), DeviceHealth> = hq
+        .load(conn)?
+        .into_iter()
+        .map(|h| ((h.user_id.clone(), h.device_id.clone()), h))
+        .collect();
+    let firmware: HashMap<String, Firmware> = device_firmware::table
+        .select((
+            device_firmware::device_id,
+            device_firmware::current_version,
+            device_firmware::target_version,
+            device_firmware::ota_status,
+            device_firmware::last_error,
+        ))
+        .load::<(String, Option<String>, Option<String>, String, Option<String>)>(conn)?
+        .into_iter()
+        .map(|(id, cur, tgt, st, err)| (id, (cur, tgt, st, err)))
+        .collect();
+    let units: HashMap<String, (String, String)> = device_units::table
+        .filter(device_units::device_id.is_not_null())
+        .select((device_units::device_id, device_units::model, device_units::serial))
+        .load::<(Option<String>, String, String)>(conn)?
+        .into_iter()
+        .filter_map(|(d, m, s)| Some((d?, (m, s))))
+        .collect();
+    let mut open: HashMap<String, Severities> = HashMap::new();
+    for (subject, severity) in health_issues::table
+        .filter(health_issues::subject_kind.eq("device"))
+        .filter(health_issues::resolved_at.is_null())
+        .select((health_issues::subject_id, health_issues::severity))
+        .load::<(String, String)>(conn)?
+    {
+        open.entry(subject).or_default().add(&severity);
+    }
+
+    let mut rows: Vec<DeviceRow> = devices
+        .into_iter()
+        .map(|(id, home_id, name, created_at)| {
+            let owner = owners.get(&home_id);
+            let h = health.get(&(home_id.clone(), id.clone()));
+            let fw = firmware.get(&id);
+            let unit = units.get(&id);
+            DeviceRow {
+                owner_name: owner.map(|o| o.name.clone()).unwrap_or_default(),
+                owner_email: owner.map(|o| o.email.clone()).unwrap_or_default(),
+                model: unit.map(|u| u.0.clone()),
+                serial: unit.map(|u| u.1.clone()),
+                created_at,
+                status: h.map(|h| h.status.clone()).unwrap_or_else(|| "unknown".into()),
+                status_changed_at: h.map(|h| h.status_changed_at),
+                last_seen_at: h.and_then(|h| h.last_seen_at),
+                uptime_s: h.and_then(|h| h.uptime_s),
+                rssi: h.and_then(|h| h.rssi),
+                free_heap: h.and_then(|h| h.free_heap),
+                min_free_heap: h.and_then(|h| h.min_free_heap),
+                reset_reason: h.and_then(|h| h.reset_reason.clone()),
+                version: fw.and_then(|f| f.0.clone()),
+                target_version: fw.and_then(|f| f.1.clone()),
+                ota_status: fw.map(|f| f.2.clone()),
+                ota_error: fw.and_then(|f| f.3.clone()),
+                open_alerts: open.remove(&id).unwrap_or_default(),
+                id,
+                home_id,
+                name,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        (a.owner_name.to_lowercase(), &a.home_id, a.name.to_lowercase())
+            .cmp(&(b.owner_name.to_lowercase(), &b.home_id, b.name.to_lowercase()))
+    });
+    Ok(rows)
+}
+
+fn alert_rows(
+    conn: &mut SqliteConnection,
+    issues: Vec<HealthIssue>,
+    names: &HashMap<String, String>,
+) -> QueryResult<Vec<AlertRow>> {
+    let owners = owners(conn)?;
+    Ok(issues
+        .into_iter()
+        .map(|i| {
+            let owner = owners.get(&i.user_id);
+            AlertRow {
+                owner_name: owner.map(|o| o.name.clone()).unwrap_or_default(),
+                owner_email: owner.map(|o| o.email.clone()).unwrap_or_default(),
+                subject_name: (i.subject_kind == "device").then(|| names.get(&i.subject_id).cloned()).flatten(),
+                id: i.id,
+                home_id: i.user_id,
+                subject_kind: i.subject_kind,
+                subject_id: i.subject_id,
+                code: i.code,
+                severity: i.severity,
+                title: i.title,
+                detail: i.detail,
+                first_seen_at: i.first_seen_at,
+                last_seen_at: i.last_seen_at,
+                resolved_at: i.resolved_at,
+                dismissed_at: i.dismissed_at,
+            }
+        })
+        .collect())
+}
+
+pub fn overview(conn: &mut SqliteConnection) -> QueryResult<Overview> {
+    let devices = device_rows(conn, None)?;
+    let names: HashMap<String, String> = devices.iter().map(|d| (d.id.clone(), d.name.clone())).collect();
+    let mut issues: Vec<HealthIssue> = health_issues::table
+        .filter(health_issues::resolved_at.is_null())
+        .select(HealthIssue::as_select())
+        .load(conn)?;
+    issues.sort_by(|a, b| {
+        severity_rank(&a.severity)
+            .cmp(&severity_rank(&b.severity))
+            .then(b.first_seen_at.cmp(&a.first_seen_at))
+    });
+    let alerts = alert_rows(conn, issues, &names)?;
+
+    let mut by_version: HashMap<Option<String>, usize> = HashMap::new();
+    let mut severities = Severities::default();
+    let (mut online, mut offline, mut unknown) = (0, 0, 0);
+    let mut homes = std::collections::HashSet::new();
+    for d in &devices {
+        homes.insert(d.home_id.as_str());
+        *by_version.entry(d.version.clone()).or_default() += 1;
+        match d.status.as_str() {
+            "online" => online += 1,
+            "offline" => offline += 1,
+            _ => unknown += 1,
+        }
+    }
+    for a in alerts.iter().filter(|a| a.dismissed_at.is_none()) {
+        severities.add(&a.severity);
+    }
+    let mut versions: Vec<VersionCount> =
+        by_version.into_iter().map(|(version, devices)| VersionCount { version, devices }).collect();
+    versions.sort_by(|a, b| match (&a.version, &b.version) {
+        (Some(x), Some(y)) => version_key(y).cmp(&version_key(x)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    });
+    let newest_version = versions.first().and_then(|v| v.version.clone());
+
+    Ok(Overview {
+        summary: Summary {
+            homes: homes.len(),
+            devices: devices.len(),
+            online,
+            offline,
+            unknown,
+            alerts: severities,
+            versions,
+            newest_version,
+        },
+        devices,
+        alerts,
+    })
+}
+
+pub fn device_detail(conn: &mut SqliteConnection, device_id: &str) -> QueryResult<Option<DeviceDetail>> {
+    let Some(device) = device_rows(conn, Some(device_id))?.into_iter().next() else {
+        return Ok(None);
+    };
+    let events = device_events::table
+        .filter(device_events::user_id.eq(&device.home_id))
+        .filter(device_events::device_id.eq(device_id))
+        .order((device_events::created_at.desc(), device_events::id.desc()))
+        .limit(EVENTS_SHOWN)
+        .select((device_events::kind, device_events::detail, device_events::created_at))
+        .load::<(String, Option<String>, NaiveDateTime)>(conn)?
+        .into_iter()
+        .map(|(kind, detail, created_at)| EventRow { kind, detail, created_at })
+        .collect();
+    let issues = health_issues::table
+        .filter(health_issues::user_id.eq(&device.home_id))
+        .filter(health_issues::subject_kind.eq("device"))
+        .filter(health_issues::subject_id.eq(device_id))
+        .order(health_issues::first_seen_at.desc())
+        .limit(ISSUES_SHOWN)
+        .select(HealthIssue::as_select())
+        .load(conn)?;
+    let names = HashMap::from([(device.id.clone(), device.name.clone())]);
+    let alerts = alert_rows(conn, issues, &names)?;
+    let updates = ota_events::table
+        .filter(ota_events::device_id.eq(device_id))
+        .order(ota_events::created_at.desc())
+        .limit(OTA_SHOWN)
+        .select((ota_events::version, ota_events::phase, ota_events::detail, ota_events::created_at))
+        .load::<(String, String, Option<String>, NaiveDateTime)>(conn)?
+        .into_iter()
+        .map(|(version, phase, detail, created_at)| OtaRow { version, phase, detail, created_at })
+        .collect();
+    Ok(Some(DeviceDetail { device, events, alerts, updates }))
+}
+
+/// `GET /admin/monitoring`: every device in every home, the firmware versions
+/// out there, and the open alerts.
+pub async fn overview_api(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
+    let conn = &mut db_conn!(pool);
+    if let Err(r) = require_app_admin(&req, conn) {
+        return r;
+    }
+    match overview(conn) {
+        Ok(o) => HttpResponse::Ok().json(o),
+        Err(e) => {
+            log::error!("[monitoring] overview: {e}");
+            HttpResponse::InternalServerError().finish()
+        }
+    }
+}
+
+/// `GET /admin/monitoring/devices/{id}`: one device's connection log, its
+/// alerts (resolved ones too) and update attempts.
+pub async fn device_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+    let conn = &mut db_conn!(pool);
+    if let Err(r) = require_app_admin(&req, conn) {
+        return r;
+    }
+    match device_detail(conn, &path) {
+        Ok(Some(d)) => HttpResponse::Ok().json(d),
+        Ok(None) => HttpResponse::NotFound().finish(),
+        Err(e) => {
+            log::error!("[monitoring] device {}: {e}", path.as_str());
+            HttpResponse::InternalServerError().finish()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version_key;
+
+    #[test]
+    fn versions_order_numerically() {
+        assert!(version_key("1.10.0") > version_key("1.9.3"));
+        assert!(version_key("v2.0.0") > version_key("1.99.0"));
+    }
+}

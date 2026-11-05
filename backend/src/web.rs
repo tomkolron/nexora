@@ -304,6 +304,9 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/admin/firmware", web::post().to(crate::products::admin::request_firmware))
         .route("/admin/firmware/{id}", web::get().to(crate::products::admin::firmware_status))
         .route("/admin/firmware/{id}/{part}", web::get().to(crate::products::admin::firmware_part))
+        // The monitoring panel (app admins only)
+        .route("/admin/monitoring", web::get().to(crate::monitoring::overview_api))
+        .route("/admin/monitoring/devices/{id}", web::get().to(crate::monitoring::device_api))
         // Templates
         .route("/templates", web::get().to(list_templates_api))
         .route("/templates", web::post().to(create_template_api))

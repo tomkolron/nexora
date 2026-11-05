@@ -1,0 +1,69 @@
+//! The monitoring panel: app admins see every home's devices, versions,
+//! connection log and alerts; nobody else can tell it exists.
+
+mod common;
+
+use common::*;
+use nexora::devices::ingest::{ChartedTopics, Incoming, write_batch};
+use serde_json::json;
+
+fn publish(ctx: &Ctx, user: &TestUser, device: &str, suffix: &str, payload: &str) {
+    let m = Incoming::parse(&format!("home/{}/devices/{device}/{suffix}", user.id), payload.as_bytes()).unwrap();
+    write_batch(&mut ctx.conn(), &[m], &mut ChartedTopics::default()).unwrap();
+}
+
+#[actix_web::test]
+async fn admins_see_every_homes_devices_and_alerts() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let a = ctx.user("alice");
+    let b = ctx.user("bob");
+    let (_, dev) = send(&app, "POST", "/devices", As::Bearer(&a), Some(&json!({"name": "Porch"}))).await;
+    let porch = dev["id"].as_str().unwrap().to_string();
+    let (_, dev) = send(&app, "POST", "/devices", As::Bearer(&b), Some(&json!({"name": "Kettle"}))).await;
+    let kettle = dev["id"].as_str().unwrap().to_string();
+
+    publish(&ctx, &a, &porch, "status", "online");
+    publish(&ctx, &a, &porch, "fw", "1.4.0");
+    publish(&ctx, &a, &porch, "health", r#"{"rssi":-88,"uptime":7200,"heap":150000,"min_heap":120000,"reset":"power-on"}"#);
+    publish(&ctx, &b, &kettle, "status", "online");
+    publish(&ctx, &b, &kettle, "fw", "1.10.0");
+    // The monitor records alice's weak-signal alert.
+    send(&app, "GET", "/home-health", As::Bearer(&a), None).await;
+
+    // Everyone else: it isn't there.
+    assert_eq!(send(&app, "GET", "/admin/monitoring", As::Anonymous, None).await.0, 404);
+    assert_eq!(send(&app, "GET", "/admin/monitoring", As::Bearer(&a), None).await.0, 404);
+    let path = format!("/admin/monitoring/devices/{porch}");
+    assert_eq!(send(&app, "GET", &path, As::Bearer(&a), None).await.0, 404);
+
+    let admin = ctx.app_admin();
+    let (status, o) = send(&app, "GET", "/admin/monitoring", As::Bearer(&admin), None).await;
+    assert_eq!(status, 200, "{o}");
+    assert_eq!(o["summary"]["homes"], 2);
+    assert_eq!(o["summary"]["devices"], 2);
+    assert_eq!(o["summary"]["online"], 2);
+    assert_eq!(o["summary"]["newest_version"], "1.10.0");
+    assert_eq!(o["summary"]["versions"][0]["version"], "1.10.0");
+    assert_eq!(o["summary"]["versions"][1]["version"], "1.4.0");
+
+    let rows = o["devices"].as_array().unwrap();
+    let row = rows.iter().find(|d| d["id"] == porch.as_str()).unwrap();
+    assert_eq!(row["home_id"], a.id.as_str());
+    assert_eq!(row["version"], "1.4.0");
+    assert_eq!(row["uptime_s"], 7200);
+    assert_eq!(row["rssi"], -88);
+    assert_eq!(row["open_alerts"]["critical"], 1);
+
+    let alert = o["alerts"].as_array().unwrap().iter().find(|i| i["code"] == "weak_signal").unwrap();
+    assert_eq!(alert["home_id"], a.id.as_str());
+    assert_eq!(alert["subject_name"], "Porch");
+
+    let (status, d) = send(&app, "GET", &path, As::Bearer(&admin), None).await;
+    assert_eq!(status, 200, "{d}");
+    assert_eq!(d["device"]["name"], "Porch");
+    assert_eq!(d["events"][0]["kind"], "connect");
+    assert_eq!(d["alerts"][0]["code"], "weak_signal");
+
+    assert_eq!(send(&app, "GET", "/admin/monitoring/devices/nope", As::Bearer(&admin), None).await.0, 404);
+}
