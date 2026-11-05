@@ -31,8 +31,22 @@ struct ProvState {
     BLECharacteristic* dpp = nullptr;
 };
 static ProvState* s_state   = nullptr;
+static BLEServer* s_server  = nullptr;
 static bool       s_inited  = false;   // BLEDevice::init() called
 static bool       s_running = false;   // currently advertising
+
+// A phone connecting stops advertising (one connection at a time), and
+// nothing started it again: a phone that left setup before sending Wi-Fi left
+// the device invisible until it restarted. Advertise again as soon as it goes.
+class ProvServerCB : public BLEServerCallbacks {
+public:
+    void onDisconnect(BLEServer*) override {
+        if (!s_running) return;
+        BLEDevice::startAdvertising();
+        Serial.println("[prov] phone disconnected — advertising again");
+    }
+};
+static ProvServerCB s_serverCB;
 
 static void startBle(const String& name) {
     if (!s_inited) {
@@ -46,7 +60,17 @@ static void startBle(const String& name) {
     // Reset commit flag in case we're re-entering after a failed attempt.
     s_state->cmit.value = "";
 
+    // Started before (stopped once MQTT connected, now needed again): the
+    // service is still there, so advertise it rather than build a second one.
+    if (s_server != nullptr) {
+        BLEDevice::startAdvertising();
+        s_running = true;
+        return;
+    }
+
     BLEServer*  server = BLEDevice::createServer();
+    s_server = server;
+    server->setCallbacks(&s_serverCB);
     // 10 characteristics × 2 handles each + 1 service = 21 minimum; 32 gives headroom.
     BLEService* svc    = server->createService(BLEUUID(NEXORA_PROV_SVC_UUID), 32);
 
