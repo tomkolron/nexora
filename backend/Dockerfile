@@ -29,19 +29,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libsqlite3-0 \
     ca-certificates \
     curl \
-    git \
-    python3 \
-    python3-venv \
     && rm -rf /var/lib/apt/lists/*
-
-# PlatformIO in an isolated venv — the ESP32 platform/toolchain downloads on the
-# first build into /root/.platformio (mount a volume to cache it).
-RUN python3 -m venv /opt/pio && /opt/pio/bin/pip install --no-cache-dir platformio
 
 WORKDIR /app
 COPY --from=builder /app/target/release/nexora ./nexora
+# The generic firmware images CI built (firmware:release), which devices are
+# updated with: nothing is compiled on the server.
+COPY firmware-release ./firmware-release
 
 ENV RUST_LOG=info \
-    NEXORA_PIO=/opt/pio/bin/pio
+    NEXORA_FIRMWARE_RELEASE_DIR=/app/firmware-release
 EXPOSE 8080
 CMD ["./nexora"]

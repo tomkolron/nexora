@@ -5,7 +5,8 @@
  * The point is a device that comes back from a power cut with no working
  * network still does the right thing: lights on if it is the evening, off if it
  * is 4am. Nothing here runs on the server or in the app at runtime — it is
- * compiled into the sketch (see backend/src/ota/sketch.rs) and evaluated on the
+ * sent to the device with its settings (backend/src/ota/settings.rs), saved
+ * there, and evaluated on the
  * ESP32 before Wi-Fi is even attempted (firmware NexoraSchedule.{h,cpp}).
  *
  * Rules live in each component's `config` JSON under `startup`, which is the
@@ -101,8 +102,8 @@ export function parseSchedule(config: unknown): StartupSchedule | null {
 
 /**
  * Write a schedule into a config object, or strip it when there is nothing to
- * say. An empty `startup` key would make the backend emit an empty managed
- * region into every sketch, so absence is the right encoding for "none".
+ * say. An empty `startup` key would be sent to the device as an empty
+ * schedule, so absence is the right encoding for "none".
  */
 export function applySchedule(
   config: Record<string, unknown>,

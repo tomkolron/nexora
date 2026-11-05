@@ -138,7 +138,7 @@ async fn a_push_cannot_move_its_device_into_another_users_room() {
     assert!(ids(&snapshot(&app, &a).await, "templates").is_empty());
 }
 
-/// Regression: a device that ever had an OTA build or an opened sketch has
+/// Regression: a device that ever had an OTA build or a chosen board has
 /// rows in firmware_builds / device_sketch that reference it without ON
 /// DELETE. Deleting it must still work, over HTTP and over sync.
 #[actix_web::test]
@@ -161,10 +161,10 @@ async fn devices_with_ota_history_can_be_deleted() {
     for d in ["d1", "d2"] {
         let (s, _) = send(
             &app,
-            "GET",
-            &format!("/devices/{d}/sketch"),
+            "PUT",
+            &format!("/devices/{d}/board"),
             As::Bearer(&a),
-            None,
+            Some(&json!({"board": "c3_supermini"})),
         )
         .await;
         assert_eq!(s, 200);

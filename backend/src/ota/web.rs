@@ -4,32 +4,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 use super::db;
-use super::regions;
-use super::sketch;
 use super::state;
-use super::workspace;
 use super::{boards, boards::Board};
 use crate::db::{DbPool, db_conn};
 use crate::templates::db::{get_managed_device, list_components, list_devices_for_template};
 use crate::templates::models::{ManagedDevice, TemplateComponent};
 use crate::tokens::{create_download_token, verify_download_token};
-use crate::users::models::User;
 use crate::homes::require_home;
 
-// Serialise concurrent firmware builds: only one pio invocation may write to the
-// sketch directory at a time to avoid corrupting nexora_device.ino mid-compile.
-static BUILD_LOCK: Mutex<()> = Mutex::new(());
-
-/// Longest a single `pio run` may take before it is killed. Generous because a
-/// host's first build downloads the ESP32 toolchain; a normal compile takes
-/// well under two minutes.
-const BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
-/// For a board's first build in its workspace: it downloads the toolchain and
-/// rebuilds the board's ESP-IDF libraries (see workspace.rs).
-const COLD_BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 // ── env helpers ───────────────────────────────────────────────────────────────
 
@@ -39,22 +23,16 @@ fn env_or(key: &str, default: &str) -> String {
 pub(crate) fn firmware_dir() -> String {
     env_or("NEXORA_FIRMWARE_DIR", "/tmp/nexora_ota")
 }
-pub(crate) fn firmware_src_dir() -> String {
-    env_or("NEXORA_FIRMWARE_SRC_DIR", "../firmware")
-}
 fn firmware_base_url() -> String {
     env_or("NEXORA_FIRMWARE_BASE_URL", "https://127.0.0.1:8443")
 }
-fn device_broker() -> String {
+pub(crate) fn device_broker() -> String {
     env_or("NEXORA_DEVICE_BROKER", crate::defaults::DEVICE_BROKER)
 }
-fn device_mqtt_port() -> u16 {
+pub(crate) fn device_mqtt_port() -> u16 {
     env_or("NEXORA_DEVICE_MQTT_PORT", "8883")
         .parse()
         .unwrap_or(8883)
-}
-fn pio_bin() -> String {
-    env_or("NEXORA_PIO", "pio")
 }
 fn status_led_pin() -> i64 {
     env_or("NEXORA_STATUS_LED_PIN", "-1").parse().unwrap_or(-1)
@@ -63,7 +41,7 @@ fn device_mqtt_tls() -> bool {
     env_or("NEXORA_DEVICE_MQTT_TLS", "true") != "false"
 }
 
-// ── Build: generate config from components + compile ───────────────────────────
+// ── Update: settings from components, plus the generic image ──────────────────
 
 #[derive(Deserialize, Default)]
 pub struct BuildBody {
@@ -75,19 +53,6 @@ pub struct BuildBody {
     /// for it is closed or navigated away from mid-build.
     #[serde(default)]
     pub deploy: bool,
-}
-
-/// The home owner's account (firmware always carries the owner's MQTT login).
-macro_rules! owner_of {
-    ($home:expr, $conn:expr) => {
-        match $home.owner($conn) {
-            Ok(o) => o,
-            Err(e) => {
-                log::error!("[ota] home owner lookup failed: {e}");
-                return HttpResponse::InternalServerError().finish();
-            }
-        }
-    };
 }
 
 fn build_config_json(
@@ -296,16 +261,6 @@ fn unit_or_none(conn: &mut diesel::SqliteConnection, device_id: &str) -> Option<
         .flatten()
 }
 
-fn current_cfg(
-    conn: &mut diesel::SqliteConnection,
-    user: &User,
-    device: &ManagedDevice,
-    device_id: &str,
-) -> Value {
-    let components = device_components(conn, device, device_id, &user.id);
-    let unit = unit_or_none(conn, device_id);
-    build_config_json(&login_or_blank(conn, &user.id, device_id), unit.as_ref(), device, &components, "", "", "0.0.0")
-}
 
 pub async fn build_firmware_api(
     pool: web::Data<DbPool>,
@@ -328,9 +283,11 @@ pub async fn build_firmware_api(
     start_build(pool, mqtt, home_id, path.into_inner(), body.into_inner()).await
 }
 
-/// Builds `device_id`'s firmware (and with `deploy`, updates the device once
-/// it compiles): for the app, and for moving older devices to their own login
-/// (devices::migrate). The caller checks the right to.
+/// Updates `device_id` (and with `deploy`, sends it at once): its settings,
+/// and its board's generic image if it isn't running it. For the app, and for
+/// moving older devices to their own login (devices::migrate). The caller
+/// checks the right to. Nothing is compiled: a board without a generic image
+/// isn't supported.
 pub async fn start_build(
     pool: web::Data<DbPool>,
     mqtt: web::Data<AsyncClient>,
@@ -338,526 +295,156 @@ pub async fn start_build(
     device_id: String,
     body: BuildBody,
 ) -> HttpResponse {
-    // Gather everything from DB, then release the connection before spawning.
-    let (source, benv, board_key, build_id, user_id, version) = {
-        let conn = &mut db_conn!(pool);
-
-        let device = match get_managed_device(conn, &device_id, &home_id) {
-            Ok(Some(d)) => d,
-            Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
-            Err(e) => {
-                log::error!("{e}");
-                return HttpResponse::InternalServerError().finish();
-            }
-        };
-        let components = device_components(conn, &device, &device_id, &home_id);
-
-        let version = body
-            .version
-            .clone()
-            .unwrap_or_else(default_version);
-        let wifi_ssid = body.wifi_ssid.clone().unwrap_or_default();
-        let wifi_pass = body.wifi_pass.clone().unwrap_or_default();
-        if wifi_ssid.is_empty() {
-            log::info!(
-                "[ota] build device={device_id}: no WiFi — device will use BLE provisioning on first boot"
-            );
+    let conn = &mut db_conn!(pool);
+    let device = match get_managed_device(conn, &device_id, &home_id) {
+        Ok(Some(d)) => d,
+        Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
+        Err(e) => {
+            log::error!("{e}");
+            return HttpResponse::InternalServerError().finish();
         }
-
-        let owner = match crate::homes::db::get_user(conn, &home_id) {
-            Ok(Some(o)) => o,
-            Ok(None) => return HttpResponse::NotFound().json(json!({"error": "home not found"})),
-            Err(e) => {
-                log::error!("[ota] home owner lookup failed: {e}");
-                return HttpResponse::InternalServerError().finish();
-            }
-        };
-
-        let login = login_or_blank(conn, &owner.id, &device_id);
-        let unit = unit_or_none(conn, &device_id);
-        let cfg = build_config_json(
-            &login,
-            unit.as_ref(),
-            &device,
-            &components,
-            &wifi_ssid,
-            &wifi_pass,
-            &version,
-        );
-        let comp_count = cfg["components"].as_array().map(|a| a.len()).unwrap_or(0);
-
-        // Compile the device's stored, editable sketch, seeding one from the
-        // current components if none exists yet. In a managed sketch, regions
-        // the user never edited follow their components first (a new pin,
-        // active-low, a part added or removed), or a change made in the
-        // component editor would never reach the device; hand-edited regions
-        // and all the user's own code are compiled exactly as saved.
-        let stored = db::get_sketch(conn, &device_id).ok().flatten();
-        // A unit we sold starts out on its own board.
-        let board_id = stored
-            .as_ref()
-            .map(|s| s.board.clone())
-            .or_else(|| unit.as_ref().map(|u| u.board.clone()))
-            .unwrap_or_else(|| boards::default_id().to_string());
-        let mode = stored
-            .as_ref()
-            .map(|s| s.mode.clone())
-            .unwrap_or_else(|| "managed".to_string());
-
-        let generated = sketch::generate_regions(&cfg);
-        let source = match stored {
-            Some(s) if s.mode == "managed" => {
-                let base = db::sketch_base(&s);
-                let synced = regions::sync_tracked(&s.source, &generated, sketch::is_structural, base.as_ref());
-                if !synced.kept.is_empty() {
-                    log::info!("[ota] build device={device_id}: kept hand-edited regions {:?}", synced.kept);
-                }
-                if synced.source != s.source || base.as_ref() != Some(&synced.base) {
-                    db::save_sketch(conn, &device_id, &board_id, &sketch::masked(&synced.source), &mode, &synced.base).ok();
-                }
-                synced.source
-            }
-            Some(s) => s.source,
-            None => {
-                let seeded = sketch::render(&cfg);
-                db::save_sketch(conn, &device_id, &board_id, &seeded, "managed", &regions::baseline(&generated)).ok();
-                seeded
-            }
-        };
-        // Always the current login: a sketch saved before device logins
-        // carries the owner's, which must not ship again.
-        let source = regions::replace_region(&source, "identity", &sketch::identity_block(&cfg));
-        // The image has to report this build's version, or a successful update
-        // looks like a rollback (see db::record_report).
-        let source = match sketch::stamp_version(&source, &version) {
-            Some(s) => s,
-            None => {
-                log::warn!(
-                    "[ota] build device={device_id}: sketch has no identity .fwVersion; \
-                     v{version} won't be reported by the device"
-                );
-                source
-            }
-        };
-        // The only place the real secrets go in: the copy handed to the
-        // compiler, never stored or sent back. The identity region was just
-        // regenerated, so both lines are there.
-        let source = sketch::with_secrets(&source, [&login.secret, &login.lan_key]).unwrap_or(source);
-        let board = boards::resolve(Some(&board_id));
-        let (benv, board_key) = (board.pio_env.clone(), board.id.clone());
-        log::info!(
-            "[ota] build queued device={device_id} version={version} board={board_id} env={benv} mode={mode} components={comp_count}"
-        );
-
-        // One build or update per device at a time, whichever client starts it:
-        // a second one would race the first to the device. Checked and claimed
-        // in one write transaction so two simultaneous requests can't both pass.
-        let claimed = conn.immediate_transaction(|conn| {
-            let busy = state::current(conn, &device_id)?;
-            if !busy.is_idle() {
-                return Ok(Err(busy.phase));
-            }
-            db::create_build(conn, &home_id, &device_id, &version, Some(&board_id)).map(Ok)
-        });
-        let build = match claimed {
-            Ok(Ok(b)) => b,
-            Ok(Err(phase)) => {
-                let error = if phase == "building" {
-                    "a build is already running for this device"
-                } else {
-                    "this device is being updated"
-                };
-                return HttpResponse::Conflict().json(json!({ "error": error, "phase": phase }));
-            }
-            Err(e) => {
-                log::error!("[ota] db create_build: {e}");
-                return HttpResponse::InternalServerError().finish();
-            }
-        };
-        state::publish(conn, mqtt.get_ref(), &home_id, &device_id).await;
-
-        (source, benv, board_key, build.id, home_id.clone(), version)
     };
+    let components = device_components(conn, &device, &device_id, &home_id);
+    let login = login_or_blank(conn, &home_id, &device_id);
+    let unit = unit_or_none(conn, &device_id);
+    let cfg = build_config_json(&login, unit.as_ref(), &device, &components, "", "", "0.0.0");
+    let board_id = device_board(conn, &device_id);
 
-    // Spawn compile in the background; publish outcome via MQTT.
-    let pool_bg = pool.clone();
-    let mqtt_bg = mqtt.clone();
-    let dev_id = device_id.clone();
-    let bid = build_id.clone();
-    let uid = user_id.clone();
-    let deploy = body.deploy;
-
-    tokio::spawn(async move {
-        let topic = format!("home/{uid}/builds/{bid}");
-        let fw_src = firmware_src_dir();
-        let out_dir = firmware_dir();
-        let pio = pio_bin();
-
-        let pio_build_dir = pio_build_dir(&fw_src);
-        let artifact = PathBuf::from(&out_dir).join(format!("{bid}.bin"));
-        // No outer timeout: time spent queued behind another build is fine, and
-        // run_build kills pio itself if the compile hangs.
-        // Once it's this build's turn, record it: clients switch from
-        // "queued" to "compiling" with a typical-duration estimate.
-        let (start_pool, start_mqtt) = (pool_bg.clone(), mqtt_bg.clone());
-        let (start_bid, start_uid, start_dev) = (bid.clone(), uid.clone(), dev_id.clone());
-        let on_start = move || {
-            if let Ok(mut c) = start_pool.get() {
-                db::mark_build_started(&mut c, &start_bid).ok();
-                state::try_publish(&mut c, &start_mqtt, &start_uid, &start_dev);
-            }
-        };
-        let build_result = tokio::task::spawn_blocking(move || {
-            let roots = workspace::Roots::from_env(&pio_build_dir);
-            run_build(&source, &benv, &board_key, &fw_src, &roots, &pio, &artifact, BUILD_TIMEOUT, COLD_BUILD_TIMEOUT, on_start)
-        })
-        .await;
-
-        macro_rules! fail {
-            ($msg:expr, $log:expr) => {{
-                log::error!("[ota] build FAILED device={dev_id} build={bid}: {}", $msg);
-                if let Ok(mut c) = pool_bg.get() {
-                    db::finish_build(&mut c, &bid, "failed", None, None, None, Some($log)).ok();
-                    state::publish(&mut c, &mqtt_bg, &uid, &dev_id).await;
-                }
-                let payload = json!({"status":"failed","error":$msg}).to_string();
-                mqtt_bg.publish(&topic, QoS::AtMostOnce, false, payload.into_bytes()).await.ok();
-                return;
-            }};
-        }
-
-        let (success, logs, artifact) = match build_result {
-            Err(e) => {
-                let m = format!("build task panicked: {e}");
-                fail!(m, "panic");
-            }
-            Ok(r) => r,
-        };
-
-        if !success {
-            let tail: String = logs
-                .lines()
-                .rev()
-                .take(40)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>()
-                .join("\n");
-            log::error!("[ota] compile FAILED device={dev_id} build={bid}\n{tail}");
-            if let Ok(mut c) = pool_bg.get() {
-                db::finish_build(&mut c, &bid, "failed", None, None, None, Some(&logs)).ok();
-                state::publish(&mut c, &mqtt_bg, &uid, &dev_id).await;
-            }
-            let payload = json!({"status":"failed","error":"compile error","log":tail}).to_string();
-            mqtt_bg
-                .publish(&topic, QoS::AtMostOnce, false, payload.into_bytes())
-                .await
-                .ok();
-            return;
-        }
-
-        log::info!("[ota] compile succeeded device={dev_id} build={bid}");
-
-        let data = match std::fs::read(&artifact) {
-            Ok(d) => d,
-            Err(_) => {
-                fail!("artifact missing", "artifact missing");
-            }
-        };
-        let sha = format!("{:x}", Sha256::digest(&data));
-        let size = data.len() as i32;
-
-        let artifact_str = artifact.to_string_lossy().to_string();
-
-        let mut deployed = false;
-        if let Ok(mut c) = pool_bg.get() {
-            db::finish_build(
-                &mut c,
-                &bid,
-                "success",
-                Some(&sha),
-                Some(size),
-                Some(&artifact_str),
-                Some(&logs),
-            )
-            .ok();
-            if deploy {
-                match db::get_build(&mut c, &bid).ok().flatten() {
-                    Some(build) => match deploy_build(&mut c, &mqtt_bg, &uid, &dev_id, &build).await {
-                        Ok(_) => deployed = true,
-                        Err(e) => log::error!("[ota] deploy after build failed device={dev_id}: {e}"),
-                    },
-                    None => log::error!("[ota] build {bid} vanished before deploy"),
-                }
-            }
-            if !deployed {
-                state::publish(&mut c, &mqtt_bg, &uid, &dev_id).await;
-            }
-        }
-
-        let payload = json!({
-            "status": "success",
-            "build_id": bid,
-            "version": version,
-            "sha256": sha,
-            "size": size,
-            "deployed": deployed,
-        })
-        .to_string();
-        mqtt_bg
-            .publish(&topic, QoS::AtMostOnce, false, payload.into_bytes())
-            .await
-            .ok();
-    });
-
-    HttpResponse::Ok().json(json!({ "build_id": build_id, "status": "building" }))
+    if !generic_fits_server() {
+        return HttpResponse::Conflict().json(json!({
+            "error": "this server's devices use another broker, which the standard firmware doesn't trust"
+        }));
+    }
+    let Some(image) = super::release::for_board(&board_id) else {
+        let label = boards::resolve(Some(&board_id)).label.clone();
+        log::info!("[ota] update device={device_id}: no generic image for board {board_id}");
+        return HttpResponse::BadRequest().json(json!({
+            "error": format!("{label} boards aren't supported yet"),
+            "unsupported_board": board_id,
+        }));
+    };
+    deliver_generic(conn, mqtt.get_ref(), &home_id, &device_id, &board_id, &cfg, image, body.deploy).await
 }
 
-fn pio_build_dir(fw_src: &str) -> String {
-    std::env::var("PLATFORMIO_BUILD_DIR").unwrap_or_else(|_| {
-        PathBuf::from(fw_src)
-            .join(".pio")
-            .join("build")
-            .to_string_lossy()
-            .to_string()
-    })
+/// Whether this server's devices can run the generic image. It trusts only
+/// our pinned roots for TLS (firmware/sketch/nexora_roots.h), like the units we
+/// sell, so a server whose device broker is some other one keeps compiling.
+fn generic_fits_server() -> bool {
+    !device_mqtt_tls() || device_broker() == crate::defaults::DEVICE_BROKER
 }
 
-// Compile a concrete sketch `source` for PlatformIO env `benv` (of boards.json
-// board `board`) and move the resulting image to `artifact`. `on_start` runs
-// once the build holds the lock (it may have queued behind others). Returns
-// (success, logs, artifact).
-//
-// Builds for one board share its workspace's sketch file (workspace.rs) and
-// every build shares one PlatformIO output directory, so the image has to be
-// moved out while BUILD_LOCK is still held — otherwise a second build can
-// overwrite firmware.bin before this one collects it, and this build would be
-// recorded (and flashed) with the other device's image.
+/// Updates a device without compiling: sends its settings, and the current
+/// generic image for its board if it isn't already running it. The response
+/// and the `builds/<id>` message are the same a compile gives, so clients
+/// follow it the same way; `settingsOnly` says no firmware was sent.
 #[allow(clippy::too_many_arguments)]
-fn run_build(
-    source: &str,
-    benv: &str,
-    board: &str,
-    fw_src: &str,
-    roots: &workspace::Roots,
-    pio: &str,
-    artifact: &std::path::Path,
-    timeout: std::time::Duration,
-    cold_timeout: std::time::Duration,
-    on_start: impl FnOnce(),
-) -> (bool, String, PathBuf) {
-    let proto_dir = PathBuf::from(fw_src).join("protocols");
-
-    if let Some(dir) = artifact.parent() {
-        std::fs::create_dir_all(dir).ok();
+async fn deliver_generic(
+    conn: &mut diesel::SqliteConnection,
+    mqtt: &AsyncClient,
+    home_id: &str,
+    device_id: &str,
+    board_id: &str,
+    cfg: &Value,
+    image: super::release::ReleaseImage,
+    deploy: bool,
+) -> HttpResponse {
+    let doc = super::settings::document(cfg);
+    if let Err(e) = super::settings::payload(&doc) {
+        return HttpResponse::BadRequest().json(json!({ "error": e }));
     }
+    let current = db::get_device_firmware(conn, device_id)
+        .ok()
+        .flatten()
+        .and_then(|f| f.current_version);
+    let needs_image = current.as_deref() != Some(image.version.as_str());
 
-    let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    on_start();
-
-    let ws = match workspace::workspace(fw_src, roots, board) {
-        Ok(ws) => ws,
-        Err(e) => return (false, format!("cannot prepare the {board} workspace: {e}"), PathBuf::new()),
+    // The same one-at-a-time rule as a compile: an update already on its way
+    // to the device would race this one.
+    let claimed = conn.immediate_transaction(|conn| {
+        let busy = state::current(conn, device_id)?;
+        if !busy.is_idle() {
+            return Ok(Err(busy.phase));
+        }
+        if !needs_image {
+            return Ok(Ok(None));
+        }
+        let build = db::create_build(conn, home_id, device_id, &image.version, Some(board_id))?;
+        let path = image.path.to_string_lossy();
+        db::finish_build(conn, &build.id, "success", Some(&image.sha256), Some(image.size), Some(&path), Some("generic image"))?;
+        db::get_build(conn, &build.id).map(Ok)
+    });
+    let build = match claimed {
+        Ok(Ok(b)) => b,
+        Ok(Err(phase)) => {
+            let error = if phase == "building" {
+                "a build is already running for this device"
+            } else {
+                "this device is being updated"
+            };
+            return HttpResponse::Conflict().json(json!({ "error": error, "phase": phase }));
+        }
+        Err(e) => {
+            log::error!("[ota] generic build row device={device_id}: {e}");
+            return HttpResponse::InternalServerError().finish();
+        }
     };
-    // Firmware the server couldn't sign updates for would refuse every one.
-    if let Err(e) = super::signing::check(std::path::Path::new(fw_src)) {
-        return (false, e, PathBuf::new());
-    }
-    let sketch_dir = ws.project.join("sketch");
-    let sketch_path = sketch_dir.join("nexora_device.ino");
-    let timeout = if ws.is_cold() { cold_timeout } else { timeout };
 
-    // Write the exact source we intend to flash.
-    if let Err(e) = std::fs::write(&sketch_path, source) {
-        return (false, format!("cannot write sketch: {e}"), PathBuf::new());
-    }
+    // Settings first: a device updated from a compiled sketch boots the
+    // generic image with nothing registered, and takes them from here.
+    let rev = match super::settings::publish(mqtt, home_id, device_id, &doc).await {
+        Ok(r) => r,
+        Err(e) => {
+            log::error!("[ota] settings publish device={device_id}: {e}");
+            return HttpResponse::InternalServerError().json(json!({ "error": "could not send the settings" }));
+        }
+    };
 
-    // Stage NexoraAuxCloud.cpp next to the sketch when the source references it.
-    let aux_staged = if source.contains("NexoraAuxCloud.h") {
-        let src = proto_dir.join("NexoraAuxCloud.cpp");
-        let dst = sketch_dir.join("NexoraAuxCloud.cpp");
-        if src.exists() {
-            std::fs::copy(&src, &dst).ok();
-            Some(dst)
-        } else {
-            log::warn!("[ota] NexoraAuxCloud.cpp not found at {}", src.display());
-            None
+    let mut deployed = false;
+    if let Some(build) = &build {
+        if deploy {
+            match deploy_build(conn, mqtt, home_id, device_id, build).await {
+                Ok(()) => deployed = true,
+                Err(e) => log::error!("[ota] deploy generic image device={device_id}: {e}"),
+            }
+        }
+        if !deployed {
+            // Delivered when it next comes online (ota::auto).
+            state::publish(conn, mqtt, home_id, device_id).await;
         }
     } else {
-        None
-    };
-
-    log::info!("[ota] running: {pio} run -e {benv} in {}", ws.project.display());
-    let make = || {
-        let mut cmd = std::process::Command::new(pio);
-        cmd.args(["run", "-e", benv])
-            .current_dir(&ws.project)
-            .env("PLATFORMIO_BUILD_DIR", &ws.build)
-            .env("PLATFORMIO_CORE_DIR", &ws.core);
-        cmd
-    };
-    let result = workspace::run_pio(make, timeout, run_with_timeout);
-
-    // Clean up staged protocol file regardless of outcome.
-    if let Some(p) = aux_staged {
-        std::fs::remove_file(p).ok();
+        // Settings alone: the device applies them itself, online now or later.
+        deployed = deploy;
     }
-
-    let (ok, logs) = match result {
-        Ok(r) => r,
-        Err(e) => return (false, format!("cannot run pio: {e}"), PathBuf::new()),
-    };
-    if !ok {
-        return (false, logs, PathBuf::new());
-    }
-
-    let bin_src = ws.build.join(benv).join("firmware.bin");
-    // rename is atomic on one filesystem; fall back to copy across mounts.
-    let moved = std::fs::rename(&bin_src, artifact).is_ok()
-        || (std::fs::copy(&bin_src, artifact).is_ok() && std::fs::remove_file(&bin_src).is_ok());
-    if !moved {
-        return (false, format!("{logs}\ncannot collect firmware.bin"), PathBuf::new());
-    }
-    (true, logs, artifact.to_path_buf())
-}
-
-/// Builds a blank sketch for each board in `NEXORA_PIO_WARMUP` (comma
-/// separated boards.json ids), in the background, so the first real build
-/// after a deploy doesn't download the toolchain and rebuild the board's
-/// libraries (workspace.rs). Real builds queue behind it like behind any
-/// other. Unset: nothing.
-pub fn spawn_warm_up() {
-    let boards_to_warm: Vec<String> = env_or("NEXORA_PIO_WARMUP", "")
-        .split(',')
-        .map(|b| b.trim().to_string())
-        .filter(|b| !b.is_empty())
-        .collect();
-    if boards_to_warm.is_empty() {
-        return;
-    }
-    std::thread::spawn(move || {
-        let (fw_src, pio) = (firmware_src_dir(), pio_bin());
-        let build_dir = pio_build_dir(&fw_src);
-        let roots = workspace::Roots::from_env(&build_dir);
-        let cfg = json!({ "deviceId": "warm-up", "userId": "warm-up", "fwVersion": "0.0.0", "components": [] });
-        let source = sketch::render(&cfg);
-        for id in boards_to_warm {
-            let board = boards::resolve(Some(&id));
-            if board.id != id {
-                log::warn!("[ota] warm-up: unknown board {id}");
-                continue;
-            }
-            let artifact = std::env::temp_dir().join(format!("nexora-warm-up-{id}.bin"));
-            let started = std::time::Instant::now();
-            log::info!("[ota] warm-up: building {id}");
-            let (ok, logs, _) = run_build(
-                &source, &board.pio_env, &board.id, &fw_src, &roots, &pio, &artifact,
-                COLD_BUILD_TIMEOUT, COLD_BUILD_TIMEOUT, || {},
-            );
-            std::fs::remove_file(&artifact).ok();
-            if ok {
-                log::info!("[ota] warm-up: {id} ready in {}s", started.elapsed().as_secs());
-            } else {
-                let tail: Vec<&str> = logs.lines().rev().take(20).collect();
-                log::error!("[ota] warm-up: {id} failed:\n{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
-            }
+    log::info!(
+        "[ota] update device={device_id} board={board_id}: settings rev={rev}{}",
+        match &build {
+            Some(_) if deployed => format!(", generic image v{} sent", image.version),
+            Some(_) => format!(", generic image v{} waits for the device", image.version),
+            None => String::new(),
         }
+    );
+
+    // A settings-only update has no build row; the id only pairs this
+    // response with its message.
+    let build_id = build.as_ref().map_or_else(|| uuid::Uuid::new_v4().to_string(), |b| b.id.clone());
+    let message = json!({
+        "status": "success",
+        "build_id": build_id,
+        "version": image.version,
+        "deployed": deployed,
+        "settingsOnly": build.is_none(),
     });
-}
-
-/// Builds a product's factory images (bootloader, partitions, app) into `out`
-/// with the unit's pins, for the admin panel to flash over USB. Waits its turn
-/// behind other builds. The server's broker settings go in too, so a unit
-/// made against a test server talks to that server. `Err` is the log's tail.
-pub(crate) fn build_product_images(env: &str, board: &str, pins: &[(&str, i64)], out: &std::path::Path) -> Result<(), String> {
-    let fw_src = firmware_src_dir();
-    let build_dir = pio_build_dir(&fw_src);
-    let mut flags: Vec<String> = pins.iter().map(|(name, pin)| format!("-D{name}={pin}")).collect();
-    flags.push(format!("-DNEXORA_PRODUCT_BROKER=\\\"{}\\\"", device_broker()));
-    flags.push(format!("-DNEXORA_PRODUCT_MQTT_PORT={}", device_mqtt_port()));
-    let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let ws = workspace::workspace(&fw_src, &workspace::Roots::from_env(&build_dir), board)
-        .map_err(|e| format!("cannot prepare the {board} workspace: {e}"))?;
-    let timeout = if ws.is_cold() { COLD_BUILD_TIMEOUT } else { BUILD_TIMEOUT };
-    // A unit the server couldn't sign updates for would never get one.
-    super::signing::check(std::path::Path::new(&fw_src))?;
-    log::info!("[factory] building {env} with {}", flags.join(" "));
-    let make = || {
-        let mut cmd = std::process::Command::new(pio_bin());
-        cmd.args(["run", "-e", env])
-            .current_dir(&ws.project)
-            .env("PLATFORMIO_BUILD_DIR", &ws.build)
-            .env("PLATFORMIO_CORE_DIR", &ws.core)
-            .env("PLATFORMIO_BUILD_FLAGS", flags.join(" "));
-        cmd
-    };
-    let (ok, logs) = workspace::run_pio(make, timeout, run_with_timeout).map_err(|e| format!("cannot run pio: {e}"))?;
-    if !ok {
-        let tail: Vec<&str> = logs.lines().rev().take(40).collect();
-        return Err(tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
-    }
-    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    for part in ["bootloader.bin", "partitions.bin", "firmware.bin"] {
-        std::fs::copy(ws.build.join(env).join(part), out.join(part))
-            .map_err(|e| format!("cannot collect {part}: {e}"))?;
-    }
-    Ok(())
-}
-
-/// Runs `cmd` to completion, or kills it (and everything it started) once
-/// `timeout` passes. Returns (succeeded, stdout + stderr).
-fn run_with_timeout(
-    mut cmd: std::process::Command,
-    timeout: std::time::Duration,
-) -> std::io::Result<(bool, String)> {
-    use std::io::Read;
-    use std::os::unix::process::CommandExt;
-    use std::process::Stdio;
-
-    // Own process group, so a timeout can kill pio's compiler children too.
-    let mut child = cmd
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()?;
-    // Drain both pipes on their own threads; a full pipe would block pio.
-    let drain = |mut r: Box<dyn Read + Send>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            r.read_to_end(&mut buf).ok();
-            buf
-        })
-    };
-    let out = drain(Box::new(child.stdout.take().expect("piped stdout")));
-    let err = drain(Box::new(child.stderr.take().expect("piped stderr")));
-
-    let deadline = std::time::Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break Some(status);
-        }
-        if std::time::Instant::now() >= deadline {
-            // Signal the whole group (negative pid). Done via libc rather than
-            // the kill binary, which slim runtime images don't include.
-            // SAFETY: plain syscall; the group was created for this child.
-            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-            child.kill().ok();
-            child.wait().ok();
-            break None;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    };
-
-    let mut logs = String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned();
-    logs.push_str(&String::from_utf8_lossy(&err.join().unwrap_or_default()));
-    match status {
-        Some(s) => Ok((s.success(), logs)),
-        None => {
-            logs.push_str(&format!("\nbuild killed: no result after {}s", timeout.as_secs()));
-            Ok((false, logs))
-        }
-    }
+    // After the response, so the client knows the id when the message lands.
+    let (topic, mqtt) = (format!("home/{home_id}/builds/{build_id}"), mqtt.clone());
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        mqtt.publish(&topic, QoS::AtMostOnce, false, message.to_string().into_bytes()).await.ok();
+    });
+    HttpResponse::Ok().json(json!({
+        "build_id": build_id,
+        "status": "building",
+        "settingsOnly": build.is_none(),
+    }))
 }
 
 /// A build's version when the caller doesn't give one: the UTC time it was
@@ -1129,6 +716,7 @@ pub struct DownloadQuery {
 }
 
 pub async fn download_firmware_api(
+    pool: web::Data<DbPool>,
     path: web::Path<String>,
     query: web::Query<DownloadQuery>,
 ) -> HttpResponse {
@@ -1153,7 +741,17 @@ pub async fn download_firmware_api(
         }
         Err(e) => return HttpResponse::Unauthorized().json(json!({"error": e})),
     }
-    let file = PathBuf::from(firmware_dir()).join(format!("{}.bin", build_id));
+    // A compiled build's image is named after it; a generic one is the
+    // release's shared file, which its row points at.
+    let file = {
+        let conn = &mut db_conn!(pool);
+        db::get_build(conn, &build_id)
+            .ok()
+            .flatten()
+            .and_then(|b| b.artifact_path)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(firmware_dir()).join(format!("{}.bin", build_id)))
+    };
     match std::fs::read(&file) {
         Ok(bytes) => HttpResponse::Ok()
             .content_type("application/octet-stream")
@@ -1162,21 +760,29 @@ pub async fn download_firmware_api(
     }
 }
 
-// ── Editable sketch API ────────────────────────────────────────────────────────
+// ── Board ──────────────────────────────────────────────────────────────────────
 
 fn board_json(b: &Board) -> Value {
     json!({
         "id": b.id, "label": b.label, "chip": b.chip,
         "usbNative": b.usb_native, "defaultLedPin": b.default_led_pin,
+        // Only boards with a generic image can be updated (nothing is compiled).
+        "supported": super::release::for_board(&b.id).is_some(),
     })
 }
 
-/// GET /devices/{id}/sketch — the device's editable source (seeded on first read).
-pub async fn get_sketch_api(
-    pool: web::Data<DbPool>,
-    path: web::Path<String>,
-    req: HttpRequest,
-) -> HttpResponse {
+/// The board a device is on: chosen in the app, else a sold unit's own,
+/// else the default. It picks the generic image an update sends.
+fn device_board(conn: &mut diesel::SqliteConnection, device_id: &str) -> String {
+    db::get_sketch(conn, device_id)
+        .ok()
+        .flatten()
+        .map(|s| s.board)
+        .unwrap_or_else(|| default_board(conn, device_id))
+}
+
+/// GET /devices/{id}/board
+pub async fn get_board_api(pool: web::Data<DbPool>, path: web::Path<String>, req: HttpRequest) -> HttpResponse {
     let device_id = path.into_inner();
     let conn = &mut db_conn!(pool);
     let home = match require_home(&req, conn) {
@@ -1186,55 +792,21 @@ pub async fn get_sketch_api(
     if let Err(r) = home.require_manage() {
         return r;
     }
-    let device = match get_managed_device(conn, &device_id, &home.home_id) {
-        Ok(Some(d)) => d,
-        Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
-        Err(e) => {
-            log::error!("{e}");
-            return HttpResponse::InternalServerError().finish();
-        }
-    };
-
-    let sketch = match db::get_sketch(conn, &device_id) {
-        Ok(Some(s)) => s,
-        Ok(None) => {
-            // Seed a fresh managed sketch from the current components.
-            let owner = owner_of!(home, conn);
-            let cfg = current_cfg(conn, &owner, &device, &device_id);
-            let source = sketch::render(&cfg);
-            let base = regions::baseline(&sketch::generate_regions(&cfg));
-            let board = default_board(conn, &device_id);
-            match db::save_sketch(conn, &device_id, &board, &source, "managed", &base) {
-                Ok(s) => s,
-                Err(e) => {
-                    log::error!("[ota] seed sketch: {e}");
-                    return HttpResponse::InternalServerError().finish();
-                }
-            }
-        }
-        Err(e) => {
-            log::error!("{e}");
-            return HttpResponse::InternalServerError().finish();
-        }
-    };
-
-    HttpResponse::Ok().json(json!({
-        "source": sketch::masked(&sketch.source),
-        "board": sketch.board,
-        "mode": sketch.mode,
-        "managed_regions": regions::managed_ids(&sketch.source),
-    }))
+    if get_managed_device(conn, &device_id, &home.home_id).ok().flatten().is_none() {
+        return HttpResponse::NotFound().json(json!({"error": "device not found"}));
+    }
+    HttpResponse::Ok().json(json!({ "board": device_board(conn, &device_id) }))
 }
 
 #[derive(Deserialize)]
-pub struct SaveSketchBody {
-    pub source: String,
+pub struct BoardBody {
+    pub board: String,
 }
 
-/// PUT /devices/{id}/sketch — save user-edited source.
-pub async fn save_sketch_api(
+/// PUT /devices/{id}/board — which board the device is, for its next update.
+pub async fn set_board_api(
     pool: web::Data<DbPool>,
-    body: web::Json<SaveSketchBody>,
+    body: web::Json<BoardBody>,
     path: web::Path<String>,
     req: HttpRequest,
 ) -> HttpResponse {
@@ -1247,138 +819,45 @@ pub async fn save_sketch_api(
     if let Err(r) = home.require_manage() {
         return r;
     }
-    let Some(device) = get_managed_device(conn, &device_id, &home.home_id).ok().flatten() else {
+    if get_managed_device(conn, &device_id, &home.home_id).ok().flatten().is_none() {
         return HttpResponse::NotFound().json(json!({"error": "device not found"}));
-    };
-    if let Err(e) = regions::validate_balanced(&body.source) {
-        return HttpResponse::BadRequest().json(json!({"error": e}));
     }
-    // Preserve the existing board/mode; only the source changes.
-    let stored = db::get_sketch(conn, &device_id).ok().flatten();
-    let (board, mode) = stored
-        .as_ref()
-        .map(|s| (s.board.clone(), s.mode.clone()))
-        .unwrap_or_else(|| (default_board(conn, &device_id), "managed".to_string()));
-    // Regions the user changed by hand are theirs from now on; ones in step
-    // with their components keep following them (see the build).
-    let owner = owner_of!(home, conn);
-    let generated = sketch::generate_regions(&current_cfg(conn, &owner, &device, &device_id));
-    // Whatever the editor sent (a pasted secret, say), the stored copy is masked.
-    let source = sketch::masked(&body.source);
-    let base = regions::baseline_after_save(
-        stored.as_ref().map_or("", |s| s.source.as_str()),
-        &source,
-        &generated,
-        stored.as_ref().and_then(db::sketch_base).as_ref(),
-    );
-    match db::save_sketch(conn, &device_id, &board, &source, &mode, &base) {
-        Ok(_) => HttpResponse::Ok().json(json!({"ok": true})),
+    if boards::get(&body.board).is_none() {
+        return HttpResponse::BadRequest().json(json!({"error": "unknown board"}));
+    }
+    match db::set_board(conn, &device_id, &body.board) {
+        Ok(()) => HttpResponse::Ok().json(json!({ "board": body.board })),
         Err(e) => {
-            log::error!("[ota] save sketch: {e}");
+            log::error!("[ota] set board device={device_id}: {e}");
             HttpResponse::InternalServerError().finish()
         }
     }
 }
 
-/// POST /devices/{id}/sketch/merge-preview — merge current component regions into
-/// the stored source and return the result WITHOUT saving (editor "sync" preview).
-pub async fn merge_preview_api(
-    pool: web::Data<DbPool>,
-    path: web::Path<String>,
-    req: HttpRequest,
-) -> HttpResponse {
-    let device_id = path.into_inner();
-    let conn = &mut db_conn!(pool);
-    let home = match require_home(&req, conn) {
-        Ok(h) => h,
-        Err(r) => return r,
-    };
-    if let Err(r) = home.require_manage() {
-        return r;
-    }
-    let device = match get_managed_device(conn, &device_id, &home.home_id) {
-        Ok(Some(d)) => d,
-        Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
-        Err(e) => {
-            log::error!("{e}");
-            return HttpResponse::InternalServerError().finish();
-        }
-    };
-    let owner = owner_of!(home, conn);
-    let cfg = current_cfg(conn, &owner, &device, &device_id);
-    let stored = db::get_sketch(conn, &device_id).ok().flatten();
-    let current = stored.as_ref().map_or_else(|| sketch::render(&cfg), |s| sketch::masked(&s.source));
-    let synced = regions::sync_tracked(
-        &current,
-        &sketch::generate_regions(&cfg),
-        sketch::is_structural,
-        stored.as_ref().and_then(db::sketch_base).as_ref(),
-    );
-    // `kept`: regions left as the user edited them instead of regenerated.
-    HttpResponse::Ok().json(json!({ "source": synced.source, "changed": synced.source != current, "kept": synced.kept }))
+/// The settings document an update sends `device_id` (ota::settings), with
+/// the home's current components. None if the device isn't in `home_id`.
+pub fn device_settings(conn: &mut diesel::SqliteConnection, home_id: &str, device_id: &str) -> Option<Value> {
+    let device = get_managed_device(conn, device_id, home_id).ok().flatten()?;
+    let components = device_components(conn, &device, device_id, home_id);
+    let unit = unit_or_none(conn, device_id);
+    let cfg = build_config_json(&login_or_blank(conn, home_id, device_id), unit.as_ref(), &device, &components, "", "", "0.0.0");
+    Some(super::settings::document(&cfg))
 }
 
-#[derive(Deserialize)]
-pub struct SketchSettingsBody {
-    pub board: Option<String>,
-    pub mode: Option<String>,
-}
-
-/// POST /devices/{id}/sketch/settings — set board and/or merge mode.
-pub async fn sketch_settings_api(
-    pool: web::Data<DbPool>,
-    body: web::Json<SketchSettingsBody>,
-    path: web::Path<String>,
-    req: HttpRequest,
-) -> HttpResponse {
-    let device_id = path.into_inner();
-    let conn = &mut db_conn!(pool);
-    let home = match require_home(&req, conn) {
-        Ok(h) => h,
-        Err(r) => return r,
-    };
-    if let Err(r) = home.require_manage() {
-        return r;
-    }
-    let device = match get_managed_device(conn, &device_id, &home.home_id) {
-        Ok(Some(d)) => d,
-        Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
-        Err(e) => {
-            log::error!("{e}");
-            return HttpResponse::InternalServerError().finish();
-        }
-    };
-    // Ensure a row exists to update.
-    if db::get_sketch(conn, &device_id).ok().flatten().is_none() {
-        let owner = owner_of!(home, conn);
-        let cfg = current_cfg(conn, &owner, &device, &device_id);
-        let board = default_board(conn, &device_id);
-        let base = regions::baseline(&sketch::generate_regions(&cfg));
-        db::save_sketch(conn, &device_id, &board, &sketch::render(&cfg), "managed", &base).ok();
-    }
-    if let Some(board) = &body.board {
-        if boards::get(board).is_none() {
-            return HttpResponse::BadRequest().json(json!({"error": "unknown board"}));
-        }
-        db::set_sketch_board(conn, &device_id, board).ok();
-    }
-    if let Some(mode) = &body.mode {
-        if mode != "managed" && mode != "custom" {
-            return HttpResponse::BadRequest().json(json!({"error": "mode must be managed|custom"}));
-        }
-        db::set_sketch_mode(conn, &device_id, mode).ok();
-    }
-    HttpResponse::Ok().json(json!({"ok": true}))
-}
-
-/// GET /boards — the supported board registry for UI selectors.
+/// GET /boards — the boards devices can be on: those with a generic image.
+/// The others can't be updated, so they aren't offered at all.
 pub async fn boards_api() -> HttpResponse {
-    let list: Vec<Value> = boards::all().iter().map(board_json).collect();
+    let list: Vec<Value> = boards::all()
+        .iter()
+        .filter(|b| super::release::for_board(&b.id).is_some())
+        .map(board_json)
+        .collect();
     HttpResponse::Ok().json(json!({ "default": boards::default_id(), "boards": list }))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[test]
     fn default_versions_read_as_dates_and_increase() {
@@ -1412,133 +891,4 @@ mod tests {
         assert!(image_problem(&too_big).unwrap().contains("app slot"));
     }
 
-    use super::*;
-
-    /// A stand-in for `pio run` that "compiles" by copying the sketch to the
-    /// env's firmware.bin after a short delay, so concurrent builds overlap.
-    fn fake_pio(dir: &std::path::Path) -> String {
-        let path = dir.join("fake-pio");
-        std::fs::write(
-            &path,
-            "#!/bin/sh\nsleep 0.05\nmkdir -p \"$PLATFORMIO_BUILD_DIR/$3\"\n\
-             cp sketch/nexora_device.ino \"$PLATFORMIO_BUILD_DIR/$3/firmware.bin\"\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path.to_string_lossy().to_string()
-    }
-
-    #[test]
-    fn concurrent_builds_each_get_their_own_image() {
-        let root = std::env::temp_dir().join(format!("nexora-build-{}", uuid::Uuid::new_v4()));
-        let fw_src = root.join("fw");
-        std::fs::create_dir_all(fw_src.join("sketch")).unwrap();
-        let pio = fake_pio(&root);
-        let fw_src = fw_src.to_string_lossy().to_string();
-        let build_dir = root.join("pio_build").to_string_lossy().to_string();
-        let roots = workspace::Roots { projects: root.join("ws"), cores: root.join("core"), builds: root.join("pio_build") };
-        let out = root.join("out");
-
-        let handles: Vec<_> = (0..8)
-            .map(|i| {
-                let (fw_src, build_dir, pio, roots) = (fw_src.clone(), build_dir.clone(), pio.clone(), roots.clone());
-                let artifact = out.join(format!("build-{i}.bin"));
-                std::thread::spawn(move || {
-                    let source = format!("// device {i}\n");
-                    let (ok, logs, path) = run_build(
-                        &source, "c3_supermini", "c3_supermini", &fw_src, &roots, &pio, &artifact, BUILD_TIMEOUT, BUILD_TIMEOUT, || {},
-                    );
-                    assert!(ok, "build {i} failed: {logs}");
-                    (i, std::fs::read_to_string(path).unwrap())
-                })
-            })
-            .collect();
-
-        for h in handles {
-            let (i, image) = h.join().unwrap();
-            assert_eq!(image, format!("// device {i}\n"), "build {i} got another build's image");
-        }
-        std::fs::remove_dir_all(root).ok();
-    }
-
-    #[test]
-    fn a_failed_compile_produces_no_artifact() {
-        let root = std::env::temp_dir().join(format!("nexora-build-{}", uuid::Uuid::new_v4()));
-        let fw_src = root.join("fw");
-        std::fs::create_dir_all(fw_src.join("sketch")).unwrap();
-        let artifact = root.join("out").join("b.bin");
-        let roots = workspace::Roots { projects: root.join("ws"), cores: root.join("core"), builds: root.join("pio_build") };
-        let (ok, _, _) = run_build(
-            "x",
-            "c3_supermini",
-            "c3_supermini",
-            &fw_src.to_string_lossy(),
-            &roots,
-            "false",
-            &artifact,
-            BUILD_TIMEOUT,
-            BUILD_TIMEOUT,
-            || {},
-        );
-        assert!(!ok);
-        assert!(!artifact.exists());
-        std::fs::remove_dir_all(root).ok();
-    }
-
-    #[test]
-    fn a_hung_build_is_killed_with_its_children_and_frees_the_queue() {
-        let root = std::env::temp_dir().join(format!("nexora-build-{}", uuid::Uuid::new_v4()));
-        let fw_src = root.join("fw");
-        std::fs::create_dir_all(fw_src.join("sketch")).unwrap();
-        let marker = root.join("child-survived");
-        let hung = root.join("hung-pio");
-        std::fs::write(
-            &hung,
-            format!("#!/bin/sh\n(sleep 3; touch {}) &\nsleep 60\n", marker.display()),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hung, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let fw = fw_src.to_string_lossy().to_string();
-        let build_dir = root.join("pio_build").to_string_lossy().to_string();
-        let roots = workspace::Roots { projects: root.join("ws"), cores: root.join("core"), builds: root.join("pio_build") };
-        let one_sec = std::time::Duration::from_secs(1);
-
-        let started = std::time::Instant::now();
-        let (ok, logs, _) = run_build(
-            "x",
-            "c3_supermini",
-            "c3_supermini",
-            &fw,
-            &roots,
-            &hung.to_string_lossy(),
-            &root.join("out/a.bin"),
-            one_sec,
-            one_sec,
-            || {},
-        );
-        assert!(!ok);
-        assert!(logs.contains("build killed"), "logs: {logs}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(3));
-
-        // The lock is free: the next build runs immediately and succeeds.
-        let (ok, logs, _) = run_build(
-            "// next\n",
-            "c3_supermini",
-            "c3_supermini",
-            &fw,
-            &roots,
-            &fake_pio(&root),
-            &root.join("out/b.bin"),
-            BUILD_TIMEOUT,
-            BUILD_TIMEOUT,
-            || {},
-        );
-        assert!(ok, "{logs}");
-
-        std::thread::sleep(std::time::Duration::from_secs(4));
-        assert!(!marker.exists(), "pio's child process outlived the kill");
-        std::fs::remove_dir_all(root).ok();
-    }
 }

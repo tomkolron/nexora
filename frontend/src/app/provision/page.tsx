@@ -287,7 +287,7 @@ export default function ProvisionPage() {
                   colorScheme="purple"
                   onClick={sendCredentials}
                   isLoading={phase === 'sending' || phase === 'building'}
-                  loadingText={phase === 'building' ? 'Building firmware…' : 'Sending…'}
+                  loadingText={phase === 'building' ? 'Preparing the device…' : 'Sending…'}
                   isDisabled={!ssid.trim() || !deviceId.trim() || !broker.trim()}
                   leftIcon={phase === 'sending' ? <Spinner size="xs" /> : undefined}
                 >

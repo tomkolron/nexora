@@ -37,8 +37,56 @@ pub fn init_env() {
                 "NEXORA_FIRMWARE_DIR",
                 std::env::temp_dir().join("nexora-test-firmware"),
             );
+            std::env::set_var("NEXORA_FIRMWARE_RELEASE_DIR", release_fixture());
         }
     });
+}
+
+/// The release a test server updates devices with (ota::release): a fake
+/// generic image for the C3 SuperMini, as CI's firmware:release ships one.
+pub const RELEASE_VERSION: &str = "2026.1104.120000+test";
+
+/// A small but well-formed generic app image: the app descriptor magic where
+/// uploads look for it, an empty factory-settings block (products::
+/// factory_image), and the checksum and SHA-256 esptool appends.
+pub fn generic_image() -> Vec<u8> {
+    use sha2::Digest;
+    let mut data = 0xABCD_5432u32.to_le_bytes().to_vec();
+    data.extend_from_slice(b"generic");
+    data.extend_from_slice(b"NXFACTORY1:");
+    data.resize(data.len() + 1024 - 11, 0);
+    let mut img = vec![0xE9, 1, 2, 0x20];
+    img.resize(24, 0);
+    img[23] = 1; // hash appended
+    img.extend_from_slice(&0x3C00_0000u32.to_le_bytes());
+    img.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    img.extend_from_slice(&data);
+    while img.len() % 16 != 15 {
+        img.push(0);
+    }
+    img.push(data.iter().fold(0xEFu8, |s, b| s ^ b));
+    let hash = sha2::Sha256::digest(&img);
+    img.extend_from_slice(&hash);
+    img
+}
+
+fn release_fixture() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("nexora-test-release-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let image = generic_image();
+    for (name, bytes) in [
+        ("generic_c3_supermini.bin", image.as_slice()),
+        ("generic_c3_supermini.bootloader.bin", b"boot".as_slice()),
+        ("generic_c3_supermini.partitions.bin", b"parts".as_slice()),
+    ] {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    let manifest = serde_json::json!({ "version": RELEASE_VERSION, "images": { "c3_supermini": {
+        "file": "generic_c3_supermini.bin", "sha256": "test", "size": image.len(),
+        "bootloader": "generic_c3_supermini.bootloader.bin", "partitions": "generic_c3_supermini.partitions.bin",
+    }}});
+    std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    dir
 }
 
 pub struct TestUser {

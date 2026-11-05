@@ -356,31 +356,35 @@ async fn re_registering_issues_a_new_code() {
     assert_eq!(lookup(&app, body["code"].as_str().unwrap()).await.1["claimed"], false);
 }
 
-/// The factory firmware registers the same components the backend lays out
-/// on a claim: `NEXORA_PRODUCT_*` build flags in firmware/platformio.ini.
-#[test]
-fn factory_firmware_matches_the_catalog() {
-    let ini = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/platformio.ini")).unwrap();
-    for m in nexora::products::catalog() {
-        let header = format!("[env:{}]", m.pio_env);
-        let start = ini.find(&header).unwrap_or_else(|| panic!("{header} missing from platformio.ini"));
-        let env = &ini[start + header.len()..];
-        let env = &env[..env.find("\n[").unwrap_or(env.len())];
-        let flag = |name: &str| -> Option<String> {
-            let needle = format!("-D{name}=");
-            let at = env.find(&needle)? + needle.len();
-            Some(env[at..].split_whitespace().next()?.trim_matches('"').trim_matches('\\').trim_matches('"').to_string())
-        };
-        assert_eq!(m.components.len(), 1, "factory firmware drives one component per product");
-        let part = &m.components[0];
-        assert_eq!(flag("NEXORA_PRODUCT_TYPE").as_deref(), Some(part.kind.as_str()), "{}: type", m.id);
-        assert_eq!(flag("NEXORA_PRODUCT_KEY").as_deref(), Some(part.key.as_str()), "{}: key", m.id);
-        assert_eq!(flag("NEXORA_PRODUCT_PIN").as_deref(), Some(part.pin.to_string().as_str()), "{}: pin", m.id);
-        if part.kind == "toggle" {
-            let low = if part.active_low { "1" } else { "0" };
-            assert_eq!(flag("NEXORA_PRODUCT_ACTIVE_LOW").as_deref(), Some(low), "{}: activeLow", m.id);
+/// A unit runs its factory settings until its home sends its own, so the two
+/// must agree: the settings its home sends after a claim are the ones it was
+/// flashed with (products/factory_image.rs), its own pins included.
+#[actix_web::test]
+async fn factory_settings_match_what_the_home_sends_after_a_claim() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let ann = ctx.user("ann");
+    for (model, mac) in [("smart_socket", "AABBCCDDEE11"), ("smart_dimmer", "AABBCCDDEE12")] {
+        let m = nexora::products::model(model).unwrap();
+        let pins = json!({ (m.components[0].key.clone()): 6, "led": 3 });
+        let low = json!({ "led": false });
+        let (_, body) = factory(&ctx, &app, json!({"model": model, "mac": mac, "pins": pins, "active_low": low})).await;
+        let (s, added) = claim(&app, &ann, json!({"code": body["code"], "room_name": format!("Room {model}")})).await;
+        assert!((200..300).contains(&s), "{added}");
+        let device = added["device"]["id"].as_str().unwrap();
+
+        let sent = nexora::ota::web::device_settings(&mut ctx.conn(), &ann.id, device).unwrap();
+        let flashed = nexora::products::factory_image::factory_settings(
+            &m,
+            &serde_json::from_value(pins).unwrap(),
+            &serde_json::from_value(low).unwrap(),
+            "broker",
+            8883,
+        );
+        for k in ["components", "statusLedPin", "statusLedActiveLow"] {
+            assert_eq!(sent[k], flashed[k], "{model}: {k}");
         }
-        assert_eq!(flag("NEXORA_PRODUCT_MODEL").as_deref(), Some(m.id.as_str()), "{}: model", m.id);
+        assert_eq!(sent["components"][0]["pin"], 6, "{model}: its own pin");
     }
 }
 
@@ -400,11 +404,39 @@ async fn its_owner_can_build_a_units_firmware_and_it_stays_pinned() {
     .await;
     let (_, added) = claim(&app, &ann, json!({"code": body["code"], "room_name": "Hall"})).await;
     let device = added["device"]["id"].as_str().unwrap();
-    let (status, sketch) = send(&app, "GET", &format!("/devices/{device}/sketch"), As::Bearer(&ann), None).await;
-    assert_eq!(status, 200, "{sketch}");
-    let source = sketch["source"].as_str().unwrap_or_default().to_string();
-    let text = if source.is_empty() { sketch.to_string() } else { source };
-    assert!(text.contains("nexora_roots.h") && text.contains("NEXORA_ROOT_CAS"), "pinned roots");
-    assert!(text.contains(".statusLedPin = 3") && text.contains(".statusLedActiveLow = false"), "its LED");
-    assert_eq!(sketch["board"], "c3_supermini", "its board");
+    // Its LED goes out with its settings (the generic image pins our roots,
+    // like its factory firmware did).
+    let home = ann.id.clone();
+    let settings = nexora::ota::web::device_settings(&mut ctx.conn(), &home, device).unwrap();
+    assert_eq!((settings["statusLedPin"].clone(), settings["statusLedActiveLow"].clone()), (json!(3), json!(false)), "its LED");
+    let (status, board) = send(&app, "GET", &format!("/devices/{device}/board"), As::Bearer(&ann), None).await;
+    assert_eq!(status, 200, "{board}");
+    assert_eq!(board["board"], "c3_supermini", "its board");
+}
+
+/// The factory panel's firmware is the board's generic image with the unit's
+/// settings written in, ready at once: nothing is compiled.
+#[actix_web::test]
+async fn a_units_firmware_is_the_generic_image_with_its_settings() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let admin = ctx.app_admin();
+    let body = json!({"model": "smart_socket", "pins": {"power": 6, "led": 3}, "active_low": {"led": false}});
+    let (s, made) = send(&app, "POST", "/admin/firmware", As::Bearer(&admin), Some(&body)).await;
+    assert_eq!(s, 200, "{made}");
+    assert_eq!(made["status"], "ready", "{made}");
+    let id = made["id"].as_str().unwrap();
+
+    let part = |p: &str| request("GET", &format!("/admin/firmware/{id}/{p}"), As::Bearer(&admin), None);
+    let res = actix_web::test::call_service(&app, part("firmware")).await;
+    assert_eq!(res.status(), 200);
+    let firmware = actix_web::test::read_body(res).await.to_vec();
+    assert_eq!(firmware.len(), generic_image().len());
+    let text = String::from_utf8_lossy(&firmware);
+    assert!(text.contains(r#""key":"power","pin":6"#), "its pin: {text}");
+    assert!(text.contains(r#""statusLedPin":3"#), "its LED");
+    let res = actix_web::test::call_service(&app, part("bootloader")).await;
+    assert_eq!(actix_web::test::read_body(res).await.to_vec(), b"boot");
+    let res = actix_web::test::call_service(&app, part("partitions")).await;
+    assert_eq!(actix_web::test::read_body(res).await.to_vec(), b"parts");
 }

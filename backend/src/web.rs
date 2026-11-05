@@ -27,8 +27,8 @@ use crate::integrations::{
 };
 use crate::login_throttle::LoginThrottle;
 use crate::ota::{
-    boards_api, build_firmware_api, download_firmware_api, get_sketch_api, merge_preview_api,
-    ota_status_api, save_sketch_api, sketch_settings_api, trigger_ota_api, upload_firmware_api,
+    boards_api, build_firmware_api, download_firmware_api, get_board_api, ota_status_api,
+    set_board_api, trigger_ota_api, upload_firmware_api,
 };
 use crate::rate_limit::ClientIpKeyExtractor;
 use crate::sync::web::{changes_api, push_api, snapshot_api};
@@ -49,12 +49,12 @@ async fn health(pool: web::Data<DbPool>) -> HttpResponse {
     // Verify DB connectivity: try to get a connection from the pool.
     let db_ok = pool.get().is_ok();
     let status = if db_ok { "ok" } else { "degraded" };
-    let fw_src = crate::ota::web::firmware_src_dir();
+    let fw_src = crate::ota::release::release_dir();
     let body = serde_json::json!({
         "status": status,
         "db": if db_ok { "connected" } else { "error" },
         // "ok": devices' firmware will accept this server's updates.
-        "ota_signing": crate::ota::signing::status(std::path::Path::new(&fw_src)).as_str(),
+        "ota_signing": crate::ota::signing::status(&fw_src).as_str(),
     });
     if db_ok {
         HttpResponse::Ok().json(body)
@@ -73,11 +73,12 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
         );
     }
 
-    match crate::ota::signing::check(std::path::Path::new(&crate::ota::web::firmware_src_dir())) {
+    // The key the generic images trust ships with them (scripts/build-firmware-release):
+    // updates signed with any other would be refused by every device.
+    match crate::ota::signing::check(&crate::ota::release::release_dir()) {
         Ok(()) => {}
-        Err(e) => log::error!("[ota] firmware builds will be refused: {e}"),
+        Err(e) => log::error!("[ota] updates will be refused: {e}"),
     }
-    crate::ota::web::spawn_warm_up();
 
     let pending_codes = web::Data::new(PendingCodes::new());
     let login_throttle = web::Data::new(LoginThrottle::new());
@@ -356,17 +357,9 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
             "/firmware/{build_id}/binary",
             web::get().to(download_firmware_api),
         )
-        // Editable sketch + board registry
-        .route("/devices/{id}/sketch", web::get().to(get_sketch_api))
-        .route("/devices/{id}/sketch", web::put().to(save_sketch_api))
-        .route(
-            "/devices/{id}/sketch/merge-preview",
-            web::post().to(merge_preview_api),
-        )
-        .route(
-            "/devices/{id}/sketch/settings",
-            web::post().to(sketch_settings_api),
-        )
+        // Which board a device is (picks its generic image)
+        .route("/devices/{id}/board", web::get().to(get_board_api))
+        .route("/devices/{id}/board", web::put().to(set_board_api))
         .route("/boards", web::get().to(boards_api))
         // Commands (cross-room scenes)
         .route("/commands", web::get().to(list_commands_api))

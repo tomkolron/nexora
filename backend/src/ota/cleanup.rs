@@ -79,7 +79,9 @@ pub fn sweep(
         if seen_for_device <= keep {
             continue;
         }
-        if let Some(p) = path {
+        // Only files of this directory: a generic image's build points at the
+        // release's shared file (ota::release), which every device uses.
+        if let Some(p) = path.filter(|p| Path::new(p).starts_with(dir)) {
             std::fs::remove_file(&p).ok();
         }
         diesel::update(firmware_builds::table.find(&id))
@@ -192,5 +194,22 @@ mod tests {
         assert!(!dir.join("deleted-device.bin").exists());
         assert!(dir.join("a1.bin").exists());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_superseded_generic_build_leaves_the_shared_release_image() {
+        let (mut conn, dir) = setup();
+        let (_, release) = setup();
+        // Every device's generic build points at the same release file.
+        build(&mut conn, &release, "g1", "d1", 1);
+        for day in 2..=5 {
+            build(&mut conn, &dir, &format!("a{day}"), "d1", day);
+        }
+        let r = sweep(&mut conn, &dir, 3, Duration::ZERO).unwrap();
+        assert_eq!(r.superseded, 2, "g1 and a2");
+        assert!(!dir.join("a2.bin").exists());
+        assert!(release.join("g1.bin").exists(), "the release image is not this directory's to delete");
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(release).ok();
     }
 }

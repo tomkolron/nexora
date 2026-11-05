@@ -114,7 +114,7 @@ nexora/
 │   │   ├── devices/            # Device states, MQTT auth, sensor readings
 │   │   ├── templates/          # Rooms, components, managed devices
 │   │   ├── commands/           # Scene/command management
-│   │   ├── ota/                # Firmware builds, OTA push, sketch generation
+│   │   ├── ota/                # Settings delivery, generic images, OTA push
 │   │   └── integrations/       # Third-party integration management
 │   └── integration_runner/     # Python sidecar
 │       ├── main.py             # FastAPI app + plugin loader
@@ -137,7 +137,7 @@ nexora/
 │   ├── platformio.ini          # Build config
 │   ├── library/NexoraDevice/   # Core device library (WiFi, MQTT, sensors, OTA, BLE)
 │   ├── protocols/              # Protocol implementations (AUX AC cloud)
-│   ├── sketch/                 # Generated sketches (build output)
+│   ├── sketch/                 # generic.cpp (the image every device runs), nexora_roots.h
 │   └── boards/, keys/          # Partition tables, OTA signing keys
 │
 ├── mosquitto/config/           # Mosquitto broker config
@@ -176,7 +176,7 @@ module/
 | `commands` | Scene commands -- named sets of component-to-state mappings |
 | `automations` | Server-side timers (one-shot / weekly) and presence rules (arrive / leave via LAN scans); background runner. See `docs/automations.md` |
 | `health` | Home health: per-device connectivity/vitals (`device_health`), connection history (`device_events`, 30-day / 1000-per-device retention), diagnosed issues (`health_issues`). A monitor thread pings quiet devices, marks unresponsive ones offline and re-evaluates every home each minute |
-| `ota` | Firmware build pipeline: sketch generation from component config, PlatformIO compilation, artifact storage, OTA push over MQTT, progress tracking |
+| `ota` | Device updates: settings documents from component config (`settings.rs`), the CI-built generic images (`release.rs`), OTA push over MQTT, progress tracking. Nothing is compiled on the server |
 | `integrations` | Third-party integration CRUD, credential encryption, delegates to Python sidecar for device discovery and command execution |
 | `tokens` | HMAC-SHA256 session, firmware-download and device tokens (sessions: 7-day TTL, revocable via `users.session_version`) |
 | `login_throttle` | In-memory lockout / backoff after failed password checks (per email+network, per email, per device, per user) |
@@ -262,14 +262,23 @@ The `library/NexoraDevice/` package provides the full device runtime:
 | `NexoraOTA.h/.cpp` | Over-the-air update client (download + flash) |
 | `NexoraAuxCloud.h` | AUX AC cloud protocol header |
 
-### Sketch Generation
+### Generic Images and Settings
 
-The backend dynamically generates Arduino sketches (`sketch.rs`) based on a room's component configuration. Each component type (toggle, gauge, sensor, AC, TV) maps to specific Arduino code (GPIO setup, MQTT topic subscriptions, sensor reading loops, IR protocol handling).
+Every device on a board runs the same firmware: `firmware/sketch/generic.cpp`, built once per board
+and version by CI (`firmware:release`, `scripts/build-firmware-release`) and shipped inside the
+backend image (`/app/firmware-release`, read by `ota/release.rs`). Nothing per device is compiled
+in. Credentials come from setup; components, startup rules, timezone and status LED come as
+**settings**: a JSON document (`ota/settings.rs`) the backend keeps retained on
+`home/{home}/devices/{device}/settings`. The device saves it to NVS and restarts into it
+(`NexoraSettings.cpp`), and reports the rev it runs on `settings/applied`. The settings topic is
+the device's and the server's alone (it can hold an AUX cloud login). Boards with no generic image
+(today esp32dev and esp32s3) aren't supported for updates.
 
 ### Products
 
-Units we sell run a fixed factory image per model (`sketch/product.cpp`, built by the `product_*`
-envs); see "Products we sell" under API Endpoints.
+Units we sell are flashed with their board's generic image carrying their factory settings (their
+components with their own pins, LED, and the server's broker), written into a reserved block of the
+image by `products/factory_image.rs`; see "Products we sell" under API Endpoints.
 
 ### Supported Hardware
 
@@ -424,15 +433,15 @@ public: sign up or in, join, get the app).
 | `POST` | `/units/lookup` | Public. `{code}` → `{model, name, ble_name, claimed}`. Wrong codes count against the caller's network (10 per 15 minutes) |
 | `POST` | `/units/claim` | Owner/admin. `{code, room_id \| room_name, name?}` → adds the unit as a device in that room, with its components tied to it (`201`); again from the same home returns the same device (`200`), with no room needed; `409 claimed_elsewhere` while it's in another home. Only decommissioning the device (`POST /devices/{id}/decommission`, which also wipes its Wi-Fi and login) frees the unit; a deleted device can be added again to the same home only |
 | `GET` | `/admin/products` | App admin. Models with their board (chip, flash offsets) and default pins |
-| `POST` | `/admin/firmware` | App admin. `{model, pins}` → `{id, status}`: builds that model's factory images with those pins (cached per model and pins until the server restarts); poll `GET /admin/firmware/{id}`, then fetch `/admin/firmware/{id}/{bootloader\|partitions\|firmware}` |
+| `POST` | `/admin/firmware` | App admin. `{model, pins}` → `{id, status: "ready" \| "failed"}`: the board's generic image with that unit's factory settings written in (no compiling); then fetch `/admin/firmware/{id}/{bootloader\|partitions\|firmware}` |
 | `POST` | `/admin/units` | App admin. `{model, mac, pins, force?}` → `{serial, pins, code, setup_url, ble_name}`; registering a chip again issues a new code (the old label stops working); a unit in someone's home needs `force` |
 
 App admins are the emails in `NEXORA_APP_ADMINS`; every `/admin/*` route is a 404 for anyone else,
 and `/users/me` says `app_admin: true` for them.
 
-A unit's serial is its chip MAC. The factory panel (`/admin/factory`, Chrome on a desktop) builds the
-model's firmware (`firmware/sketch/product.cpp`, `product_*` envs in `platformio.ini`, matching
-`backend/src/products/products.json`) with the unit's pins, flashes it over USB (Web Serial), reads the
+A unit's serial is its chip MAC. The factory panel (`/admin/factory`, Chrome on a desktop) gets the
+unit's firmware (the generic image with factory settings from `backend/src/products/products.json`
+and the unit's pins), flashes it over USB (Web Serial), reads the
 MAC, registers the unit and shows its QR label (`{FRONTEND_URL}/setup?c=<code>`) to print. The code
 is shown once and stored only as a hash; a lost label means registering the unit again. Units boot
 into Bluetooth setup as `Nexora DDEEFF` (last 3 MAC bytes), and their firmware only trusts the
@@ -492,7 +501,8 @@ plugin yet, so the page says to use one of those.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/devices/{id}/ota/build` | Trigger firmware build |
+| `POST` | `/devices/{id}/ota/build` | Update: send settings, plus the board's generic image if the device isn't on it (`400` for an unsupported board) |
+| `GET`/`PUT` | `/devices/{id}/board` | The device's board (picks its generic image) |
 | `POST` | `/devices/{id}/ota/upload` | Upload pre-built .bin |
 | `POST` | `/devices/{id}/ota` | Push OTA to device |
 | `GET` | `/devices/{id}/ota` | Get OTA status + events |
@@ -583,13 +593,13 @@ User taps toggle in dashboard
 ### OTA Firmware Update
 
 ```
-User clicks "Build & Update"
+User clicks "Update settings"
   -> POST /devices/{id}/ota/build
-  -> Backend generates Arduino sketch from component config (sketch.rs)
-  -> PlatformIO compiles in background Tokio task
-  -> Build result published to MQTT: home/{userId}/builds/{buildId}
-  -> User triggers push: POST /devices/{id}/ota
-  -> Backend publishes OTA manifest to MQTT: home/{userId}/devices/{deviceId}/ota/cmd
+  -> Backend publishes the settings (retained): home/{userId}/devices/{deviceId}/settings
+  -> Device on the current generic image: saves them, restarts into them. Done.
+  -> Otherwise a build row points at the release image, and (device online) the backend
+     publishes the OTA manifest: home/{userId}/devices/{deviceId}/ota/cmd
+     (offline: sent when it next comes online)
   -> ESP32 downloads .bin from GET /firmware/{buildId}/binary
   -> ESP32 reports progress via MQTT ota/status topic
   -> ESP32 reboots, reports version on fw topic
@@ -711,10 +721,8 @@ Every 30 seconds (background Tokio task):
   (lists, room components, sync snapshots, health, readings).
 - Automations run with the home's rights, so a member can only create, change,
   run, pause or delete one whose every target they control.
-- Firmware carries the **device's own** MQTT login (Device logins below),
-  whoever builds it. Its secrets are never shown: sketches carry
-  `.mqttSecret = "***"` and `.lanKey = "***"` (stored and returned masked) and
-  the build fills in the real ones only for the copy it compiles. Update manifests (with the image's download link) go to the
+- Devices get their **own** MQTT login at setup (Device logins below); firmware
+  carries no login at all. Update manifests (with the image's download link) go to the
   device alone, never back to the client that triggered the update.
 - MQTT ACL: a user may use `home/{their_user_id}/#` (devices set up before
   device logins still log in as the owner). A member of another home may subscribe within it; the broker
@@ -745,10 +753,11 @@ Every 30 seconds (background Tokio task):
   (`nexora_k`), so a Wi-Fi reset keeps it; erasing the whole flash makes a new one, and such
   a device must be set up again after the next rotation.
 - Devices still logging in as the owner (its account, their device id as client id) are
-  rebuilt with their own login and updated automatically (`devices/migrate.rs`; up to 3
-  tries, 6 hours apart, only for devices whose firmware this server built or holds a
-  sketch for). The firmware takes a device login built into it over an owner's login that
-  setup stored.
+  updated to the generic image automatically (`devices/migrate.rs`; up to 3 tries, 6 hours
+  apart, only for devices this server has sent firmware). That image sends its key even on
+  the owner's login (the broker allows that exchange, and reading its settings, from the
+  device's own client id only); the server seals the device's own login to it on `keys/new`,
+  and the device saves it and restarts.
 - Only the backend's internal MQTT user has superuser privileges
 
 ### OTA Update Signing
@@ -785,7 +794,7 @@ Every 30 seconds (background Tokio task):
 
 | Service | Image | Port | Purpose |
 |---|---|---|---|
-| `backend` | Custom (Rust + PlatformIO) | 8080 | API server |
+| `backend` | Custom (Rust; carries the generic firmware images) | 8080 | API server |
 | `frontend` | Custom (Next.js standalone) | 3000 | Web UI |
 | `mosquitto` | iegomez/mosquitto-go-auth | 1883 | MQTT broker |
 | `integration_runner` | Custom (Python FastAPI) | 8000 | Plugin sidecar |
@@ -793,25 +802,12 @@ Every 30 seconds (background Tokio task):
 
 ### Volumes
 
-- `./data:/data` -- SQLite database + firmware build artifacts
-- `./firmware:/firmware` -- Firmware source for on-the-fly builds
-- `pio_cache` -- PlatformIO toolchain cache (named volume)
+- `./data:/data` -- SQLite database, uploaded firmware and factory images
 
-Firmware builds run in one workspace per board (`backend/src/ota/workspace.rs`):
-`/data/pio_workspaces/<board>` (links to `firmware/`, plus its own sketch),
-`/data/pio_build/<board>` (output) and `pio_cache/boards/<board>` (its own
-toolchain and framework). The firmware rebuilds Arduino's ESP-IDF libraries to
-turn on Wi-Fi Easy Connect, and PlatformIO keeps one such rebuild per project
-and packages directory; shared, a C3 build and an ESP32 build would redo it
-(minutes, and a failed first try) every time they alternate. Each board costs
-about 7–9 GB of `pio_cache` once built. `NEXORA_PIO_WARMUP` (comma-separated
-board ids) builds those boards at startup, so the first real build after a
-deploy is a normal one; a board's first build anywhere else gets up to an hour.
-Anything in `pio_cache` outside `boards/` is from before per-board workspaces
-and can be deleted.
+Nothing is compiled on the server: it has no PlatformIO and no firmware source mounted.
 
 ### CI/CD (GitLab)
 
-- **Test stage**: TypeScript type-check (`npm run typecheck`) for frontend changes.
+- **Test stage**: TypeScript type-check (`npm run typecheck`) for frontend changes; `firmware:release` builds the generic firmware images (it fails without the OTA public key, `OTA_PUBLIC_KEY_H`).
 - **Build stage**: Docker builds for `backend`, `frontend`, `integration_runner` pushed to `registry.gitlab.com/tomkolron/nexora/<service>`. Tags: `<commit-sha>` + `production`.
 - **Deploy stage**: SSH to production, `git fetch --prune`, `docker login`, `docker compose --env-file .env.production pull`, `docker compose up -d --wait --remove-orphans`. No rebuilds on the VPS.
