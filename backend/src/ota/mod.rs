@@ -4,6 +4,7 @@ pub mod cleanup;
 pub mod db;
 pub mod models;
 pub mod regions;
+pub mod signing;
 pub mod sketch;
 pub mod state;
 pub mod web;

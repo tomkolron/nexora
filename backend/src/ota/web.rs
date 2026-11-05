@@ -39,7 +39,7 @@ fn env_or(key: &str, default: &str) -> String {
 pub(crate) fn firmware_dir() -> String {
     env_or("NEXORA_FIRMWARE_DIR", "/tmp/nexora_ota")
 }
-fn firmware_src_dir() -> String {
+pub(crate) fn firmware_src_dir() -> String {
     env_or("NEXORA_FIRMWARE_SRC_DIR", "../firmware")
 }
 fn firmware_base_url() -> String {
@@ -660,6 +660,10 @@ fn run_build(
         Ok(ws) => ws,
         Err(e) => return (false, format!("cannot prepare the {board} workspace: {e}"), PathBuf::new()),
     };
+    // Firmware the server couldn't sign updates for would refuse every one.
+    if let Err(e) = super::signing::check(std::path::Path::new(fw_src)) {
+        return (false, e, PathBuf::new());
+    }
     let sketch_dir = ws.project.join("sketch");
     let sketch_path = sketch_dir.join("nexora_device.ino");
     let timeout = if ws.is_cold() { cold_timeout } else { timeout };
@@ -776,6 +780,8 @@ pub(crate) fn build_product_images(env: &str, board: &str, pins: &[(&str, i64)],
     let ws = workspace::workspace(&fw_src, &workspace::Roots::from_env(&build_dir), board)
         .map_err(|e| format!("cannot prepare the {board} workspace: {e}"))?;
     let timeout = if ws.is_cold() { COLD_BUILD_TIMEOUT } else { BUILD_TIMEOUT };
+    // A unit the server couldn't sign updates for would never get one.
+    super::signing::check(std::path::Path::new(&fw_src))?;
     log::info!("[factory] building {env} with {}", flags.join(" "));
     let make = || {
         let mut cmd = std::process::Command::new(pio_bin());
@@ -1062,9 +1068,12 @@ async fn deploy_build(
         create_download_token(&build.id)
     );
     let expires = chrono::Utc::now().timestamp() + 3600;
+    let signatures = super::signing::sign_manifest(&build.version, &url, &sha, i64::from(size), expires);
     let manifest = json!({
         "build_id": build.id, "version": build.version, "url": url,
-        "sha256": sha, "size": size, "signature": "", "expires": expires,
+        "sha256": sha, "size": size, "expires": expires,
+        // The first key's for single-key firmware, and every key's.
+        "signature": signatures.first().cloned().unwrap_or_default(), "signatures": signatures,
     });
     let topic = format!("home/{user_id}/devices/{device_id}/ota/cmd");
     mqtt.publish(&topic, QoS::AtLeastOnce, false, manifest.to_string().as_bytes())

@@ -31,6 +31,21 @@ fn bad_request(message: &str) -> HttpResponse {
     HttpResponse::BadRequest().json(json!({ "error": "invalid", "message": message }))
 }
 
+/// `GET /admin/ota-keys`: the keys the server signs updates with, and how many
+/// devices each alone keeps updatable (retire a key only at 0). See
+/// ota/signing.rs.
+pub async fn ota_keys(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
+    let conn = &mut db_conn!(pool);
+    admin!(req, conn);
+    match crate::ota::signing::key_report(conn) {
+        Ok(r) => HttpResponse::Ok().json(r),
+        Err(e) => {
+            error!("[ota] key report: {e}");
+            HttpResponse::InternalServerError().finish()
+        }
+    }
+}
+
 /// The models, with their board's flash layout and default pins.
 pub async fn list_products(pool: web::Data<DbPool>, req: HttpRequest) -> HttpResponse {
     let conn = &mut db_conn!(pool);
