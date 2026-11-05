@@ -841,9 +841,14 @@ pub fn device_settings(conn: &mut diesel::SqliteConnection, home_id: &str, devic
     Some(super::settings::document(&cfg))
 }
 
-/// GET /boards — the supported board registry for UI selectors.
+/// GET /boards — the boards devices can be on: those with a generic image.
+/// The others can't be updated, so they aren't offered at all.
 pub async fn boards_api() -> HttpResponse {
-    let list: Vec<Value> = boards::all().iter().map(board_json).collect();
+    let list: Vec<Value> = boards::all()
+        .iter()
+        .filter(|b| super::release::for_board(&b.id).is_some())
+        .map(board_json)
+        .collect();
     HttpResponse::Ok().json(json!({ "default": boards::default_id(), "boards": list }))
 }
 

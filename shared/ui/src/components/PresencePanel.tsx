@@ -313,7 +313,7 @@ function UpdateWatchersSheet({ devices, onClose }: { devices: ManagedDevice[]; o
           <Button onClick={onClose}>{anyStarted ? 'Close' : 'Not now'}</Button>
           {!anyStarted && (
             <div style={{ flex: 1 }}>
-              <Button kind="primary" full onClick={updateAll}>Update settings</Button>
+              <Button kind="primary" full onClick={updateAll}>Update devices</Button>
             </div>
           )}
         </div>

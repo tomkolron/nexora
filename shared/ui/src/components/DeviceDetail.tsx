@@ -1,8 +1,9 @@
 'use client';
 
 // Device page (/devices/view?id=…): status, room, its components, rename /
-// move, and its firmware (board, Update settings, device log). Shared by the web app and the Tauri app; each passes in its
-// own MQTT connection because the two connect differently.
+// move, "Update device" (sends it its components), and its live log.
+// Shared by the web app and the Tauri app; each passes in its own MQTT
+// connection because the two connect differently.
 
 import { useEffect, useState, type CSSProperties } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -17,7 +18,7 @@ import { FORCE_CONNECTED, PING_INTERVAL_MS, PONG_TIMEOUT_MS, STATUS_TICK_MS } fr
 import { DEVICE_STATUS_COLOR, DEVICE_STATUS_LABEL, activeOta, deviceStatus, otaStateTopic } from '@/lib/otaState';
 import { useStillConnecting } from '../lib/connecting';
 import { apiErrorMessage } from '../lib/apiError';
-import DeviceFirmwarePanel from './DeviceFirmwarePanel';
+import { DeviceLog, DeviceUpdate } from './DeviceFirmwarePanel';
 import { EditIcon, IconButton } from './IconButton';
 import { homeIdOf } from '../lib/home';
 
@@ -240,7 +241,7 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
           <div style={{ color: '#938f9e', fontSize: 13, lineHeight: 1.5 }}>
             No components on this device yet. Add them from the room’s layout.
           </div>
-        ) : (
+        ) : (<>
           <div style={{ display: 'grid', gap: 8 }}>
             {components.map(c => (
               <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 12px', borderRadius: 10, background: '#25242b', border: '1px solid #2d2c33' }}>
@@ -249,11 +250,18 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
               </div>
             ))}
           </div>
-        )}
+          {user && (
+            <DeviceUpdate
+              user={user} device={device} online={online}
+              messages={messages} timestamps={timestamps} connected={connected} publish={publish}
+              isWide={isWide}
+            />
+          )}
+        </>)}
       </div>
 
       {user && (
-        <DeviceFirmwarePanel
+        <DeviceLog
           user={user} device={device} online={online}
           messages={messages} timestamps={timestamps} connected={connected} publish={publish}
           isWide={isWide}

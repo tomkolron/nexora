@@ -1363,7 +1363,7 @@ function RoomPageContent() {
                 color: otaBusy || isApplying ? '#6a6775' : '#b197fc', fontSize: 13, fontWeight: 600,
                 cursor: otaBusy || isApplying ? 'not-allowed' : 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap',
               }}
-            >{otaBusy ? 'Updating…' : roomDevices.length > 1 ? `Update all (${roomDevices.length})` : 'Update settings'}</button>
+            >{otaBusy ? 'Updating…' : roomDevices.length > 1 ? `Update all (${roomDevices.length})` : 'Update device'}</button>
           )}
         </div>
       </div>

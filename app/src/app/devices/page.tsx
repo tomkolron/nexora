@@ -610,7 +610,7 @@ export default function DevicesPage() {
                   <Box fontSize="sm" color="green.300">✓ Firmware deployed — device will update on next boot.</Box>
                 )}
                 {provFwStatus === 'error' && (
-                  <Box fontSize="sm" color="#f08a7a">Couldn’t send the device its settings. Open the device and use Update settings to retry.</Box>
+                  <Box fontSize="sm" color="#f08a7a">Couldn’t send the device its settings. Open the device and use Update device to retry.</Box>
                 )}
               </Box>
             )}

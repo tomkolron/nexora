@@ -395,30 +395,3 @@ export const triggerOta = async (deviceId: string, buildId?: string) => {
   return res.data as { ok: boolean; version: string; url: string };
 };
 
-// ── Boards ────────────────────────────────────────────────────────────────────
-
-export type BoardInfo = {
-  id: string;
-  label: string;
-  chip: string;
-  usbNative: boolean;
-  defaultLedPin: number;
-  /** Whether devices on it can be updated (it has a standard firmware image). */
-  supported?: boolean;
-};
-
-/** Which board a device is: picks the firmware image its updates send. */
-export const getDeviceBoard = async (deviceId: string): Promise<string> => {
-  const res = await api.get(`/devices/${deviceId}/board`);
-  return res.data.board;
-};
-
-export const setDeviceBoard = async (deviceId: string, board: string): Promise<void> => {
-  await api.put(`/devices/${deviceId}/board`, { board });
-};
-
-/** The supported board registry for UI selectors. */
-export const listBoards = async (): Promise<{ default: string; boards: BoardInfo[] }> => {
-  const res = await api.get(`/boards`);
-  return res.data;
-};

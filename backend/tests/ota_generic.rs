@@ -108,5 +108,10 @@ async fn devices_are_updated_from_the_generic_image_and_settings_without_compili
     assert_eq!(s, 400, "{body}");
     assert_eq!(body["unsupported_board"], "esp32dev");
 
+    // So it isn't offered: only boards with an image are listed.
+    let (_, listed) = send(&app, "GET", "/boards", As::Bearer(&u), None).await;
+    let ids: Vec<&str> = listed["boards"].as_array().unwrap().iter().map(|b| b["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"c3_supermini") && !ids.contains(&"esp32dev"), "{ids:?}");
+
     std::fs::remove_dir_all(root).ok();
 }
