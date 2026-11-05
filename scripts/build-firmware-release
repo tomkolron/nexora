@@ -53,7 +53,12 @@ for board in $BOARDS; do
     echo "No $env env in platformio.ini: $board is not supported yet"
     continue
   fi
-  PLATFORMIO_BUILD_FLAGS="-DNEXORA_FW_VERSION=\\\"$VERSION\\\"" pio run -d "$FW" -e "$env"
+  # The first build of an env recompiles the IDF libs (custom_sdkconfig) and
+  # then fails writing SCons' .sconsign; a second run finishes it. Same retry
+  # as the old server-side builds had.
+  PLATFORMIO_BUILD_FLAGS="-DNEXORA_FW_VERSION=\\\"$VERSION\\\"" pio run -d "$FW" -e "$env" \
+    || { echo "pio run failed; retrying once (first-build sconsign failure)"; \
+         PLATFORMIO_BUILD_FLAGS="-DNEXORA_FW_VERSION=\\\"$VERSION\\\"" pio run -d "$FW" -e "$env"; }
   cp "$FW/.pio/build/$env/firmware.bin" "$OUT/$env.bin"
   # For flashing a new unit over USB (the factory panel): the full set.
   cp "$FW/.pio/build/$env/bootloader.bin" "$OUT/$env.bootloader.bin"
