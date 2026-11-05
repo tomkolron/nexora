@@ -423,8 +423,11 @@ function Provision({
   const [easy, setEasy] = useState(false);
   /** Why this phone can't use Easy Connect (Android only; null elsewhere). */
   const [easyReason, setEasyReason] = useState<string | null>(null);
-  /** The choice shown: the saved network, Easy Connect, or typing it in. */
-  const [view, setView] = useState<'auto' | 'easy' | 'form'>('auto');
+  /** Easy Connect didn't work this time (the unit can't, or the share
+   *  failed): only then are the saved network and typed details offered. */
+  const [easyFailed, setEasyFailed] = useState(false);
+  /** The choice shown: Easy Connect, the saved network, or typing it in. */
+  const [view, setView] = useState<'auto' | 'form'>('auto');
   const [canSave, setCanSave] = useState(false);
   const [remember, setRemember] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -503,11 +506,13 @@ function Provision({
       setSession(null);
       onSent('your Wi-Fi');
     } else if (result.deviceUnsupported) {
-      setError(`${name} can’t take Wi-Fi this way yet. Type your Wi-Fi details instead.`);
-      setView('form');
+      setEasyFailed(true);
+      setError(`${name} can’t take Wi-Fi this way yet. ${saved ? 'Send it your home’s saved Wi-Fi instead.' : 'Type your Wi-Fi details instead.'}`);
     } else {
-      // Bluetooth was let go: connecting again starts over.
+      // Bluetooth was let go: connecting again starts over, now offering
+      // the saved network or typed details.
       setSession(null);
+      setEasyFailed(true);
       if (result.error) setError(result.error);
     }
     setBusy(false);
@@ -564,7 +569,15 @@ function Provision({
     );
   }
 
-  const shown = view !== 'auto' ? view : saved ? 'saved' : easy ? 'easy' : 'form';
+  // Easy Connect first whenever the phone can: nothing to type or show.
+  const shown = view === 'form' ? 'form' : easy && !easyFailed ? 'easy' : saved ? 'saved' : 'form';
+  const retryEasy = easy && easyFailed && (
+    <p className={styles.switch}>
+      <button type="button" className={styles.linkButton} onClick={() => { setError(null); setEasyFailed(false); setView('auto'); }} disabled={busy}>
+        Share Wi-Fi from this phone instead
+      </button>
+    </p>
+  );
 
   if (shown === 'easy') {
     return (
@@ -574,11 +587,6 @@ function Provision({
         <button type="button" className={styles.primary} onClick={shareWifi} disabled={busy} aria-busy={busy}>
           {busy ? 'Getting it ready…' : 'Share Wi-Fi'}
         </button>
-        <p className={styles.switch}>
-          <button type="button" className={styles.linkButton} onClick={() => { setError(null); setView('form'); }} disabled={busy}>
-            Type the Wi-Fi details instead
-          </button>
-        </p>
       </>
     );
   }
@@ -592,10 +600,11 @@ function Provision({
           {busy ? 'Sending…' : `Connect to ${saved.ssid}`}
         </button>
         <p className={styles.switch}>
-          <button type="button" className={styles.linkButton} onClick={() => setView(easy ? 'easy' : 'form')} disabled={busy}>
+          <button type="button" className={styles.linkButton} onClick={() => setView('form')} disabled={busy}>
             Use another network
           </button>
         </p>
+        {retryEasy}
       </>
     );
   }
@@ -634,6 +643,7 @@ function Provision({
           {busy ? 'Sending…' : 'Connect'}
         </button>
       </form>
+      {retryEasy}
     </>
   );
 }
