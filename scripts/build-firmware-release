@@ -13,15 +13,16 @@
 # like a new firmware to every device.
 #
 # The images verify OTA signatures, so they need firmware/keys/ota_public_key.h
-# (or a CI file variable OTA_PUBLIC_KEY_H holding it). Without one it fails:
-# the server has no other way to update devices.
+# (or OTA_PUBLIC_KEY_H naming a header: CI uses the tracked production one,
+# firmware/keys/ota_public_key.production.h). Without one it fails: the
+# server has no other way to update devices.
 set -eu
 
 OUT="${1:?usage: build-firmware-release <out dir>}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 FW="$REPO/firmware"
 mkdir -p "$OUT"
-rm -f "$OUT"/*.bin "$OUT/manifest.json"
+rm -f "$OUT"/*.bin "$OUT/manifest.json" "$OUT/keys/ota_public_key.h"
 
 KEY="$FW/keys/ota_public_key.h"
 if [ ! -f "$KEY" ]; then
@@ -58,6 +59,11 @@ for board in $BOARDS; do
   cp "$FW/.pio/build/$env/bootloader.bin" "$OUT/$env.bootloader.bin"
   cp "$FW/.pio/build/$env/partitions.bin" "$OUT/$env.partitions.bin"
 done
+
+# The keys the images trust go with them: the backend checks at startup and
+# in /health that it signs with every one (backend/src/ota/signing.rs).
+mkdir -p "$OUT/keys"
+cp "$KEY" "$OUT/keys/ota_public_key.h"
 
 python3 - "$OUT" "$VERSION" <<'EOF'
 import hashlib, json, os, sys

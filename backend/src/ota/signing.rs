@@ -298,6 +298,14 @@ mod tests {
     }
 
     #[test]
+    fn the_tracked_production_header_parses() {
+        // CI builds every release image with it: one the backend can't read
+        // would leave /health and the startup check blind.
+        let header = include_str!("../../../firmware/keys/ota_public_key.production.h");
+        assert!(header_public_keys(header).is_some_and(|k| !k.is_empty()));
+    }
+
+    #[test]
     fn builds_are_refused_when_the_firmware_trusts_a_key_the_server_cant_sign_with() {
         let dir = std::env::temp_dir().join(format!("nexora-sign-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("keys")).unwrap();

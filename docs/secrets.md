@@ -22,19 +22,24 @@ config and stays an environment variable.
 
 `NEXORA_OTA_SIGNING_KEY` (one or more Ed25519 seeds, base64, comma separated,
 from `scripts/gen_ota_keys.sh`) signs OTA manifests. Devices accept an update
-signed by any public key built into their firmware
-(`firmware/keys/ota_public_key.h`, gitignored, one per server); the backend
-signs with every key it holds. It refuses to build firmware that trusts a key
+signed by any public key built into their firmware; the backend signs with
+every key it holds. CI builds the release images with production's public
+keys, tracked in `firmware/keys/ota_public_key.production.h`; a local build
+(dev stack, `scripts/build-firmware-release`) uses
+`firmware/keys/ota_public_key.h`, gitignored, with the dev key. The images
+carry the header they were built with (`firmware-release/keys/`). It refuses to build firmware that trusts a key
 it can't sign with, since a device built then could refuse updates; `GET
 /health` shows `"ota_signing": "ok"` when they agree.
 
 ### Rotating the OTA signing key (no USB flash)
 
-1. `scripts/gen_ota_keys.sh --add`: a new key next to the old one. Put the
-   printed `NEXORA_OTA_SIGNING_KEY` (both seeds) in `secrets/<env>.env` and the
-   regenerated header on the server, then restart the backend with
-   `scripts/secrets compose <env> up -d --force-recreate backend` (Compose
-   doesn't restart it for a changed secret alone).
+1. `scripts/gen_ota_keys.sh --add`, where that environment's private keys
+   are (`certs/`; for production, `OTA_KEY_HEADER=firmware/keys/ota_public_key.production.h`):
+   a new key next to the old one. Commit the printed `NEXORA_OTA_SIGNING_KEY`
+   (both seeds) in `secrets/<env>.env` together with the regenerated header,
+   so the deploy carries both. If a deploy changes only the secret, restart
+   the backend with `scripts/secrets compose <env> up -d --force-recreate
+   backend` (Compose doesn't restart it for a changed secret alone).
 2. Devices update as usual and get firmware that trusts both keys. Each reports
    the keys it trusts; `GET /admin/ota-keys` (app admins) shows, per key, how
    many devices it alone keeps updatable.

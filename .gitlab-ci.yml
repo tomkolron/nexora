@@ -392,9 +392,9 @@ firmware:host-test:
 # version only moves when firmware/ changes (scripts/build-firmware-release),
 # so the full history is fetched to find that commit.
 #
-# Needs the OTA public key: firmware/keys/ota_public_key.h if committed, else a
-# file-type CI/CD variable OTA_PUBLIC_KEY_H with its contents (it is public).
-# Without either the job fails: the server compiles nothing, so a backend
+# Needs the OTA public keys: production's are tracked in
+# firmware/keys/ota_public_key.production.h (OTA_PUBLIC_KEY_H below).
+# Without them the job fails: the server compiles nothing, so a backend
 # image without these couldn't update a single device.
 firmware:release:
   stage: test
@@ -409,6 +409,9 @@ firmware:release:
   variables:
     GIT_DEPTH: "0"
     PLATFORMIO_CORE_DIR: $CI_PROJECT_DIR/.platformio
+    # Production's public keys, tracked (they're public). Rotating the key
+    # changes this file (docs/secrets.md).
+    OTA_PUBLIC_KEY_H: firmware/keys/ota_public_key.production.h
   cache:
     key: firmware-release-platformio
     paths: [.platformio]
