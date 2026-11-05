@@ -153,7 +153,28 @@ public:
   // The device will advertise via mDNS and accept UDP commands on port 51999.
   void enableLan();
 
+  // ── Settings delivered over MQTT (the generic image) ──────────────────────
+  // A device running the stock image for its board gets its components,
+  // startup rules and status LED as data instead of compiled code: the server
+  // keeps them retained on <base>/settings, the device saves them to NVS and
+  // restarts into them (see NexoraSettings.cpp). Call enableSettings() before
+  // begin(); storedSettings() is what to register components from.
+  // Compiled sketches leave it off and ignore the topic.
+  void   enableSettings();
+  // The saved settings JSON, "" if none. Static: it is read before the
+  // device is constructed, since the status LED is a constructor option.
+  static String storedSettings();
+  const String& settingsRev() const { return _settingsRev; }
+  // Enabled, nothing saved and nothing registered: the first boot after an
+  // update from a compiled sketch. Outputs are left as the last firmware held
+  // them until the settings arrive. (A unit running its factory settings has
+  // components, so it isn't waiting.)
+  bool   awaitingSettings() const { return _settingsEnabled && _settingsRev.length() == 0 && _count == 0; }
+
 private:
+  void onSettings(const String& msg);
+  void clearSettings();
+
   void startWifi();          // non-blocking: kicks off the connection
   void onWifiConnected();    // one-shot when the link comes up (time + TLS)
   void syncTime();
@@ -221,6 +242,8 @@ private:
 #if NEXORA_WITH_PRESENCE
   NexoraPresence*  _presence = nullptr; // idle until the backend sends presence/cfg
 #endif
+  bool             _settingsEnabled = false;
+  String           _settingsRev;       // rev of the settings in NVS, "" if none
   struct Outgoing { String key; String value; bool retain; bool log; };
   std::vector<Outgoing> _outbox;            // guarded by _outboxLock
   SemaphoreHandle_t _outboxLock = nullptr;

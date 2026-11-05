@@ -46,6 +46,10 @@ services:
       # logins and homes' saved Wi-Fi. Losing it loses those; it lives in
       # secrets/<env>.env.
       NEXORA_ENCRYPTION_KEY_FILE: /run/secrets/encryption_key
+      # Signs OTA manifests (Ed25519 seed, base64). Must pair with the public key
+      # in firmware/keys/ota_public_key.h, or builds are refused: GET /health
+      # says "ota_signing": "ok" when they do (backend/src/ota/signing.rs).
+      NEXORA_OTA_SIGNING_KEY_FILE: /run/secrets/ota_signing_key
       EMAIL_FROM: ${EMAIL_FROM:-}
       EMAIL_DELIVERY: ${EMAIL_DELIVERY:-log}
       REDIRECT_URI: ${REDIRECT_URI:-http://localhost:8080/auth/google/callback}
@@ -53,14 +57,11 @@ services:
       # Must be the Mac's LAN IP (the device reaches the backend there), not localhost.
       NEXORA_FIRMWARE_DIR: /data/firmware
       NEXORA_FIRMWARE_BASE_URL: ${NEXORA_FIRMWARE_BASE_URL:-http://192.168.1.38:8080}
-      # On-the-fly firmware build (system compiles from component config).
-      NEXORA_BUILD_ENV: c3_supermini
-      # Boards to build once at startup, so the first real build after a deploy
-      # doesn't rebuild the board's libraries (backend/src/ota/workspace.rs).
-      NEXORA_PIO_WARMUP: c3_supermini
-      NEXORA_FIRMWARE_SRC_DIR: /firmware
-      PLATFORMIO_BUILD_DIR: /data/pio_build      # isolate from the host's .pio
-      # The built firmware targets the LOCAL broker over plain MQTT.
+      # Devices are updated from generic images, not compiled. Fill
+      # backend/firmware-release with `scripts/build-firmware-release
+      # backend/firmware-release` (mounted below) to update devices locally.
+      NEXORA_FIRMWARE_RELEASE_DIR: /app/firmware-release
+      # Devices (and new units' factory settings) use the LOCAL broker over plain MQTT.
       NEXORA_DEVICE_BROKER: ${NEXORA_DEVICE_BROKER:-192.168.1.38}
       NEXORA_DEVICE_MQTT_PORT: 1883
       NEXORA_DEVICE_MQTT_TLS: "false"
@@ -69,11 +70,10 @@ services:
       # broker can never authenticate them. Phone builds override it with the
       # machine's LAN IP (localhost on a phone is the phone).
       NEXORA_MQTT_URL: ${NEXORA_MQTT_URL:-mqtt://localhost:1883}
-    secrets: [mqtt_password, session_secret_key, google_client_secret, resend_api_key, encryption_key]
+    secrets: [mqtt_password, session_secret_key, google_client_secret, resend_api_key, encryption_key, ota_signing_key]
     volumes:
       - db_data_dev:/data
-      - ./firmware:/firmware                     # library + build script + generated sketch
-      - pio_cache:/root/.platformio              # ESP32 platform/toolchain cache
+      - ./backend/firmware-release:/app/firmware-release:ro
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8080/health"]
       interval: 5s
@@ -136,7 +136,8 @@ secrets:
     environment: RESEND_API_KEY
   encryption_key:
     environment: NEXORA_ENCRYPTION_KEY
+  ota_signing_key:
+    environment: NEXORA_OTA_SIGNING_KEY
 
 volumes:
   db_data_dev:
-  pio_cache:

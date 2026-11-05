@@ -8,13 +8,31 @@
 #include <esp_ota_ops.h>
 #include <time.h>
 
-// Ed25519 verification uses rweather's Crypto/Ed25519 library when present.
-#if __has_include(<Ed25519.h>)
+// Ed25519 from rweather's Crypto (a dependency in library.properties, so
+// PlatformIO puts it on this file's include path). Required: without it every
+// build used to compile in "signature NOT checked" and accept any manifest.
 #include <Ed25519.h>
-#define NEXORA_HAS_ED25519 1
+
+// The trusted keys: every one in the build's key header
+// (firmware/keys/ota_public_key.h, -I keys), which may list several while a
+// key is rotated, or else the sketch's single otaPubKey.
+#if __has_include("ota_public_key.h")
+#include "ota_public_key.h"
 #endif
 
 namespace nexora {
+
+// At most this many keys, and signatures per manifest, are looked at.
+static constexpr size_t MAX_KEYS = 4;
+
+static size_t trustedKeys(const uint8_t* fallback, const uint8_t* out[MAX_KEYS]) {
+  size_t n = 0;
+#ifdef NEXORA_OTA_PUBLIC_KEY_COUNT
+  for (size_t i = 0; i < NEXORA_OTA_PUBLIC_KEY_COUNT && n < MAX_KEYS; i++) out[n++] = NEXORA_OTA_PUBLIC_KEYS[i];
+#endif
+  if (n == 0 && fallback) out[n++] = fallback;
+  return n;
+}
 
 NexoraOTA::NexoraOTA(NexoraDevice& dev) : _dev(dev) {}
 
@@ -44,21 +62,38 @@ void NexoraOTA::reportProgress(int percent) {
   _dev.mqtt().publish(_dev.topic("ota/status").c_str(), out.c_str(), false);
 }
 
-// Verify the Ed25519 signature over the canonical manifest using the embedded
-// public key. Without a key (dev) or library, we log and allow — TLS still
-// guards the download. In production both must be present.
-bool NexoraOTA::verifyManifest(const String& canonical, const String& signatureB64) {
-  const uint8_t* pub = _dev.options().otaPubKey;
-  if (!pub) { Serial.println("[nexora-ota] WARNING: no OTA pubkey — signature NOT checked (dev only)"); return true; }
-#ifdef NEXORA_HAS_ED25519
-  uint8_t sig[64];
-  if (b64decode(signatureB64, sig, sizeof(sig)) != 64) { Serial.println("[nexora-ota] bad signature length"); return false; }
-  return Ed25519::verify(sig, pub, canonical.c_str(), canonical.length());
-#else
-  (void)canonical; (void)signatureB64;
-  Serial.println("[nexora-ota] WARNING: Ed25519 library missing — signature NOT checked");
-  return true;
-#endif
+String NexoraOTA::trustedKeyIds() const {
+  const uint8_t* keys[MAX_KEYS];
+  size_t n = trustedKeys(_dev.options().otaPubKey, keys);
+  String ids;
+  char hex[9];
+  for (size_t i = 0; i < n; i++) {
+    snprintf(hex, sizeof(hex), "%02x%02x%02x%02x", keys[i][0], keys[i][1], keys[i][2], keys[i][3]);
+    if (i) ids += ",";
+    ids += hex;
+  }
+  return ids;
+}
+
+// Verify the manifest's Ed25519 signatures against the trusted keys (the
+// server signs with their pairs: backend/src/ota/signing.rs). Any one valid
+// signature from any trusted key is enough. A build without keys (only by
+// hand: every generated sketch has one) skips the check and says so.
+bool NexoraOTA::verifyManifest(const String& canonical, const String* signatures, size_t count) {
+  const uint8_t* keys[MAX_KEYS];
+  size_t nkeys = trustedKeys(_dev.options().otaPubKey, keys);
+  if (nkeys == 0) { Serial.println("[nexora-ota] WARNING: no OTA pubkey — signature NOT checked (dev only)"); return true; }
+  bool any = false;
+  for (size_t s = 0; s < count; s++) {
+    uint8_t sig[64];
+    if (b64decode(signatures[s], sig, sizeof(sig)) != 64) continue;
+    any = true;
+    for (size_t k = 0; k < nkeys; k++) {
+      if (Ed25519::verify(sig, keys[k], canonical.c_str(), canonical.length())) return true;
+    }
+  }
+  Serial.println(any ? "[nexora-ota] no signature from a trusted key" : "[nexora-ota] unsigned or malformed manifest");
+  return false;
 }
 
 void NexoraOTA::handleCommand(const String& json) {
@@ -69,7 +104,14 @@ void NexoraOTA::handleCommand(const String& json) {
   const char* url        = doc["url"]       | "";
   const char* sha256Hex  = doc["sha256"]    | "";
   uint32_t    size       = doc["size"]      | 0;
-  const char* signature  = doc["signature"] | "";
+  // `signature` (one key's) and `signatures` (every key the server holds).
+  String sigs[MAX_KEYS + 1];
+  size_t nsigs = 0;
+  sigs[nsigs++] = doc["signature"] | "";
+  for (JsonVariant v : doc["signatures"].as<JsonArray>()) {
+    if (nsigs > MAX_KEYS) break;
+    sigs[nsigs++] = v | "";
+  }
   uint32_t    expires    = doc["expires"]   | 0;
 
   if (!url[0]) { report("failed", "no url"); return; }
@@ -81,7 +123,7 @@ void NexoraOTA::handleCommand(const String& json) {
   // Authenticity: signature is computed over a canonical string of the fields.
   // Must match exactly what the backend signs (see plan §7.1).
   String canonical = String(version) + "\n" + url + "\n" + sha256Hex + "\n" + String(size) + "\n" + String(expires);
-  if (!verifyManifest(canonical, signature)) { report("failed", "bad signature"); return; }
+  if (!verifyManifest(canonical, sigs, nsigs)) { report("failed", "bad signature"); return; }
 
   report("downloading", version);
 

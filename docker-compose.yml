@@ -84,21 +84,19 @@ services:
       # logins and homes' saved Wi-Fi. Losing it loses those; it lives in
       # secrets/<env>.env.
       NEXORA_ENCRYPTION_KEY_FILE: /run/secrets/encryption_key
+      # Signs OTA manifests (Ed25519 seed, base64). Must pair with the public key
+      # in firmware/keys/ota_public_key.h, or builds are refused: GET /health
+      # says "ota_signing": "ok" when they do (backend/src/ota/signing.rs).
+      NEXORA_OTA_SIGNING_KEY_FILE: /run/secrets/ota_signing_key
       EMAIL_FROM: ${EMAIL_FROM:-}
       REDIRECT_URI: ${REDIRECT_URI}
-      NEXORA_FIRMWARE_SRC_DIR: /firmware
-      NEXORA_BUILD_ENV: c3_supermini
-      # Boards to build once at startup, so the first real build after a deploy
-      # doesn't rebuild the board's libraries (backend/src/ota/workspace.rs).
-      NEXORA_PIO_WARMUP: c3_supermini
+      # Devices are updated from the generic images built into the backend
+      # image by CI (firmware:release); nothing is compiled here.
       NEXORA_FIRMWARE_DIR: /data/firmware
       NEXORA_FIRMWARE_BASE_URL: ${NEXORA_FIRMWARE_BASE_URL}
-      PLATFORMIO_BUILD_DIR: /data/pio_build
-    secrets: [mqtt_password, session_secret_key, google_client_secret, resend_api_key, encryption_key]
+    secrets: [mqtt_password, session_secret_key, google_client_secret, resend_api_key, encryption_key, ota_signing_key]
     volumes:
       - ./data:/data
-      - ./firmware:/firmware
-      - pio_cache:/root/.platformio
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8080/health"]
       interval: 5s
@@ -155,9 +153,10 @@ secrets:
     environment: RESEND_API_KEY
   encryption_key:
     environment: NEXORA_ENCRYPTION_KEY
+  ota_signing_key:
+    environment: NEXORA_OTA_SIGNING_KEY
 
 volumes:
-  pio_cache:
   certbot_www:
 
 networks:

@@ -1,11 +1,14 @@
 //! Moving devices off the owner's login. Devices set up before device logins
 //! log in to MQTT with the owner's account, so their flash holds the owner's
 //! password. When one connects that way (the owner's login, its own device id
-//! as client id) its firmware is rebuilt with its own login and pushed to it;
-//! the firmware then takes that login over whatever setup stored. Its first
-//! login as itself ends the move (`login::confirm`).
+//! as client id) it is updated to the generic image, like any update. That
+//! image sends the device's key on every connect, even on the owner's login
+//! (`login::owner_device_acl` lets it); once it has, the server seals the
+//! device's own login to that key on its `keys/new` (`key_received`), and the
+//! device saves it and restarts. Its first login as itself ends the move
+//! (`login::confirm`). No firmware is compiled for it.
 //!
-//! Only devices whose firmware this server built or holds a sketch for: a
+//! Only devices this server has built or sent firmware for: a
 //! device running firmware flashed some other way isn't overwritten.
 
 use actix_web::web;
@@ -32,8 +35,7 @@ pub fn due(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -> Query
     if !in_home {
         return Ok(false);
     }
-    let ours = crate::ota::db::latest_success_build(conn, device_id)?.is_some()
-        || crate::ota::db::get_sketch(conn, device_id)?.is_some();
+    let ours = crate::ota::db::latest_success_build(conn, device_id)?.is_some();
     if !ours {
         return Ok(false);
     }
@@ -62,8 +64,14 @@ pub fn due(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -> Query
     })
 }
 
+/// Whether `device_id` is being moved off the owner's login (it has logged
+/// in as the owner and not yet as itself).
+pub fn pending(conn: &mut SqliteConnection, device_id: &str) -> QueryResult<bool> {
+    diesel::select(diesel::dsl::exists(device_migrations::table.find(device_id))).get_result(conn)
+}
+
 /// Called when the owner's login connects with `clientid`: if that's one of
-/// the home's devices due a move, rebuilds and updates it in the background.
+/// the home's devices due a move, updates it in the background.
 pub fn seen(pool: &web::Data<DbPool>, mqtt: &web::Data<AsyncClient>, home_id: &str, clientid: &str) {
     let Ok(mut conn) = pool.get() else { return };
     match due(&mut conn, home_id, clientid) {
@@ -75,14 +83,42 @@ pub fn seen(pool: &web::Data<DbPool>, mqtt: &web::Data<AsyncClient>, home_id: &s
         }
     }
     drop(conn);
-    log::info!("[migrate] device={clientid} logs in as the owner: building it its own login");
+    log::info!("[migrate] device={clientid} logs in as the owner: updating it to move it to its own login");
     let (pool, mqtt) = (pool.clone(), mqtt.clone());
     let (home_id, device_id) = (home_id.to_string(), clientid.to_string());
     actix_web::rt::spawn(async move {
         let body = crate::ota::web::BuildBody { deploy: true, ..Default::default() };
         let res = crate::ota::web::start_build(pool, mqtt, home_id, device_id.clone(), body).await;
         if !res.status().is_success() {
-            log::warn!("[migrate] device={device_id}: build not started ({})", res.status());
+            log::warn!("[migrate] device={device_id}: update not started ({})", res.status());
         }
     });
+}
+
+/// A device sent its key on `keys`. If it's being moved off the owner's login,
+/// its own login is sealed to that key and kept on its `keys/new`.
+pub fn key_received(conn: &mut SqliteConnection, mqtt: &AsyncClient, home_id: &str, device_id: &str, key_hex: &str) {
+    match pending(conn, device_id) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            log::error!("[migrate] device={device_id}: {e}");
+            return;
+        }
+    }
+    let sealed = (|| {
+        // Its login may not exist yet (it was set up with the owner's), and
+        // ingest only records a key for a device that has one.
+        crate::devices::login::for_device(conn, home_id, device_id)?;
+        crate::devices::login::set_device_key(conn, home_id, device_id, key_hex)?;
+        crate::devices::login::seal_current(conn, home_id, device_id)
+    })();
+    match sealed {
+        Ok(Some(s)) => {
+            log::info!("[migrate] device={device_id}: its own login is waiting for it on keys/new");
+            mqtt.try_publish(s.topic, rumqttc::QoS::AtLeastOnce, true, s.payload).ok();
+        }
+        Ok(None) => log::warn!("[migrate] device={device_id}: no usable key to seal its login to"),
+        Err(e) => log::error!("[migrate] device={device_id}: {e}"),
+    }
 }

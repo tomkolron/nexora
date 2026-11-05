@@ -265,7 +265,10 @@ export default function DevicesPage() {
       setProvEasyReason(`${provDeviceName} can’t take Wi-Fi this way yet (update its firmware)`);
       setProvPhase('connected');
     } else if (result.error) {
+      // Didn't work: from here on this modal offers the saved network or
+      // typed details, as for a phone that can't share.
       setProvGatt(null);
+      setProvEasy(false);
       setProvError(result.error);
       setProvPhase('error');
     } else {
@@ -574,23 +577,28 @@ export default function DevicesPage() {
                 {provEasy && (
                   <>
                     <Button colorScheme="purple" onClick={provShare} width="100%" mb={2}>Share Wi-Fi</Button>
-                    <Box fontSize="xs" color="#938f9e" mb={4}>
-                      Your phone hands it its Wi-Fi. No password to type. It needs a 2.4 GHz network. Or type it in:
+                    <Box fontSize="xs" color="#938f9e">
+                      Your phone hands it its Wi-Fi. No password to type. It needs a 2.4 GHz network.
                     </Box>
                   </>
                 )}
                 {!provEasy && provEasyReason && (
                   <Box fontSize="xs" color="#938f9e" mb={3}>Your phone can’t share its Wi-Fi automatically: {provEasyReason}.</Box>
                 )}
-                <FormControl isRequired mb={3}>
-                  <FormLabel>Wi-Fi SSID</FormLabel>
-                  <Input value={provSsid} onChange={e => setProvSsid(e.target.value)} placeholder="Your network name" autoFocus />
-                </FormControl>
-                <FormControl mb={2}>
-                  <FormLabel>Wi-Fi password</FormLabel>
-                  <Input type="password" value={provPass} onChange={e => setProvPass(e.target.value)} placeholder="Password" />
-                </FormControl>
-                <Box fontSize="xs" color="#6a6775">Device ID and MQTT credentials are sent automatically.</Box>
+                {/* Typed details only when Easy Connect isn't there or didn't work. */}
+                {!provEasy && (
+                  <>
+                    <FormControl isRequired mb={3}>
+                      <FormLabel>Wi-Fi SSID</FormLabel>
+                      <Input value={provSsid} onChange={e => setProvSsid(e.target.value)} placeholder="Your network name" autoFocus />
+                    </FormControl>
+                    <FormControl mb={2}>
+                      <FormLabel>Wi-Fi password</FormLabel>
+                      <Input type="password" value={provPass} onChange={e => setProvPass(e.target.value)} placeholder="Password" />
+                    </FormControl>
+                    <Box fontSize="xs" color="#6a6775">Device ID and MQTT credentials are sent automatically.</Box>
+                  </>
+                )}
               </>
             )}
             {provPhase === 'done' && (
@@ -601,7 +609,7 @@ export default function DevicesPage() {
                   The device will restart and connect within a few seconds.
                 </Box>
                 {provFwStatus === 'building' && (
-                  <Box fontSize="sm" color="#e3b341">⟳ Building firmware…</Box>
+                  <Box fontSize="sm" color="#e3b341">⟳ Sending the device its settings…</Box>
                 )}
                 {provFwStatus === 'deploying' && (
                   <Box fontSize="sm" color="#e3b341">⟳ Deploying firmware to device…</Box>
@@ -610,7 +618,7 @@ export default function DevicesPage() {
                   <Box fontSize="sm" color="green.300">✓ Firmware deployed — device will update on next boot.</Box>
                 )}
                 {provFwStatus === 'error' && (
-                  <Box fontSize="sm" color="#f08a7a">Firmware build failed. Open the device and use Build &amp; Update on its Code tab to retry.</Box>
+                  <Box fontSize="sm" color="#f08a7a">Couldn’t send the device its settings. Open the device and use Update device to retry.</Box>
                 )}
               </Box>
             )}
@@ -619,8 +627,8 @@ export default function DevicesPage() {
             )}
           </ModalBody>
           <ModalFooter>
-            {provPhase === 'connected' && (
-              <Button colorScheme={provEasy ? undefined : 'purple'} variant={provEasy ? 'outline' : 'solid'} mr={3} onClick={provSend} isDisabled={!provSsid.trim()}>Send typed Wi-Fi</Button>
+            {provPhase === 'connected' && !provEasy && (
+              <Button colorScheme="purple" mr={3} onClick={provSend} isDisabled={!provSsid.trim()}>Send Wi-Fi</Button>
             )}
             {provPhase === 'done' && (
               <Button colorScheme="purple" mr={3} onClick={() => { setProvPhase('idle'); setProvGatt(null); setProvDeviceName(''); }}>

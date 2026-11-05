@@ -130,6 +130,11 @@ fn run_writer(rx: Receiver<Incoming>, mqtt: AsyncClient) {
             for (user_id, device_id) in online {
                 deliver_waiting_build(&mut conn, &mqtt, &user_id, &device_id);
             }
+            // A device being moved off the owner's login sent its key: send it
+            // its own login (devices::migrate).
+            for m in batch.iter().filter(|m| m.suffix == "keys") {
+                crate::devices::migrate::key_received(&mut conn, &mqtt, &m.user_id, &m.device_id, &m.payload);
+            }
             // An OTA report can end an update (or fail it): tell every client.
             let mut reported = HashSet::new();
             for m in batch.iter().filter(|m| m.suffix == "fw" || m.suffix == "ota/status") {
@@ -232,6 +237,10 @@ fn write_one(
     if m.suffix.starts_with("keys/") {
         return Ok(());
     }
+    // The OTA signing keys its firmware trusts (ota/signing.rs).
+    if m.suffix == "ota/keys" {
+        return crate::ota::signing::record_device_keys(conn, &m.user_id, &m.device_id, &m.payload);
+    }
     if m.suffix == "log" {
         log::debug!("[device] {}: {}", m.device_id, m.payload);
         return Ok(());
@@ -250,6 +259,10 @@ fn write_one(
         || m.suffix.starts_with("bridge/")
         // presence/cfg is the backend's own retained scanner setting.
         || m.suffix.starts_with("presence/")
+        // The backend's own retained settings (they can hold an AUX login),
+        // and the device's echo of which it runs.
+        || m.suffix == crate::ota::settings::SUFFIX
+        || m.suffix == "settings/applied"
         || m.payload.is_empty()
     {
         return Ok(());

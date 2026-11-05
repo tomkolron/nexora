@@ -462,7 +462,7 @@ function RoomPageContent() {
         // Build result arrives via MQTT: home/{userId}/builds/{buildId}
       } catch (e) {
         const err = e as { response?: { data?: { error?: string } }; message?: string };
-        setRun(dev.id, { status: 'error', error: err.response?.data?.error || err.message || 'Build failed' });
+        setRun(dev.id, { status: 'error', error: err.response?.data?.error || err.message || 'Update failed' });
       }
     }));
   };
@@ -500,7 +500,7 @@ function RoomPageContent() {
         } else if (result.status === 'failed') {
           setRun(devId, {
             status: 'error',
-            error: result.error || 'Build failed',
+            error: result.error || 'Update failed',
             log: result.log ? result.log.split('\n').slice(-50).join('\n') : undefined,
           });
         }
@@ -1338,20 +1338,20 @@ function RoomPageContent() {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
         <div>
           <div style={{ fontSize: isWide ? 18 : 16, fontWeight: 600, color: '#fff' }}>Assigned devices</div>
-          <div style={{ fontSize: 13, color: '#85818e', marginTop: 3 }}>ESP32 devices in this room. Open one to see its status, firmware code and updates.</div>
+          <div style={{ fontSize: 13, color: '#85818e', marginTop: 3 }}>ESP32 devices in this room. Open one to see its status, firmware and updates.</div>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           {roomDevices.length > 0 && (
             <button
               onClick={() => runOta()}
               disabled={otaBusy || isApplying}
-              title="Rebuild every device's firmware in this room and update the ones that are online"
+              title="Send every device in this room its latest settings; devices that are offline get them when they’re back"
               style={{
                 background: 'transparent', border: '1px solid #3b3a43', borderRadius: 11, padding: '8px 14px',
                 color: otaBusy || isApplying ? '#6a6775' : '#b197fc', fontSize: 13, fontWeight: 600,
                 cursor: otaBusy || isApplying ? 'not-allowed' : 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap',
               }}
-            >{otaBusy ? 'Updating…' : roomDevices.length > 1 ? `Update all (${roomDevices.length})` : 'Build & Update'}</button>
+            >{otaBusy ? 'Updating…' : roomDevices.length > 1 ? `Update all (${roomDevices.length})` : 'Update device'}</button>
           )}
         </div>
       </div>
@@ -1359,7 +1359,7 @@ function RoomPageContent() {
       {roomDevices.length === 0 ? (
         <div style={{ border: '1px dashed #2d2c33', borderRadius: 14, padding: '34px 18px', textAlign: 'center' }}>
           <div style={{ color: '#c4c1cc', fontSize: 15, fontWeight: 600, marginBottom: 6 }}>No ESP32 devices assigned</div>
-          <div style={{ color: '#85818e', fontSize: 13, marginBottom: 16 }}>Add a new device or assign an unassigned one — the room’s components are built into its firmware.</div>
+          <div style={{ color: '#85818e', fontSize: 13, marginBottom: 16 }}>Add a new device or assign an unassigned one — the room’s components are sent to it as settings.</div>
           <button onClick={onDeviceOpen} style={{ background: '#b197fc', color: '#16141c', border: 'none', borderRadius: 11, padding: '10px 16px', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>Add device</button>
         </div>
       ) : (
@@ -1450,11 +1450,11 @@ function RoomPageContent() {
             color: run.status === 'error' ? '#f08a7a' : (run.status === 'done' || run.status === 'built') ? '#7ccf9a' : '#c4c1cc',
           }}>
             {multiDevice ? `${deviceNameOf(devId)}: ` : ''}
-            {run.status === 'building'  ? 'Building firmware…' :
+            {run.status === 'building'  ? 'Preparing the update…' :
              run.status === 'deploying' ? 'Device updating…' :
-             run.status === 'built'     ? '✓ Build success — device offline, not deployed' :
+             run.status === 'built'     ? '✓ Ready — the device gets it when it’s back online' :
              run.status === 'done'      ? '✓ Updated' :
-             `Build failed: ${run.error ?? 'unknown error'}`}
+             `Update failed: ${run.error ?? 'unknown error'}`}
           </span>
           {run.status === 'error' && (
             <button
@@ -1539,7 +1539,7 @@ function RoomPageContent() {
               padding: '10px 18px', fontSize: 14, fontWeight: 600,
               cursor: isApplying ? 'not-allowed' : 'pointer', fontFamily: 'inherit',
             }}
-          >{isApplying ? 'Saving…' : device ? 'Apply & Build Firmware' : 'Save changes'}</button>
+          >{isApplying ? 'Saving…' : device ? 'Apply & update device' : 'Save changes'}</button>
         </div>
       )}
 

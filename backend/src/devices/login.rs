@@ -285,7 +285,12 @@ pub fn confirm(conn: &mut SqliteConnection, mqtt: &AsyncClient, username: &str) 
         mqtt.try_publish(keys_topic(home_id, device_id), QoS::AtLeastOnce, true, Vec::new()).ok();
         log::info!("[login] device={device_id} picked up its new login");
     }
-    diesel::delete(device_migrations::table.find(device_id)).execute(conn)?;
+    // A move off the owner's login is done: its sealed login can go too.
+    let moved = diesel::delete(device_migrations::table.find(device_id)).execute(conn)?;
+    if moved > 0 && ended == 0 {
+        mqtt.try_publish(keys_topic(home_id, device_id), QoS::AtLeastOnce, true, Vec::new()).ok();
+        log::info!("[login] device={device_id} moved to its own login");
+    }
     Ok(())
 }
 
@@ -336,9 +341,60 @@ pub fn acl(username: &str, clientid: Option<&str>, topic: &str, acc: i32, pendin
 /// Whether `topic` is a device's key exchange, which no person's login may
 /// touch, the owner's included.
 pub fn is_key_topic(topic: &str) -> bool {
+    matches!(device_sub(topic), Some(sub) if sub == "keys" || sub.starts_with("keys/"))
+}
+
+/// Whether `topic` is between a device and the server alone: its key exchange,
+/// and the settings the server sends it (which can hold a cloud AC's login).
+/// No person's login may touch these, the owner's included.
+pub fn is_server_only_topic(topic: &str) -> bool {
+    is_key_topic(topic) || device_sub(topic) == Some(crate::ota::settings::SUFFIX)
+}
+
+/// A device still on its home owner's login (set up before device logins)
+/// doing its own key exchange and reading its settings, from its own client
+/// id: how it is moved to its own login without new firmware (migrate.rs).
+/// The same rules as a device login has for these topics.
+pub fn owner_device_acl(username: &str, clientid: Option<&str>, topic: &str, acc: i32) -> bool {
+    let read = acc == 1 || acc == 4;
     let mut parts = topic.splitn(5, '/');
-    matches!((parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
-        (Some("home"), Some(_), Some("devices"), Some(_), Some(sub)) if sub == "keys" || sub.starts_with("keys/"))
+    let (Some("home"), Some(home), Some("devices"), Some(device), Some(sub)) =
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if home != username || clientid != Some(device) {
+        return false;
+    }
+    match sub {
+        "keys" => acc == 2,
+        "keys/new" => read,
+        s if s == crate::ota::settings::SUFFIX => read,
+        _ => false,
+    }
+}
+
+/// `device_id`'s current login sealed to its key, for its `keys/new`: None if
+/// it hasn't sent a key (or isn't in the home).
+pub fn seal_current(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -> QueryResult<Option<Sealed>> {
+    let Some(login) = for_device(conn, home_id, device_id)? else { return Ok(None) };
+    let key: Option<Option<String>> = device_logins::table
+        .find(device_id)
+        .select(device_logins::device_key)
+        .first(conn)
+        .optional()?;
+    let Some(Some(key)) = key else { return Ok(None) };
+    let plain = json!({ "user": login.user, "secret": login.secret, "lan_key": login.lan_key }).to_string();
+    Ok(seal(&key, device_id, &plain).map(|payload| Sealed { topic: keys_topic(home_id, device_id), payload }))
+}
+
+/// The part of a device topic after `home/<home>/devices/<device>/`.
+fn device_sub(topic: &str) -> Option<&str> {
+    let mut parts = topic.splitn(5, '/');
+    match (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some("home"), Some(_), Some("devices"), Some(_), Some(sub)) => Some(sub),
+        _ => None,
+    }
 }
 
 /// A device sent its key (it does on every connect). The first one counts:
@@ -479,5 +535,7 @@ mod tests {
         assert!(!acl(u, Some("lamp"), &t("relay_cmd"), 1, true));
         assert!(acl(u, Some("lamp"), &t("keys/new"), 1, true) && acl(u, Some("lamp"), &t("keys"), 2, true));
         assert!(is_key_topic(&t("keys")) && is_key_topic(&t("keys/new")) && !is_key_topic(&t("keyset")));
+        assert!(is_server_only_topic(&t("settings")) && is_server_only_topic(&t("keys")));
+        assert!(!is_server_only_topic(&t("settings/applied")) && !is_server_only_topic(&t("led")));
     }
 }

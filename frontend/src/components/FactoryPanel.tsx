@@ -117,11 +117,11 @@ export default function FactoryPanel() {
       say(`Firmware: ${model.name} with ${Object.entries(pinNumbers).map(([k, v]) => `${k}=GPIO${v}${low[k] ? ' (active low)' : ''}`).join(', ')}`);
       let waited = false;
       const build = await firmwareFor(model.id, pinNumbers, low, () => {
-        if (!waited) say('Building it on the server (a few minutes the first time for these pins)…');
+        if (!waited) say('Preparing it on the server…');
         waited = true;
       });
       if (build.status === 'failed') {
-        setPhase({ step: 'failed', message: 'The firmware build failed.', log: build.log });
+        setPhase({ step: 'failed', message: 'The server couldn’t prepare the firmware.', log: build.log });
         return;
       }
       const [bootloader, partitions, firmware] = await Promise.all(

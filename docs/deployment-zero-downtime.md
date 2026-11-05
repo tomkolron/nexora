@@ -60,7 +60,7 @@ Optional (set if overriding defaults):
   ```
 
 ## Manual Cache Maintenance
-- The automatic prune step removes managed images older than 7 days. For deeper cleanup (e.g. PlatformIO cache corruption), run `docker volume rm nexora_pio_cache` on the VPS outside of deployment windows.
+- The automatic prune step removes managed images older than 7 days.
 - `scripts/cleanup` remains available for catastrophic recovery but should not run as part of normal deploys.
 
 ## Verification Checklist
