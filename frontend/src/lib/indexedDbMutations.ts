@@ -504,12 +504,25 @@ async function updateDevice(id: string, name: string, templateId?: string | null
   pushDirtyBg();
 }
 
+// Deleting and decommissioning go to the server first: only it can tell the
+// device to wipe itself and go back into setup mode. A local delete synced
+// later left the device with a login that no longer works.
 async function decommissionDevice(id: string) {
+  await pushDirty();
+  const { api } = await import('@nexora/ui/lib/api');
+  await api.post(`/devices/${id}/decommission`);
   const device = await getOne<ManagedDevice>('devices', id);
   if (!device) return;
 
   await putRecord('devices', { ...device, template_id: null }, 'devices');
   pushDirtyBg();
+}
+
+async function deleteDevice(id: string) {
+  await pushDirty();
+  const { api } = await import('@nexora/ui/lib/api');
+  await api.delete(`/devices/${id}`);
+  await deleteAndPush('devices', id);
 }
 
 async function listCommands() {
@@ -553,8 +566,9 @@ const indexedDbAdapter: LocalMutationsAdapter = {
   listDevices: () => getAll<ManagedDevice>('devices'),
   createDevice,
   updateDevice,
-  deleteDevice: id => deleteAndPush('devices', id),
+  deleteDevice,
   decommissionDevice,
+  flush: pushDirty,
   listCommands,
   createCommand,
   updateCommand,

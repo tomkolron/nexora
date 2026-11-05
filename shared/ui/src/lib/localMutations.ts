@@ -30,8 +30,16 @@ export interface LocalMutationsAdapter {
   listDevices(): Promise<ManagedDevice[]>;
   createDevice(name: string, templateId?: string | null): Promise<ManagedDevice>;
   updateDevice(id: string, name: string, templateId?: string | null): Promise<void>;
+  /** Deleting or decommissioning a device always goes to the server (it has
+   *  to tell the device to wipe itself and go back into setup mode), so these
+   *  need a connection, also on local-first clients. */
   deleteDevice(id: string): Promise<void>;
   decommissionDevice(id: string): Promise<void>;
+
+  /** Waits until every local change is on the server, and throws if it can't
+   *  get them there. Call before asking the server to act on what it has
+   *  (sending a device its settings), or it acts on the previous version. */
+  flush(): Promise<void>;
 
   // Commands
   listCommands(): Promise<CommandRecord[]>;
@@ -141,6 +149,9 @@ const restAdapter: LocalMutationsAdapter = {
   async deleteCommand(id) {
     const api = await getApi();
     await api.delete(`/commands/${id}`);
+  },
+  async flush() {
+    // Every change already went straight to the server.
   },
 };
 
