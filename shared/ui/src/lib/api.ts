@@ -372,6 +372,9 @@ export const buildFirmware = async (
   deviceId: string,
   input: { wifi_ssid?: string; wifi_pass?: string; version?: string; deploy?: boolean },
 ): Promise<FirmwareBuild> => {
+  // The server builds from what it has: a component edit still waiting to
+  // sync would go out on the next update instead of this one.
+  await mutations.flush();
   const res = await api.post(`/devices/${deviceId}/ota/build`, input);
   return res.data;
 };

@@ -300,3 +300,35 @@ async fn a_device_logs_in_as_itself_and_reaches_only_its_own_topics() {
     // A wrong secret is still refused.
     assert_eq!(send(&app, "POST", "/mqtt/auth", As::Anonymous, Some(&auth(&user, "nope"))).await.0, 401);
 }
+
+/// The apps delete locally and sync the delete. That has to take the device
+/// out of the home like DELETE /devices/{id}: its login retired to reading
+/// its wipe, so it goes back into setup mode instead of being locked out.
+#[actix_web::test]
+async fn a_device_deleted_through_sync_still_gets_its_wipe() {
+    let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_internal(Some("backend"), Some("s3cret"));
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let olivia = ctx.user("olivia");
+    let room = send(&app, "POST", "/templates", As::Bearer(&olivia), Some(&json!({"name": "Hall"}))).await.1["id"].clone();
+    let lamp = send(&app, "POST", "/devices", As::Bearer(&olivia), Some(&json!({"name": "Lamp", "template_id": room}))).await.1["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let login = send(&app, "POST", &format!("/devices/{lamp}/login"), As::Bearer(&olivia), None).await.1;
+    let (user, secret) = (login["user"].as_str().unwrap().to_string(), login["secret"].as_str().unwrap().to_string());
+
+    let push = json!({"deletes": [{"kind": "devices", "id": lamp}]});
+    assert_eq!(send(&app, "POST", "/sync/push", As::Bearer(&olivia), Some(&push)).await.0, 200);
+    assert_eq!(send(&app, "GET", "/devices", As::Bearer(&olivia), None).await.1.as_array().unwrap().len(), 0, "deleted");
+
+    let auth = json!({"username": user, "password": secret, "clientid": lamp});
+    assert_eq!(send(&app, "POST", "/mqtt/auth", As::Anonymous, Some(&auth)).await.0, 200, "it can still connect");
+    let acl = |rest: &str, acc: i32| json!({"username": user, "topic": format!("home/{}/devices/{lamp}/{rest}", olivia.id), "acc": acc, "clientid": lamp});
+    assert_eq!(send(&app, "POST", "/mqtt/acl", As::Anonymous, Some(&acl("nvs_clear", 1))).await.0, 200, "to read its wipe");
+    assert_eq!(send(&app, "POST", "/mqtt/acl", As::Anonymous, Some(&acl("led_cmd", 4))).await.0, 401, "and nothing else");
+
+    // Pushing the same delete again (a retry) is harmless.
+    assert_eq!(send(&app, "POST", "/sync/push", As::Bearer(&olivia), Some(&push)).await.0, 200);
+}

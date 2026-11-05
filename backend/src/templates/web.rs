@@ -593,7 +593,7 @@ pub async fn update_device_api(
 /// `nvs_clear` it can fetch with its retired login whenever it next connects,
 /// devices/login.rs), and a unit we sold is free to be claimed again. Call
 /// before the device row changes.
-async fn remove_device(conn: &mut diesel::SqliteConnection, mqtt: &AsyncClient, home_id: &str, device_id: &str) -> Result<(), diesel::result::Error> {
+pub(crate) async fn remove_device(conn: &mut diesel::SqliteConnection, mqtt: &AsyncClient, home_id: &str, device_id: &str) -> Result<(), diesel::result::Error> {
     use crate::devices::login;
     let expired = login::retire(conn, home_id, device_id)?;
     mqtt.publish(login::nvs_clear_topic(home_id, device_id), QoS::AtLeastOnce, true, b"1".to_vec()).await.ok();

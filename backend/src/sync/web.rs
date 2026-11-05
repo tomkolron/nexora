@@ -249,6 +249,22 @@ pub async fn push_api(
             }
         }
     }
+    // A device deleted on a client is taken out of the home the same way as
+    // DELETE /devices/{id}: told to wipe itself and go back into setup mode,
+    // its unit released. Without this it kept its settings and a login that
+    // no longer exists, and couldn't be set up again.
+    for d in body.deletes.iter().filter(|d| matches!(d.kind.as_str(), "device" | "devices")) {
+        let found = crate::templates::db::get_managed_device(conn, &d.id, &home.home_id);
+        let removed = match found {
+            Ok(Some(_)) => crate::templates::web::remove_device(conn, mqtt.get_ref(), &home.home_id, &d.id).await,
+            Ok(None) => Ok(()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = removed {
+            log::error!("sync push: removing device {}: {e}", d.id);
+            return HttpResponse::InternalServerError().finish();
+        }
+    }
     let now = Utc::now().naive_utc();
     let payload = PushPayload {
         templates: body.templates,
