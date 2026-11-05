@@ -280,7 +280,12 @@ pub fn push(
     payload: PushPayload,
     now: NaiveDateTime,
 ) -> QueryResult<()> {
-    conn.transaction(|conn| {
+    // IMMEDIATE: this reads (who owns what) before it writes, and a deferred
+    // transaction that has read can't wait for another writer: SQLite fails
+    // its first write with "database is locked" at once, busy_timeout or not.
+    // The app then retries later, so an update sent meanwhile went out with
+    // the previous settings.
+    conn.immediate_transaction(|conn| {
         for t in &payload.templates {
             diesel::sql_query(
                 "INSERT INTO templates (id, user_id, name, position, created_at, updated_at)
