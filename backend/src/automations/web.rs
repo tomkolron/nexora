@@ -10,7 +10,8 @@ use super::engine::{publish_scanner_config, request_sweep, reschedule_user};
 use super::execute::{run_actions, target_ok};
 use super::models::{Action, Automation, AutomationInput, AutomationRow, PersonOut, Target, Trigger};
 use super::presence::{clamp_away_minutes, is_private_mac, normalize_mac};
-use super::schedule::{next_fire, parse_tz};
+use super::schedule::next_fire;
+use super::sun::{Geo, SunEvent, round_coord, sun_time};
 use crate::db::{DbPool, db_conn};
 use crate::homes::{HomeCtx, Level, NOT_ALLOWED_DEVICE, forbidden, require_home};
 
@@ -56,13 +57,16 @@ fn prepare<'a>(conn: &mut SqliteConnection, home: &HomeCtx, body: &'a Automation
     if !controls_all(conn, home, &body.actions).map_err(internal)? {
         return Err(forbidden(NOT_ALLOWED_DEVICE));
     }
-    let tz = parse_tz(&db::user_timezone(conn, user_id).map_err(internal)?);
+    let (tz, geo) = db::user_place(conn, user_id).map_err(internal)?;
+    if geo.is_none() && body.uses_sun() {
+        return Err(bad("share the home's location to use sunrise and sunset"));
+    }
     let next = match &body.trigger {
         // `validate` allows a one-shot up to a minute in the past (the time the
         // user picked went by while they were saving): run it on the next tick
         // instead of storing a timer that can never fire.
         Trigger::Once { at } if body.enabled => Some((*at).max(now)),
-        t if body.enabled => next_fire(t, now, &tz),
+        t if body.enabled => next_fire(t, now, &tz, geo),
         _ => None,
     };
     Ok(AutomationFields {
@@ -209,11 +213,14 @@ pub async fn set_automation_enabled_api(
         return bad("this automation can't be read; delete and recreate it");
     };
     let next = if body.enabled {
-        let tz = match db::user_timezone(conn, &home.home_id) {
-            Ok(t) => parse_tz(&t),
+        let (tz, geo) = match db::user_place(conn, &home.home_id) {
+            Ok(p) => p,
             Err(e) => return internal(e),
         };
-        let next = next_fire(&a.trigger, Utc::now(), &tz);
+        let next = next_fire(&a.trigger, Utc::now(), &tz, geo);
+        if next.is_none() && matches!(a.trigger, Trigger::Sun { .. }) {
+            return bad("share the home's location to use sunrise and sunset");
+        }
         if next.is_none() && !a.trigger.is_presence() {
             return bad("that time has already passed — edit the timer to pick a new one");
         }
@@ -284,6 +291,9 @@ pub async fn get_settings_api(pool: web::Data<DbPool>, req: HttpRequest) -> Http
     };
     match db::get_settings(conn, &home.home_id) {
         Ok(s) => HttpResponse::Ok().json(json!({
+            // Approximate (~10 km) home location for sun automations, or null.
+            "location": s.as_ref().and_then(|s| s.geo()).map(|g| json!({ "lat": g.lat, "lng": g.lng })),
+            "sun_today": s.as_ref().and_then(sun_today),
             "timezone": s.as_ref().and_then(|s| s.timezone.as_deref()).unwrap_or("UTC"),
             // False until a client has chosen one, so the app knows to send
             // the browser's before the user sets a clock-time timer.
@@ -299,8 +309,39 @@ pub async fn get_settings_api(pool: web::Data<DbPool>, req: HttpRequest) -> Http
     }
 }
 
+/// Today's sun times at the home (in its timezone), so the app can show
+/// "Sunset today 16:52" next to sun rules. Null fields: no such event today.
+fn sun_today(s: &super::models::SettingsRow) -> Option<Value> {
+    let geo = s.geo()?;
+    let tz = super::schedule::parse_tz(s.timezone.as_deref().unwrap_or("UTC"));
+    let date = Utc::now().with_timezone(&tz).date_naive();
+    let at = |e| sun_time(e, date, geo);
+    Some(json!({
+        "date": date.to_string(),
+        "dawn": at(SunEvent::Dawn),
+        "sunrise": at(SunEvent::Sunrise),
+        "sunset": at(SunEvent::Sunset),
+        "dusk": at(SunEvent::Dusk),
+    }))
+}
+
+#[derive(Deserialize, Clone, Copy)]
+pub struct LocationBody {
+    pub lat: f64,
+    pub lng: f64,
+}
+
+/// Absent → `None` (leave it), `null` → `Some(None)` (clear it).
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    Ok(Some(Option::deserialize(d)?))
+}
+
 #[derive(Deserialize)]
 pub struct SettingsBody {
+    /// `{lat, lng}` to set (rounded to ~10 km before it is stored), `null` to
+    /// forget it.
+    #[serde(default, deserialize_with = "present")]
+    pub location: Option<Option<LocationBody>>,
     pub timezone: Option<String>,
     pub away_after_minutes: Option<i32>,
     pub scanner_device_ids: Option<Vec<String>>,
@@ -346,11 +387,26 @@ pub async fn put_settings_api(
                 out
             }
         };
-        let tz_changed = current.as_ref().and_then(|s| s.timezone.clone()) != tz;
+        let mut place_changed = current.as_ref().and_then(|s| s.timezone.clone()) != tz;
+        if let Some(loc) = body.location {
+            let geo = match loc {
+                Some(l) if l.lat.is_finite() && l.lng.is_finite() && l.lat.abs() <= 90.0 && l.lng.abs() <= 180.0 => {
+                    Some(Geo { lat: round_coord(l.lat), lng: round_coord(l.lng) })
+                }
+                Some(_) => return bad("that location is out of range"),
+                None => None,
+            };
+            if current.as_ref().and_then(|s| s.geo()) != geo {
+                if let Err(e) = db::set_location(conn, &home.home_id, geo) {
+                    return internal(e);
+                }
+                place_changed = true;
+            }
+        }
         if let Err(e) = db::upsert_settings(conn, &home.home_id, tz.as_deref(), away, &serde_json::to_string(&new_ids).unwrap_or_default()) {
             return internal(e);
         }
-        if tz_changed {
+        if place_changed {
             if let Err(e) = reschedule_user(conn, &home.home_id, Utc::now()) {
                 return internal(e);
             }

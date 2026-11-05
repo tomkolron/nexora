@@ -48,6 +48,15 @@ pub struct SettingsRow {
     pub scanner_device_ids: String,
     pub last_scan_at: Option<NaiveDateTime>,
     pub updated_at: NaiveDateTime,
+    /// Approximate home location for sun automations; both set or neither.
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+}
+
+impl SettingsRow {
+    pub fn geo(&self) -> Option<super::sun::Geo> {
+        Some(super::sun::Geo { lat: self.latitude?, lng: self.longitude? })
+    }
 }
 
 #[derive(Queryable, Selectable, Debug, Clone)]
@@ -119,6 +128,14 @@ pub enum Trigger {
     Once { at: DateTime<Utc> },
     /// Every selected weekday at a local wall-clock time.
     Weekly { time: String, days: Vec<u8> },
+    /// Every selected weekday at sunrise, sunset, dawn or dusk at the home's
+    /// location, shifted by `offset_min` (negative = before). Needs a location.
+    Sun {
+        event: super::sun::SunEvent,
+        #[serde(default)]
+        offset_min: i32,
+        days: Vec<u8>,
+    },
     /// Someone's phone joined the home Wi-Fi.
     Arrive { who: Who },
     /// Someone's phone has been gone from the home Wi-Fi for the grace period.
@@ -159,6 +176,10 @@ pub struct Condition {
 /// Half-open `[from, to)` local-time window. `to` before `from` wraps midnight
 /// (22:00–06:00 is the night); `from == to` is all day. Same semantics as the
 /// firmware startup-state windows (docs/startup-states.md).
+///
+/// Each edge is "HH:MM" or a sun event with an optional minute offset:
+/// "sunset", "sunrise", "dusk", "dawn", "sunset+30", "sunrise-15" (see
+/// [`super::schedule::parse_edge`]). Sun edges need a location.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct TimeWindow {
     pub from: String,
@@ -267,7 +288,7 @@ impl AutomationInput {
     /// Shape checks that need no database. References (people, devices) are
     /// checked by the handler.
     pub fn validate(&self, now: DateTime<Utc>) -> Result<(), String> {
-        use super::schedule::{MAX_ONCE_AHEAD, parse_hhmm};
+        use super::schedule::{MAX_ONCE_AHEAD, MAX_SUN_OFFSET_MIN, parse_edge, parse_hhmm};
         if self.name.chars().count() > MAX_NAME {
             return Err(format!("name must be at most {MAX_NAME} characters"));
         }
@@ -294,10 +315,18 @@ impl AutomationInput {
                     return Err("pick at least one day".into());
                 }
             }
+            Trigger::Sun { offset_min, days, .. } => {
+                if offset_min.abs() > MAX_SUN_OFFSET_MIN {
+                    return Err("pick an offset of at most 3 hours".into());
+                }
+                if !valid_days(days) {
+                    return Err("pick at least one day".into());
+                }
+            }
             Trigger::Arrive { .. } | Trigger::Leave { .. } => {}
         }
         if let Some(w) = &self.condition.window {
-            if parse_hhmm(&w.from).is_none() || parse_hhmm(&w.to).is_none() {
+            if parse_edge(&w.from).is_none() || parse_edge(&w.to).is_none() {
                 return Err("time window must be HH:MM–HH:MM".into());
             }
         }
@@ -307,6 +336,15 @@ impl AutomationInput {
             }
         }
         Ok(())
+    }
+
+    /// Whether this automation needs the home's location: a sun trigger or a
+    /// sun-relative "only if" window.
+    pub fn uses_sun(&self) -> bool {
+        use super::schedule::{Edge, parse_edge};
+        let sun_edge = |s: &str| matches!(parse_edge(s), Some(Edge::Sun(..)));
+        matches!(self.trigger, Trigger::Sun { .. })
+            || self.condition.window.as_ref().is_some_and(|w| sun_edge(&w.from) || sun_edge(&w.to))
     }
 
     /// Person ids this automation refers to.
@@ -378,5 +416,33 @@ mod tests {
             "actions": porch(),
         }));
         assert!(bad_window.validate(now()).is_err());
+        let far_offset = input(serde_json::json!({
+            "trigger": { "type": "sun", "event": "sunset", "offset_min": 240, "days": [0] }, "actions": porch(),
+        }));
+        assert!(far_offset.validate(now()).is_err());
+    }
+
+    #[test]
+    fn parses_sun_rules() {
+        let at_sunset = input(serde_json::json!({
+            "trigger": { "type": "sun", "event": "sunset", "offset_min": -15, "days": [0, 1, 2, 3, 4, 5, 6] },
+            "condition": { "presence": "someone_home" },
+            "actions": porch(),
+        }));
+        assert!(at_sunset.validate(now()).is_ok());
+        assert!(at_sunset.uses_sun());
+        let arrive_after_dark = input(serde_json::json!({
+            "trigger": { "type": "arrive", "who": { "kind": "anyone" } },
+            "condition": { "window": { "from": "sunset", "to": "sunrise+30" } },
+            "actions": porch(),
+        }));
+        assert!(arrive_after_dark.validate(now()).is_ok());
+        assert!(arrive_after_dark.uses_sun());
+        let clock = input(serde_json::json!({
+            "trigger": { "type": "arrive", "who": { "kind": "anyone" } },
+            "condition": { "window": { "from": "18:00", "to": "00:00" } },
+            "actions": porch(),
+        }));
+        assert!(!clock.uses_sun());
     }
 }

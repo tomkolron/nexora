@@ -13,12 +13,13 @@ import { useHomePeople } from '../lib/people';
 import {
   apiError, Automation, browserTimezone, deleteAutomation, describeAutomation,
   describeInstant, isTimer, listServerDevices, loadSwitchTargets, runAutomation,
-  setAutomationEnabled, SwitchTarget, useAutomations, useAutomationSettings, usePeople,
+  setAutomationEnabled, SwitchTarget, useAutomations, useAutomationSettings, usePeople, usesSun,
 } from '../lib/automations';
 import AutomationBuilder, { BuilderPreset } from './AutomationBuilder';
 import { C, Note, Switch, useWide } from './AutomationUI';
 import { PageHeader } from './PageHeader';
-import { CalendarClock, LogIn, LogOut, Timer } from 'lucide-react';
+import { CalendarClock, LogIn, LogOut, Sunset, Timer } from 'lucide-react';
+import SunLocation from './SunLocation';
 import { alpha, FONT, T } from '../tokens';
 import { AddFab, EditIcon, IconButton, TrashIcon } from './IconButton';
 import { useIsWide } from '@/hooks/useIsWide';
@@ -31,6 +32,7 @@ const EXAMPLES: { title: string; hint: string; preset: BuilderPreset }[] = [
   { title: 'When I get home', hint: 'Turn lights on as you walk in', preset: { kind: 'arrive' } },
   { title: 'When everyone leaves', hint: 'Make sure nothing is left on', preset: { kind: 'leave' } },
   { title: 'At a set time', hint: 'Every evening, weekdays, or just once', preset: { kind: 'time', repeat: 'weekly' } },
+  { title: 'At sunset', hint: 'Porch light on as it gets dark, all year', preset: { kind: 'sun', sunEvent: 'sunset' } },
 ];
 
 export default function AutomationsView() {
@@ -94,7 +96,7 @@ export default function AutomationsView() {
   };
 
   const iconFor = (a: Automation) =>
-    a.trigger.type === 'arrive' ? LogIn : a.trigger.type === 'leave' ? LogOut : a.trigger.type === 'once' ? Timer : CalendarClock;
+    a.trigger.type === 'arrive' ? LogIn : a.trigger.type === 'leave' ? LogOut : a.trigger.type === 'once' ? Timer : a.trigger.type === 'sun' ? Sunset : CalendarClock;
 
   const row = (a: Automation, i: number) => {
     const d = describeAutomation(a, people, byKey, undefined, false, tz);
@@ -186,7 +188,7 @@ export default function AutomationsView() {
               <p style={{ color: C.faint, fontSize: 13, margin: 0, textAlign: 'center' }}>The home’s owner or a member can set some up.</p>
             ) : (<>
             <p style={{ color: C.faint, fontSize: 13, margin: '0 0 18px', textAlign: 'center' }}>Start from one of these:</p>
-            <div style={{ display: 'grid', gap: 10, gridTemplateColumns: wide ? 'repeat(3, 1fr)' : '1fr' }}>
+            <div style={{ display: 'grid', gap: 10, gridTemplateColumns: wide ? 'repeat(2, 1fr)' : '1fr' }}>
               {EXAMPLES.map(x => (
                 <button key={x.title} type="button" onClick={() => openNew(x.preset)} style={{
                   textAlign: 'left', padding: 14, borderRadius: 14, border: `1px solid ${C.border}`, background: C.card,
@@ -205,7 +207,8 @@ export default function AutomationsView() {
         ) : (
           <>
             {section('Arrive and leave', 'when phones join or leave Wi-Fi', presenceRules)}
-            {section('Timers and schedules', 'at a time of day', timers)}
+            {section('Timers and schedules', 'at a time of day or by the sun', timers)}
+            {(settings?.location || automations.some(usesSun)) && <SunLocation settings={settings} canEdit={canManage(user)} />}
             {presenceRules.length > 0 && people.length === 0 && (
               <Note tone="warn">Arrive / leave rules need at least one phone. Add one on the People tab.</Note>
             )}
@@ -236,6 +239,7 @@ export default function AutomationsView() {
         onClose={() => setBuilder({ open: false, editing: null })}
         onSaved={() => { setBuilder({ open: false, editing: null }); reload(); }}
         onManagePeople={() => { setBuilder({ open: false, editing: null }); setTab('people'); }}
+        canShareLocation={canManage(user)}
       />
     </div>
   );

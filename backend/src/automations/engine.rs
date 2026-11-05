@@ -25,6 +25,7 @@ use super::execute::run_actions;
 use super::models::{Action, Automation, Power, Trigger};
 use super::presence::{self, SCAN_INTERVAL_SECS, Transition};
 use super::schedule::{self, MISFIRE_GRACE, MISSED_OFF_CATCHUP};
+use super::sun::Geo;
 use crate::db::DbPool;
 use crate::devices::ingest::Incoming;
 
@@ -147,20 +148,20 @@ fn spawn_runs(pool: &DbPool, mqtt: &AsyncClient, runs: Vec<Run>) {
     }
 }
 
-/// Per-user timezone lookups, cached for one pass.
-struct Zones(HashMap<String, Tz>);
+/// Per-user timezone and location lookups, cached for one pass.
+struct Places(HashMap<String, (Tz, Option<Geo>)>);
 
-impl Zones {
+impl Places {
     fn new() -> Self {
-        Zones(HashMap::new())
+        Places(HashMap::new())
     }
-    fn get(&mut self, conn: &mut SqliteConnection, user_id: &str) -> QueryResult<Tz> {
-        if let Some(tz) = self.0.get(user_id) {
-            return Ok(*tz);
+    fn get(&mut self, conn: &mut SqliteConnection, user_id: &str) -> QueryResult<(Tz, Option<Geo>)> {
+        if let Some(p) = self.0.get(user_id) {
+            return Ok(*p);
         }
-        let tz = schedule::parse_tz(&db::user_timezone(conn, user_id)?);
-        self.0.insert(user_id.to_string(), tz);
-        Ok(tz)
+        let p = db::user_place(conn, user_id)?;
+        self.0.insert(user_id.to_string(), p);
+        Ok(p)
     }
 }
 
@@ -177,7 +178,7 @@ fn someone_home(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<bool>
 /// every case a recurring timer moves on to its next slot and a one-shot is
 /// removed.
 pub fn claim_due(conn: &mut SqliteConnection, now: DateTime<Utc>) -> QueryResult<Vec<Run>> {
-    let mut zones = Zones::new();
+    let mut places = Places::new();
     let mut runs = Vec::new();
     for row in db::due_automations(conn, now.naive_utc())? {
         let Some(seen) = row.next_fire_at else { continue };
@@ -186,9 +187,9 @@ pub fn claim_due(conn: &mut SqliteConnection, now: DateTime<Utc>) -> QueryResult
             db::set_next_fire(conn, &row.id, None)?;
             continue;
         };
-        let tz = zones.get(conn, &row.user_id)?;
+        let (tz, geo) = places.get(conn, &row.user_id)?;
         let once = matches!(a.trigger, Trigger::Once { .. });
-        let next = if once { None } else { schedule::next_fire(&a.trigger, now, &tz) };
+        let next = if once { None } else { schedule::next_fire(&a.trigger, now, &tz, geo) };
         if !db::claim_run(conn, &row.id, seen, next.map(|t| t.naive_utc()), once)? {
             continue; // another process got it
         }
@@ -209,7 +210,7 @@ pub fn claim_due(conn: &mut SqliteConnection, now: DateTime<Utc>) -> QueryResult
             log::warn!("[automations] {} missed by {}m; skipped", row.id, late.num_minutes());
             continue;
         }
-        if !schedule::condition_holds(&a.condition, now, &tz, someone_home(conn, &row.user_id)?) {
+        if !schedule::condition_holds(&a.condition, now, &tz, geo, someone_home(conn, &row.user_id)?) {
             log::debug!("[automations] {} due but its condition doesn't hold", row.id);
             continue;
         }
@@ -221,14 +222,15 @@ pub fn claim_due(conn: &mut SqliteConnection, now: DateTime<Utc>) -> QueryResult
     Ok(runs)
 }
 
-/// Recompute `next_fire_at` for a user's enabled timers — after their
-/// timezone changes, say.
+/// Recompute `next_fire_at` for a user's enabled recurring timers — after
+/// their timezone or location changes, say. Sun timers without a location
+/// are unscheduled until one is set again.
 pub fn reschedule_user(conn: &mut SqliteConnection, user_id: &str, now: DateTime<Utc>) -> QueryResult<()> {
-    let tz = schedule::parse_tz(&db::user_timezone(conn, user_id)?);
+    let (tz, geo) = db::user_place(conn, user_id)?;
     for row in db::list_automations(conn, user_id)? {
         let Some(a) = Automation::from_row(&row) else { continue };
-        if a.enabled && matches!(a.trigger, Trigger::Weekly { .. }) {
-            let next = schedule::next_fire(&a.trigger, now, &tz);
+        if a.enabled && matches!(a.trigger, Trigger::Weekly { .. } | Trigger::Sun { .. }) {
+            let next = schedule::next_fire(&a.trigger, now, &tz, geo);
             db::set_next_fire(conn, &row.id, next.map(|t| t.naive_utc()))?;
         }
     }
@@ -297,13 +299,13 @@ pub fn apply_departures(conn: &mut SqliteConnection, now: DateTime<Utc>) -> Quer
 }
 
 fn fire_presence(conn: &mut SqliteConnection, user_id: &str, t: &Transition, now: DateTime<Utc>) -> QueryResult<Vec<Run>> {
-    let tz = schedule::parse_tz(&db::user_timezone(conn, user_id)?);
+    let (tz, geo) = db::user_place(conn, user_id)?;
     let mut runs = Vec::new();
     for row in db::presence_automations(conn, user_id)? {
         let Some(a) = Automation::from_row(&row) else { continue };
         if !a.trigger.is_presence()
             || !presence::trigger_matches(&a.trigger, t)
-            || !schedule::condition_holds(&a.condition, now, &tz, t.now_occupied)
+            || !schedule::condition_holds(&a.condition, now, &tz, geo, t.now_occupied)
         {
             continue;
         }

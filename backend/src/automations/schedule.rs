@@ -2,10 +2,11 @@
 //! "only if" condition holds right now. Pure functions over explicit instants
 //! and timezones so every edge (DST, midnight-wrapping windows) is testable.
 
-use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 
 use super::models::{Condition, PresenceCondition, TimeWindow, Trigger};
+use super::sun::{Geo, SunEvent, sun_time};
 
 /// A due timer found later than this is skipped instead of run: after a long
 /// backend outage, "turn the porch light on at 18:00" should not happen at
@@ -27,6 +28,60 @@ pub fn parse_hhmm(s: &str) -> Option<NaiveTime> {
         return None;
     }
     NaiveTime::from_hms_opt(h.parse().ok()?, m.parse().ok()?, 0)
+}
+
+/// Furthest a sun trigger or window edge may be shifted from the event.
+pub const MAX_SUN_OFFSET_MIN: i32 = 180;
+
+/// One end of an "only if" window: a clock time, or a sun event shifted by
+/// some minutes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Edge {
+    Clock(NaiveTime),
+    Sun(SunEvent, i32),
+}
+
+/// "HH:MM", or "sunset" / "sunrise" / "dusk" / "dawn" with an optional
+/// "+N" / "-N" minute offset (at most [`MAX_SUN_OFFSET_MIN`]).
+pub fn parse_edge(s: &str) -> Option<Edge> {
+    let s = s.trim();
+    if let Some(t) = parse_hhmm(s) {
+        return Some(Edge::Clock(t));
+    }
+    let split = s.find(['+', '-']).unwrap_or(s.len());
+    let event = SunEvent::parse(&s[..split])?;
+    let offset = match &s[split..] {
+        "" => 0,
+        o => o.parse::<i32>().ok()?,
+    };
+    (offset.abs() <= MAX_SUN_OFFSET_MIN).then_some(Edge::Sun(event, offset))
+}
+
+/// The local time of day an edge falls on, on local date `date`. None for a
+/// sun edge without a location or on a day the event doesn't happen.
+fn resolve_edge(edge: Edge, date: NaiveDate, tz: &Tz, geo: Option<Geo>) -> Option<NaiveTime> {
+    match edge {
+        Edge::Clock(t) => Some(t),
+        Edge::Sun(event, offset) => {
+            let at = sun_time(event, date, geo?)? + Duration::minutes(offset.into());
+            Some(at.with_timezone(tz).time())
+        }
+    }
+}
+
+/// The first `event` (+ offset) on one of `days` strictly after `after`. Days
+/// the event doesn't happen (polar night, midnight sun) are skipped; a year
+/// ahead is searched so a rule set in the polar night still finds the spring.
+pub fn next_sun(after: DateTime<Utc>, tz: &Tz, geo: Geo, event: SunEvent, offset_min: i32, days: &[u8]) -> Option<DateTime<Utc>> {
+    let start = after.with_timezone(tz).date_naive() - Duration::days(1);
+    (0..=370).find_map(|i| {
+        let date = start + Duration::days(i);
+        if !days.contains(&(date.weekday().num_days_from_monday() as u8)) {
+            return None;
+        }
+        let at = sun_time(event, date, geo)? + Duration::minutes(offset_min.into());
+        (at > after).then_some(at)
+    })
 }
 
 /// IANA zone name → zone. Unknown names fall back to UTC so a bad setting
@@ -71,11 +126,13 @@ pub fn next_weekly(after: DateTime<Utc>, tz: &Tz, time: NaiveTime, days: &[u8]) 
 }
 
 /// When a time-based trigger should next run, strictly after `after`. None for
-/// presence triggers and for one-shots whose moment has passed.
-pub fn next_fire(trigger: &Trigger, after: DateTime<Utc>, tz: &Tz) -> Option<DateTime<Utc>> {
+/// presence triggers, for one-shots whose moment has passed and for sun
+/// triggers while the home has no location.
+pub fn next_fire(trigger: &Trigger, after: DateTime<Utc>, tz: &Tz, geo: Option<Geo>) -> Option<DateTime<Utc>> {
     match trigger {
         Trigger::Once { at } => (*at > after).then_some(*at),
         Trigger::Weekly { time, days } => next_weekly(after, tz, parse_hhmm(time)?, days),
+        Trigger::Sun { event, offset_min, days } => next_sun(after, tz, geo?, *event, *offset_min, days),
         Trigger::Arrive { .. } | Trigger::Leave { .. } => None,
     }
 }
@@ -92,33 +149,39 @@ pub fn in_window(t: NaiveTime, from: NaiveTime, to: NaiveTime) -> bool {
     }
 }
 
-fn window_holds(w: &TimeWindow, local: NaiveTime) -> bool {
-    match (parse_hhmm(&w.from), parse_hhmm(&w.to)) {
-        (Some(from), Some(to)) => in_window(local, from, to),
-        // Validation rejects malformed windows; a stored one that slipped
-        // through must not silently turn into "any time".
-        _ => false,
-    }
+/// The window's edges as local times of day on `date`. None when an edge
+/// can't be placed (malformed, or a sun edge with no location or no such
+/// event that day): the window then doesn't hold, rather than silently
+/// turning into "any time".
+fn window_bounds(w: &TimeWindow, date: NaiveDate, tz: &Tz, geo: Option<Geo>) -> Option<(NaiveTime, NaiveTime)> {
+    let from = resolve_edge(parse_edge(&w.from)?, date, tz, geo)?;
+    let to = resolve_edge(parse_edge(&w.to)?, date, tz, geo)?;
+    Some((from, to))
 }
 
 /// Whether every set part of `cond` holds at `now`. `someone_home` is the
 /// household state *after* any presence change that triggered this check.
-pub fn condition_holds(cond: &Condition, now: DateTime<Utc>, tz: &Tz, someone_home: bool) -> bool {
+/// Sun edges are placed on today's sun times (a minute or so off yesterday's
+/// for the part of a "sunset → sunrise" window after midnight).
+pub fn condition_holds(cond: &Condition, now: DateTime<Utc>, tz: &Tz, geo: Option<Geo>, someone_home: bool) -> bool {
     let local = now.with_timezone(tz);
+    let mut bounds = None;
     if let Some(w) = &cond.window {
-        if !window_holds(w, local.time()) {
+        let Some((from, to)) = window_bounds(w, local.date_naive(), tz, geo) else {
+            return false;
+        };
+        if !in_window(local.time(), from, to) {
             return false;
         }
+        bounds = Some((from, to));
     }
     if let Some(days) = &cond.days {
         // A window that wraps midnight belongs to the day it started on:
         // "Fridays 22:00–02:00" includes 01:00 on Saturday morning.
         let mut day = local.date_naive();
-        if let Some(w) = &cond.window {
-            if let (Some(from), Some(to)) = (parse_hhmm(&w.from), parse_hhmm(&w.to)) {
-                if from > to && local.time() < to {
-                    day = day.pred_opt().unwrap_or(day);
-                }
+        if let Some((from, to)) = bounds {
+            if from > to && local.time() < to {
+                day = day.pred_opt().unwrap_or(day);
             }
         }
         if !days.contains(&(day.weekday().num_days_from_monday() as u8)) {
@@ -207,8 +270,8 @@ mod tests {
     fn once_is_due_only_in_the_future() {
         let at = utc("2026-10-19T12:30:00Z");
         let t = Trigger::Once { at };
-        assert_eq!(next_fire(&t, utc("2026-10-19T12:00:00Z"), &Tz::UTC), Some(at));
-        assert_eq!(next_fire(&t, at, &Tz::UTC), None);
+        assert_eq!(next_fire(&t, utc("2026-10-19T12:00:00Z"), &Tz::UTC, None), Some(at));
+        assert_eq!(next_fire(&t, at, &Tz::UTC, None), None);
     }
 
     #[test]
@@ -241,9 +304,9 @@ mod tests {
             ..Default::default()
         };
         // 15:30 UTC = 18:30 local → inside.
-        assert!(condition_holds(&cond, utc("2026-10-19T15:30:00Z"), &tz, true));
+        assert!(condition_holds(&cond, utc("2026-10-19T15:30:00Z"), &tz, None, true));
         // 14:30 UTC = 17:30 local → outside, even though it's after 18:00 nowhere.
-        assert!(!condition_holds(&cond, utc("2026-10-19T14:30:00Z"), &tz, true));
+        assert!(!condition_holds(&cond, utc("2026-10-19T14:30:00Z"), &tz, None, true));
     }
 
     #[test]
@@ -255,13 +318,13 @@ mod tests {
             ..Default::default()
         };
         // Friday 23:00 → yes.
-        assert!(condition_holds(&cond, utc("2026-10-23T23:00:00Z"), &tz, true));
+        assert!(condition_holds(&cond, utc("2026-10-23T23:00:00Z"), &tz, None, true));
         // Saturday 01:00 is still Friday night → yes.
-        assert!(condition_holds(&cond, utc("2026-10-24T01:00:00Z"), &tz, true));
+        assert!(condition_holds(&cond, utc("2026-10-24T01:00:00Z"), &tz, None, true));
         // Saturday 23:00 → no.
-        assert!(!condition_holds(&cond, utc("2026-10-24T23:00:00Z"), &tz, true));
+        assert!(!condition_holds(&cond, utc("2026-10-24T23:00:00Z"), &tz, None, true));
         // Friday 01:00 is Thursday night → no.
-        assert!(!condition_holds(&cond, utc("2026-10-23T01:00:00Z"), &tz, true));
+        assert!(!condition_holds(&cond, utc("2026-10-23T01:00:00Z"), &tz, None, true));
     }
 
     #[test]
@@ -269,11 +332,11 @@ mod tests {
         let now = utc("2026-10-19T12:00:00Z");
         let someone = Condition { presence: Some(PresenceCondition::SomeoneHome), ..Default::default() };
         let nobody = Condition { presence: Some(PresenceCondition::NobodyHome), ..Default::default() };
-        assert!(condition_holds(&someone, now, &Tz::UTC, true));
-        assert!(!condition_holds(&someone, now, &Tz::UTC, false));
-        assert!(condition_holds(&nobody, now, &Tz::UTC, false));
-        assert!(!condition_holds(&nobody, now, &Tz::UTC, true));
-        assert!(condition_holds(&Condition::default(), now, &Tz::UTC, false));
+        assert!(condition_holds(&someone, now, &Tz::UTC, None, true));
+        assert!(!condition_holds(&someone, now, &Tz::UTC, None, false));
+        assert!(condition_holds(&nobody, now, &Tz::UTC, None, false));
+        assert!(!condition_holds(&nobody, now, &Tz::UTC, None, true));
+        assert!(condition_holds(&Condition::default(), now, &Tz::UTC, None, false));
     }
 
     #[test]
@@ -282,12 +345,78 @@ mod tests {
             window: Some(TimeWindow { from: "nope".into(), to: "06:00".into() }),
             ..Default::default()
         };
-        assert!(!condition_holds(&cond, utc("2026-10-19T12:00:00Z"), &Tz::UTC, true));
+        assert!(!condition_holds(&cond, utc("2026-10-19T12:00:00Z"), &Tz::UTC, None, true));
     }
 
     #[test]
     fn unknown_timezone_falls_back_to_utc() {
         assert_eq!(parse_tz("Not/AZone"), Tz::UTC);
         assert_eq!(parse_tz("Europe/Paris"), Tz::Europe__Paris);
+    }
+
+    const DC: Geo = Geo { lat: 38.9, lng: -77.0 };
+
+    #[test]
+    fn parses_window_edges() {
+        assert_eq!(parse_edge("18:30"), Some(Edge::Clock(hm("18:30"))));
+        assert_eq!(parse_edge("sunset"), Some(Edge::Sun(SunEvent::Sunset, 0)));
+        assert_eq!(parse_edge("sunrise+30"), Some(Edge::Sun(SunEvent::Sunrise, 30)));
+        assert_eq!(parse_edge("dusk-15"), Some(Edge::Sun(SunEvent::Dusk, -15)));
+        assert_eq!(parse_edge("sunset+999"), None);
+        assert_eq!(parse_edge("noon"), None);
+        assert_eq!(parse_edge("sunset+"), None);
+    }
+
+    #[test]
+    fn sun_triggers_fire_at_the_day_s_sunset_plus_offset() {
+        let ny = Tz::America__New_York;
+        let t = Trigger::Sun { event: SunEvent::Sunset, offset_min: -10, days: ALL.to_vec() };
+        // Morning of 21 June 2026 (EDT): sunset is ~20:37, so 20:27 local.
+        let next = next_fire(&t, utc("2026-06-21T12:00:00Z"), &ny, Some(DC)).unwrap();
+        let local = next.with_timezone(&ny);
+        assert_eq!(local.date_naive().to_string(), "2026-06-21");
+        assert!((hm("20:25")..=hm("20:29")).contains(&local.time()), "{local}");
+        // Just after it fired → the next evening.
+        let after = next_fire(&t, next, &ny, Some(DC)).unwrap();
+        assert_eq!(after.with_timezone(&ny).date_naive().to_string(), "2026-06-22");
+        // Only on Mondays (21 June 2026 is a Sunday).
+        let monday = Trigger::Sun { event: SunEvent::Sunset, offset_min: 0, days: vec![0] };
+        let m = next_fire(&monday, utc("2026-06-21T12:00:00Z"), &ny, Some(DC)).unwrap();
+        assert_eq!(m.with_timezone(&ny).date_naive().to_string(), "2026-06-22");
+        // No location → not scheduled.
+        assert_eq!(next_fire(&t, utc("2026-06-21T12:00:00Z"), &ny, None), None);
+    }
+
+    #[test]
+    fn sun_triggers_skip_the_polar_night() {
+        let tromso = Geo { lat: 69.6, lng: 19.0 };
+        let oslo = Tz::Europe__Oslo;
+        let t = Trigger::Sun { event: SunEvent::Sunrise, offset_min: 0, days: ALL.to_vec() };
+        let next = next_fire(&t, utc("2026-12-01T12:00:00Z"), &oslo, Some(tromso)).unwrap();
+        // The sun comes back in mid-January.
+        assert_eq!(next.with_timezone(&oslo).date_naive().format("%Y-%m").to_string(), "2027-01");
+    }
+
+    #[test]
+    fn sun_windows_follow_the_seasons() {
+        let ny = Tz::America__New_York;
+        let dark = Condition {
+            window: Some(TimeWindow { from: "sunset".into(), to: "sunrise".into() }),
+            ..Default::default()
+        };
+        // 19:00 EDT is daylight in June but dark in December.
+        assert!(!condition_holds(&dark, utc("2026-06-21T23:00:00Z"), &ny, Some(DC), true));
+        assert!(condition_holds(&dark, utc("2026-12-21T00:00:00Z"), &ny, Some(DC), true));
+        // After midnight, before sunrise, still counts.
+        assert!(condition_holds(&dark, utc("2026-06-22T07:00:00Z"), &ny, Some(DC), true));
+        // Without a location a sun window never holds.
+        assert!(!condition_holds(&dark, utc("2026-12-21T00:00:00Z"), &ny, None, true));
+        // Mixed: from sunset until 23:00.
+        let evening = Condition {
+            window: Some(TimeWindow { from: "sunset".into(), to: "23:00".into() }),
+            ..Default::default()
+        };
+        assert!(condition_holds(&evening, utc("2026-06-22T01:30:00Z"), &ny, Some(DC), true)); // 21:30
+        assert!(!condition_holds(&evening, utc("2026-06-22T03:30:00Z"), &ny, Some(DC), true)); // 23:30
     }
 }

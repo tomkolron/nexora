@@ -4,6 +4,8 @@ Server-side rules that switch devices without an app open:
 
 - **Timers** — one-shot ("turn the porch light off in 30 min", "turn on at
   22:00") and weekly schedules (days of the week + a time).
+- **Sun timers** — at dawn, sunrise, sunset or dusk (± up to 3 h) on chosen
+  days, e.g. "at sunset, if someone is home → porch light on".
 - **Presence rules** — "when Tom arrives home after 18:00 → porch light on",
   "when everyone has left → everything off", driven by phones joining and
   leaving the home Wi-Fi.
@@ -18,7 +20,7 @@ One table, `automations`, holds both kinds. Each row is a sentence:
 
 | Part | JSON column | Shape |
 |---|---|---|
-| When | `trigger_json` | `once {at}` · `weekly {time, days}` · `arrive {who}` · `leave {who}` |
+| When | `trigger_json` | `once {at}` · `weekly {time, days}` · `sun {event, offset_min, days}` · `arrive {who}` · `leave {who}` |
 | Only if | `condition_json` | optional `window {from,to}`, `days`, `presence` (someone / nobody home) |
 | Then | `actions_json` | `[{target: component \| integration_device \| command, state: on \| off}]` |
 
@@ -70,6 +72,37 @@ tapped, so changing the command changes what the automation does. Its
 whole IR state from what it last reported (`device_states`), as the app's
 `readAcState` does. A member can only schedule a command whose every device
 they control. A command deleted later makes the action do nothing.
+
+## Sunrise and sunset
+
+`event` is `dawn` · `sunrise` · `sunset` · `dusk`. Dawn and dusk are *civil*
+twilight (the sun 6° below the horizon: still light enough to see outside).
+A window edge in "Only if" can be a sun event too: `"sunset"`,
+`"sunrise+30"`, `"dusk-15"`. The app's "After dark" is `sunset → sunrise`, so
+"when anyone arrives, after dark → porch light on" follows the seasons.
+
+- **Computed on the server**, no third-party API: the standard sunrise
+  equation in `automations/sun.rs`, accurate to about a minute below the polar
+  circles. It runs once per firing (to find the next one) and once per
+  condition check, so there is nothing worth caching. Devices don't need the
+  times: rules run on the server and send ordinary commands.
+- **Location.** `automation_settings.latitude/longitude`, set with "Share
+  location" (the device's location prompt; Android declares coarse + fine
+  location, and from Android 12 the user can grant "Approximate"). The app
+  rounds to one decimal (~10 km) and the server rounds again before storing.
+  That costs under half a minute of accuracy. `PUT /automations/settings
+  {location: null}` forgets it. Settings return `location` and `sun_today`
+  (today's dawn/sunrise/sunset/dusk) for display.
+- Rules using the sun can't be saved without a location. Removing the location
+  unschedules sun timers (and sun windows stop matching) until it's shared
+  again; changing it reschedules them, as a timezone change does.
+- **Polar days.** A day with no such event (midnight sun, polar night, or
+  white nights for dawn/dusk) is skipped: the timer moves to the next day it
+  happens, up to a year ahead. A sun window edge that doesn't happen today
+  makes the window not match.
+- Both edges of a sun window are placed using the sun times of the current
+  local date. For a window that wraps midnight, one edge therefore comes from
+  the neighbouring day's sun times, which differ by a minute or so at most.
 
 ## Presence
 

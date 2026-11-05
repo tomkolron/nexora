@@ -621,3 +621,56 @@ async fn a_command_must_exist_and_be_within_the_members_limits() {
     assert_eq!(status, 200);
     assert_eq!(send(&app, "POST", "/automations", As::Bearer(&dana), Some(&body)).await.0, 403);
 }
+
+#[actix_web::test]
+async fn sun_rules_need_a_shared_location_and_follow_it() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let h = home(&ctx, &app).await;
+    let who = As::Bearer(&h.user);
+    let at_sunset = json!({
+        "trigger": { "type": "sun", "event": "sunset", "offset_min": 0, "days": [0, 1, 2, 3, 4, 5, 6] },
+        "condition": { "presence": "someone_home" },
+        "actions": porch_on(&h),
+    });
+
+    // No location yet: sun rules (and sun windows) are refused.
+    let (status, _) = send(&app, "POST", "/automations", who, Some(&at_sunset)).await;
+    assert_eq!(status, 400);
+    let (status, _) = send(&app, "POST", "/automations", who, Some(&json!({
+        "trigger": { "type": "arrive", "who": { "kind": "anyone" } },
+        "condition": { "window": { "from": "dusk", "to": "dawn" } },
+        "actions": porch_on(&h),
+    }))).await;
+    assert_eq!(status, 400);
+    let (_, s) = send(&app, "GET", "/automations/settings", who, None).await;
+    assert!(s["location"].is_null() && s["sun_today"].is_null(), "{s}");
+
+    // Share it: stored rounded to ~10 km, with today's sun times.
+    let (status, s) = send(&app, "PUT", "/automations/settings", who, Some(&json!({
+        "timezone": "America/New_York", "location": { "lat": 38.90719, "lng": -77.03687 },
+    }))).await;
+    assert_eq!(status, 200, "{s}");
+    assert_eq!(s["location"], json!({ "lat": 38.9, "lng": -77.0 }));
+    for k in ["dawn", "sunrise", "sunset", "dusk"] {
+        assert!(s["sun_today"][k].is_string(), "{s}");
+    }
+    let (status, _) = send(&app, "PUT", "/automations/settings", who, Some(&json!({ "location": { "lat": 91, "lng": 0 } }))).await;
+    assert_eq!(status, 400);
+
+    let a = create(&app, &h, at_sunset).await;
+    let id = a["id"].as_str().unwrap();
+    let next = next_fire(&ctx, &h.user, id).unwrap();
+    assert!(next > Utc::now() && next <= Utc::now() + Duration::days(1) + Duration::minutes(5), "{next}");
+
+    // Other settings changes leave the location alone.
+    let (_, s) = send(&app, "PUT", "/automations/settings", who, Some(&json!({ "away_after_minutes": 15 }))).await;
+    assert_eq!(s["location"], json!({ "lat": 38.9, "lng": -77.0 }));
+
+    // Forgetting the location pauses sun timers until it's shared again.
+    let (_, s) = send(&app, "PUT", "/automations/settings", who, Some(&json!({ "location": null }))).await;
+    assert!(s["location"].is_null());
+    assert_eq!(next_fire(&ctx, &h.user, id), None);
+    send(&app, "PUT", "/automations/settings", who, Some(&json!({ "location": { "lat": 38.9, "lng": -77.0 } }))).await;
+    assert!(next_fire(&ctx, &h.user, id).is_some());
+}

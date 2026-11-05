@@ -4,6 +4,7 @@ use diesel::sqlite::SqliteConnection;
 use uuid::Uuid;
 
 use super::models::{AutomationRow, Neighbor, NewAutomationRow, Person, SettingsRow};
+use super::sun::Geo;
 use crate::schema::{automation_settings, automations, lan_neighbors, managed_devices, presence_people, presence_scanners};
 
 // ── Automations ───────────────────────────────────────────────────────────────
@@ -158,9 +159,33 @@ pub fn get_settings(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<O
         .optional()
 }
 
-/// The user's timezone name, "UTC" until they set one.
-pub fn user_timezone(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<String> {
-    Ok(get_settings(conn, user_id)?.and_then(|s| s.timezone).unwrap_or_else(|| "UTC".to_string()))
+/// The user's timezone and (approximate) location: everything time rules
+/// need. UTC and no location until they're set.
+pub fn user_place(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<(chrono_tz::Tz, Option<Geo>)> {
+    let s = get_settings(conn, user_id)?;
+    let tz = super::schedule::parse_tz(s.as_ref().and_then(|s| s.timezone.as_deref()).unwrap_or("UTC"));
+    Ok((tz, s.as_ref().and_then(|s| s.geo())))
+}
+
+/// Set or clear the home's location (already rounded).
+pub fn set_location(conn: &mut SqliteConnection, user_id: &str, geo: Option<Geo>) -> QueryResult<usize> {
+    let now = Utc::now().naive_utc();
+    let (lat, lng) = (geo.map(|g| g.lat), geo.map(|g| g.lng));
+    diesel::insert_into(automation_settings::table)
+        .values((
+            automation_settings::user_id.eq(user_id),
+            automation_settings::latitude.eq(lat),
+            automation_settings::longitude.eq(lng),
+            automation_settings::updated_at.eq(now),
+        ))
+        .on_conflict(automation_settings::user_id)
+        .do_update()
+        .set((
+            automation_settings::latitude.eq(lat),
+            automation_settings::longitude.eq(lng),
+            automation_settings::updated_at.eq(now),
+        ))
+        .execute(conn)
 }
 
 pub fn upsert_settings(

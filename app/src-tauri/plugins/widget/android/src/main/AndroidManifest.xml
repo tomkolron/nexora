@@ -7,6 +7,13 @@
          for it at runtime, which Android refuses unless it's declared here. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- "Share location" for sunrise/sunset automations (SunLocation.tsx),
+         asked for only when the user taps it. The WebView (wry) requests both
+         and needs both granted below Android 12; from 12 on the user can pick
+         "Approximate". The app rounds to ~10 km before sending it. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
 
     <application>
         <receiver
