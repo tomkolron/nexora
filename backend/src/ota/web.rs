@@ -655,9 +655,12 @@ async fn deploy_build(
         create_download_token(&build.id)
     );
     let expires = chrono::Utc::now().timestamp() + 3600;
+    let signatures = super::signing::sign_manifest(&build.version, &url, &sha, i64::from(size), expires);
     let manifest = json!({
         "build_id": build.id, "version": build.version, "url": url,
-        "sha256": sha, "size": size, "signature": "", "expires": expires,
+        "sha256": sha, "size": size, "expires": expires,
+        // The first key's for single-key firmware, and every key's.
+        "signature": signatures.first().cloned().unwrap_or_default(), "signatures": signatures,
     });
     let topic = format!("home/{user_id}/devices/{device_id}/ota/cmd");
     mqtt.publish(&topic, QoS::AtLeastOnce, false, manifest.to_string().as_bytes())

@@ -5,7 +5,7 @@ pub mod db;
 pub mod models;
 pub mod release;
 pub mod settings;
-
+pub mod signing;
 pub mod state;
 pub mod web;
 

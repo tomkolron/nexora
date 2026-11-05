@@ -602,7 +602,7 @@ async fn remove_device(conn: &mut diesel::SqliteConnection, mqtt: &AsyncClient, 
     }
     // Its retained state goes too: the backend would otherwise keep replaying
     // it, for a device it no longer has, on every reconnect.
-    for sub in ["fw", "status", crate::ota::settings::SUFFIX, "settings/applied"] {
+    for sub in ["fw", "status", "ota/keys", crate::ota::settings::SUFFIX, "settings/applied"] {
         mqtt.publish(format!("home/{home_id}/devices/{device_id}/{sub}"), QoS::AtLeastOnce, true, Vec::<u8>::new()).await.ok();
     }
     crate::products::db::release_device(conn, home_id, device_id)?;

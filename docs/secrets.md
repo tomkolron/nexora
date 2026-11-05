@@ -20,6 +20,30 @@ Compose secrets: mounted as files at `/run/secrets/<name>` and passed as
 isn't set. Everything else (URLs, `GOOGLE_CLIENT_ID`, `NEXT_PUBLIC_*`) is plain
 config and stays an environment variable.
 
+`NEXORA_OTA_SIGNING_KEY` (one or more Ed25519 seeds, base64, comma separated,
+from `scripts/gen_ota_keys.sh`) signs OTA manifests. Devices accept an update
+signed by any public key built into their firmware
+(`firmware/keys/ota_public_key.h`, gitignored, one per server); the backend
+signs with every key it holds. It refuses to build firmware that trusts a key
+it can't sign with, since a device built then could refuse updates; `GET
+/health` shows `"ota_signing": "ok"` when they agree.
+
+### Rotating the OTA signing key (no USB flash)
+
+1. `scripts/gen_ota_keys.sh --add`: a new key next to the old one. Put the
+   printed `NEXORA_OTA_SIGNING_KEY` (both seeds) in `secrets/<env>.env` and the
+   regenerated header on the server, then restart the backend with
+   `scripts/secrets compose <env> up -d --force-recreate backend` (Compose
+   doesn't restart it for a changed secret alone).
+2. Devices update as usual and get firmware that trusts both keys. Each reports
+   the keys it trusts; `GET /admin/ota-keys` (app admins) shows, per key, how
+   many devices it alone keeps updatable.
+3. When the old key's count is 0, `scripts/gen_ota_keys.sh --retire <id>`,
+   update `NEXORA_OTA_SIGNING_KEY` and the header the same way.
+
+A device offline through the whole rotation still trusts only the old key:
+keep it until such devices come back and update, or they'll need a USB flash.
+
 `NEXORA_ENCRYPTION_KEY` (32 random bytes, base64) encrypts what the database
 keeps secret: integration logins and each home's saved Wi-Fi. Never rotate it
 by just replacing it: rows encrypted with the old key become unreadable (saved
