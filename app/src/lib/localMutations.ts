@@ -11,12 +11,19 @@ import { rememberedHomeId } from '@nexora/ui/lib/home';
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/$/, '');
 
-async function pushDirtyBg() {
+/** Sends local changes to the server now; throws if they didn't get there. */
+async function pushDirty(): Promise<void> {
   const token = await getSessionToken();
   if (!token || !API_BASE) return;
-  invoke('push_dirty', { apiBase: API_BASE, token, homeId: await currentHomeId() }).catch((e) =>
-    console.warn('[sync] push_dirty failed (will retry on next sync):', e)
-  );
+  try {
+    await invoke('push_dirty', { apiBase: API_BASE, token, homeId: await currentHomeId() });
+  } catch (e) {
+    throw new Error(`Your latest changes haven't reached the server yet (${e}). Check the connection and try again.`);
+  }
+}
+
+function pushDirtyBg() {
+  pushDirty().catch((e) => console.warn('[sync] push_dirty failed (will retry on next sync):', e));
 }
 
 /** Whose rows the local database holds: the account's home (see lib/home). */
@@ -200,18 +207,29 @@ const tauriAdapter: LocalMutationsAdapter = {
     pushDirtyBg();
   },
 
+  // Both go to the server first: only it can tell the device to wipe itself
+  // and go back into setup mode. A local delete synced later left the device
+  // with a login that no longer works, and no way back into setup.
   async deleteDevice(id): Promise<void> {
+    await pushDirty();
+    const { api } = await import('@nexora/ui/lib/api');
+    await api.delete(`/devices/${id}`);
     await invoke('local_delete_device', { id, userId: await currentHomeId() });
     pushDirtyBg();
   },
 
   async decommissionDevice(id): Promise<void> {
+    await pushDirty();
+    const { api } = await import('@nexora/ui/lib/api');
+    await api.post(`/devices/${id}/decommission`);
     const devices = await invoke<Array<{ id: string; user_id: string; name: string }>>('get_devices', { userId: await currentHomeId() });
     const device = devices.find((d) => d.id === id);
     if (!device) return;
     await invoke('local_upsert_device', { id, userId: device.user_id, name: device.name, roomId: null });
     pushDirtyBg();
   },
+
+  flush: pushDirty,
 
   // ── Commands ──────────────────────────────────────────────────────────────
 
