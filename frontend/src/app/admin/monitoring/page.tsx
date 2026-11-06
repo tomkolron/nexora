@@ -2,7 +2,7 @@
 import NavBar from '@/components/NavBar';
 import MobileTabBar from '@/components/MobileTabBar';
 import MobileHeader from '@/components/MobileHeader';
-import MonitoringPanel from '@/components/MonitoringPanel';
+import MonitoringPanel from '@nexora/ui/components/MonitoringPanel';
 import { useIsWide } from '@/hooks/useIsWide';
 import { useGetUser } from '@/lib/api';
 import { T } from '@nexora/ui/tokens';

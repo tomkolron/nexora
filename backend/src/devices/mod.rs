@@ -1,6 +1,7 @@
 pub mod db;
 pub mod ingest;
 pub mod login;
+pub mod logs;
 pub mod migrate;
 pub mod models;
 pub mod web;

@@ -4,8 +4,11 @@
 //! pushed to devices instead of new firmware for each change, this is where we
 //! check which versions are out there and what's going wrong.
 //!
-//! Read-only: everything here is what ingest and the health monitor already
-//! record (device_health, device_events, health_issues, device_firmware).
+//! The overview is what ingest and the health monitor already record
+//! (device_health, device_events, health_issues, device_firmware). From a
+//! device's page an admin can also act on it the way its owner can: update its
+//! firmware, restart it, and read its log (devices::logs). Each action is
+//! logged with the admin's email.
 
 use std::collections::HashMap;
 
@@ -13,7 +16,9 @@ use actix_web::{HttpRequest, HttpResponse, web};
 use chrono::NaiveDateTime;
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
+use rumqttc::{AsyncClient, QoS};
 use serde::Serialize;
+use serde_json::json;
 
 use crate::admin::require_app_admin;
 use crate::db::{DbPool, db_conn};
@@ -421,6 +426,106 @@ pub async fn device_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Pa
             HttpResponse::InternalServerError().finish()
         }
     }
+}
+
+// ── Actions ──────────────────────────────────────────────────────────────────
+
+/// The home `device_id` is in, or a 404.
+fn home_of(conn: &mut SqliteConnection, device_id: &str) -> Result<String, HttpResponse> {
+    managed_devices::table
+        .find(device_id)
+        .select(managed_devices::user_id)
+        .first::<String>(conn)
+        .optional()
+        .map_err(|e| {
+            log::error!("[monitoring] device {device_id}: {e}");
+            HttpResponse::InternalServerError().finish()
+        })?
+        .ok_or_else(|| HttpResponse::NotFound().json(json!({"error": "device not found"})))
+}
+
+/// The signed-in admin's email and the device's home, or the response to give.
+fn admin_and_home(
+    pool: &DbPool,
+    req: &HttpRequest,
+    device_id: &str,
+) -> Result<(String, String), HttpResponse> {
+    let conn = &mut pool.get().map_err(|_| HttpResponse::ServiceUnavailable().finish())?;
+    let admin = require_app_admin(req, conn)?;
+    let home = home_of(conn, device_id)?;
+    Ok((admin.email, home))
+}
+
+/// `GET /admin/monitoring/devices/{id}/logs`: the device's last log lines,
+/// oldest first.
+pub async fn logs_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
+    match admin_and_home(&pool, &req, &path) {
+        Ok((_, home)) => HttpResponse::Ok().json(json!({ "lines": crate::devices::logs::lines(&home, &path) })),
+        Err(r) => r,
+    }
+}
+
+async fn publish(mqtt: &AsyncClient, home: &str, device_id: &str, suffix: &str) -> HttpResponse {
+    let topic = format!("home/{home}/devices/{device_id}/{suffix}");
+    match mqtt.publish(topic, QoS::AtLeastOnce, false, "1").await {
+        Ok(()) => HttpResponse::Ok().json(json!({"ok": true})),
+        Err(e) => {
+            log::error!("[monitoring] {suffix} publish for device={device_id}: {e}");
+            HttpResponse::ServiceUnavailable().json(json!({"error": "could not reach the device broker"}))
+        }
+    }
+}
+
+/// `POST /admin/monitoring/devices/{id}/logs/request`: asks the device for its
+/// system info (firmware, uptime, heap, Wi-Fi, last reset), which it answers on
+/// its log.
+pub async fn request_logs_api(
+    pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
+    req: HttpRequest,
+    path: web::Path<String>,
+) -> HttpResponse {
+    match admin_and_home(&pool, &req, &path) {
+        Ok((_, home)) => publish(&mqtt, &home, &path, "debug").await,
+        Err(r) => r,
+    }
+}
+
+/// `POST /admin/monitoring/devices/{id}/restart`: reboots the device, as its
+/// owner's Restart does.
+pub async fn restart_api(
+    pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
+    req: HttpRequest,
+    path: web::Path<String>,
+) -> HttpResponse {
+    match admin_and_home(&pool, &req, &path) {
+        Ok((admin, home)) => {
+            log::info!("[monitoring] {admin} restarted device={} home={home}", path.as_str());
+            publish(&mqtt, &home, &path, "restart").await
+        }
+        Err(r) => r,
+    }
+}
+
+/// `POST /admin/monitoring/devices/{id}/update`: updates the device as its
+/// owner's Update does: its settings, and this server's firmware release for
+/// its board if it isn't running it, sent now (or when it next comes online).
+/// Answers like `POST /devices/{id}/ota/build`.
+pub async fn update_api(
+    pool: web::Data<DbPool>,
+    mqtt: web::Data<AsyncClient>,
+    req: HttpRequest,
+    path: web::Path<String>,
+) -> HttpResponse {
+    let device_id = path.into_inner();
+    let (admin, home) = match admin_and_home(&pool, &req, &device_id) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    log::info!("[monitoring] {admin} sent an update to device={device_id} home={home}");
+    let body = crate::ota::web::BuildBody { wifi_ssid: None, wifi_pass: None, version: None, deploy: true };
+    crate::ota::web::start_build(pool, mqtt, home, device_id, body).await
 }
 
 #[cfg(test)]

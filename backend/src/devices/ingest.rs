@@ -243,6 +243,10 @@ fn write_one(
     }
     if m.suffix == "log" {
         log::debug!("[device] {}: {}", m.device_id, m.payload);
+        // A retained line is an old one replayed, not news.
+        if !m.retained && !m.payload.is_empty() {
+            crate::devices::logs::record(&m.user_id, &m.device_id, &m.payload, now);
+        }
         return Ok(());
     }
     // ota/cmd and ota/state are the backend's own messages and debug is the

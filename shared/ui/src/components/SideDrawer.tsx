@@ -107,11 +107,10 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
         <nav style={{ display: 'flex', flexDirection: 'column' }}>
           {[
             ...navItems(),
-            // Nexora's own admins: the factory and monitoring panels (website only, like the sidebar's).
-            ...(user?.app_admin && !isNative() ? [
-              { href: '/admin/factory', label: 'Factory', icon: Factory },
-              { href: '/admin/monitoring', label: 'Monitoring', icon: Activity },
-            ] : []),
+            // Nexora's own admins: the factory panel (website only, like the
+            // sidebar's) and monitoring (here too).
+            ...(user?.app_admin && !isNative() ? [{ href: '/admin/factory', label: 'Factory', icon: Factory }] : []),
+            ...(user?.app_admin ? [{ href: '/admin/monitoring', label: 'Monitoring', icon: Activity }] : []),
           ].filter(({ href }) => pageAllowed(user, href)).map(({ href, label, icon: Icon }) => {
             const active = pathname.startsWith(href);
             return (

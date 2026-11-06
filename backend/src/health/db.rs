@@ -554,6 +554,7 @@ pub fn delete_device(
     user_id: &str,
     device_id: &str,
 ) -> QueryResult<()> {
+    crate::devices::logs::forget(user_id, device_id);
     diesel::delete(row(user_id, device_id)).execute(conn)?;
     diesel::delete(
         device_events::table.filter(

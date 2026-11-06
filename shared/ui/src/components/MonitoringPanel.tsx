@@ -1,11 +1,14 @@
 'use client';
 // The monitoring panel (app admins only, see backend/src/monitoring.rs): every
 // customer device across every home, the firmware each one runs, its uptime
-// log and the alerts its home has been shown. Read-only.
+// log and the alerts its home has been shown. From a device's sheet: send it
+// a firmware update, restart it, and read its log.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { api } from '@nexora/ui/lib/api';
+import { apiErrorMessage } from '@nexora/ui/lib/apiError';
+import { confirmAction } from '@nexora/ui/components/ConfirmDialog';
 import { Button, Choice, Note, Sheet, TextInput } from '@nexora/ui/components/AutomationUI';
 import { SEVERITY_COLOR, SEVERITY_LABEL, type Severity, formatUptime, parseUtc, timeAgo } from '@nexora/ui/lib/health';
 import { FONT, T } from '@nexora/ui/tokens';
@@ -43,6 +46,8 @@ type Detail = {
 };
 
 const REFRESH_MS = 30_000;
+/** How often an open device sheet re-reads the device's log. */
+const LOG_POLL_MS = 3_000;
 const DAY = 86_400_000;
 const STRIP_DAYS = 7;
 
@@ -176,16 +181,110 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   return <h3 style={{ margin: '4px 0 0', fontSize: 13, fontWeight: 600, color: T.text }}>{children}</h3>;
 }
 
-function DeviceSheet({ id, newest, onClose }: { id: string | null; newest: string | null; onClose: () => void }) {
+type LogLine = { at: string; text: string };
+
+/** The device's last log lines, read every few seconds while shown. */
+function DeviceLog({ id, online }: { id: string; online: boolean }) {
+  const [lines, setLines] = useState<LogLine[] | null>(null);
+  const [asked, setAsked] = useState<string | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let live = true;
+    const read = () => api.get<{ lines: LogLine[] }>(`/admin/monitoring/devices/${id}/logs`)
+      .then(r => { if (live) setLines(r.data.lines); })
+      .catch(() => { if (live) setLines(l => l ?? []); });
+    read();
+    const t = setInterval(read, LOG_POLL_MS);
+    return () => { live = false; clearInterval(t); };
+  }, [id]);
+  useEffect(() => { box.current?.scrollTo({ top: box.current.scrollHeight }); }, [lines?.length]);
+  const ask = () => {
+    setAsked('Asked; the answer shows up here in a few seconds.');
+    api.post(`/admin/monitoring/devices/${id}/logs/request`)
+      .catch(e => setAsked(apiErrorMessage(e, 'Couldn’t reach the device.')));
+  };
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 12, color: T.muted }}>
+          What it has logged since the server started{lines?.length ? ` · ${lines.length} lines` : ''}
+        </span>
+        <Button small onClick={ask} disabled={!online}>Ask for system info</Button>
+      </div>
+      {asked && <span style={{ fontSize: 12, color: T.faint }}>{asked}</span>}
+      <div
+        ref={box}
+        style={{
+          maxHeight: 240, minHeight: 72, overflowY: 'auto', padding: '8px 12px', borderRadius: 10, background: T.bgSunken,
+          border: `1px solid ${T.hairline}`, fontFamily: FONT.mono, fontSize: 12, color: T.text2, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+        }}
+      >
+        {lines === null ? <span style={{ color: T.faint }}>Loading…</span>
+          : lines.length === 0 ? <span style={{ color: T.faint }}>{online ? 'Nothing logged yet. Ask it for its system info.' : 'Nothing logged yet.'}</span>
+          : lines.map((l, i) => (
+            <div key={i}>
+              <span style={{ color: T.faint }}>{new Date(parseUtc(l.at)).toLocaleTimeString()}  </span>{l.text}
+            </div>
+          ))}
+      </div>
+    </div>
+  );
+}
+
+type Done = { tone: 'info' | 'error'; text: string };
+
+function DeviceSheet({ id, newest, onClose, onChanged }: {
+  id: string | null; newest: string | null; onClose: () => void; onChanged: () => void;
+}) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    setDetail(null);
-    setFailed(false);
+  const [busy, setBusy] = useState<'update' | 'restart' | null>(null);
+  const [done, setDone] = useState<Done | null>(null);
+  const reload = useCallback(() => {
     if (!id) return;
     api.get<Detail>(`/admin/monitoring/devices/${id}`).then(r => setDetail(r.data)).catch(() => setFailed(true));
   }, [id]);
+  useEffect(() => {
+    setDetail(null);
+    setFailed(false);
+    setDone(null);
+    reload();
+  }, [reload]);
   const d = detail?.device;
+
+  const act = async (kind: 'update' | 'restart') => {
+    if (!d) return;
+    const ok = await confirmAction(kind === 'update'
+      ? {
+        title: `Update ${d.name}?`, tone: 'primary', confirmLabel: 'Update',
+        message: `Sends it its settings and this server's firmware, in ${d.owner_email}'s home. It restarts if new firmware is installed.`,
+      }
+      : {
+        title: `Restart ${d.name}?`, tone: 'primary', confirmLabel: 'Restart',
+        message: `In ${d.owner_email}'s home. It's offline for a few seconds.`,
+      });
+    if (!ok) return;
+    setBusy(kind);
+    setDone(null);
+    try {
+      const r = await api.post<{ settingsOnly?: boolean }>(`/admin/monitoring/devices/${d.id}/${kind}`);
+      setDone({
+        tone: 'info',
+        text: kind === 'restart'
+          ? 'Restart sent. It should reconnect within a minute.'
+          : r.data.settingsOnly
+            ? 'It already runs this server’s firmware, so only its settings were sent.'
+            : d.status === 'online'
+              ? 'Firmware update sent. Its progress shows under Updates.'
+              : 'Update queued. It installs the next time the device comes online.',
+      });
+      setTimeout(() => { reload(); onChanged(); }, 4000);
+    } catch (e) {
+      setDone({ tone: 'error', text: apiErrorMessage(e, kind === 'update' ? 'Couldn’t send the update.' : 'Couldn’t reach the device.') });
+    } finally {
+      setBusy(null);
+    }
+  };
   return (
     <Sheet open={Boolean(id)} onClose={onClose} maxWidth={640} title={d?.name ?? 'Device'} subtitle={d ? `${d.owner_name} · ${d.owner_email}` : undefined}>
       {failed && <Note tone="error">Couldn&apos;t load this device.</Note>}
@@ -210,6 +309,19 @@ function DeviceSheet({ id, newest, onClose }: { id: string | null; newest: strin
             ))}
           </div>
           {d.ota_error && <Note tone="error">Last update error: {d.ota_error}</Note>}
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Button small kind="primary" disabled={busy !== null} onClick={() => act('update')}>
+              {busy === 'update' ? 'Sending…' : 'Update firmware'}
+            </Button>
+            <Button small disabled={busy !== null || d.status !== 'online'} onClick={() => act('restart')}>
+              {busy === 'restart' ? 'Sending…' : 'Restart'}
+            </Button>
+          </div>
+          {done && <Note tone={done.tone}>{done.text}</Note>}
+
+          <SectionTitle>Device log</SectionTitle>
+          <DeviceLog id={d.id} online={d.status === 'online'} />
 
           <SectionTitle>Uptime</SectionTitle>
           <UptimeStrip detail={detail} />
@@ -274,6 +386,8 @@ export default function MonitoringPanel() {
   const [tab, setTab] = useState<Tab>('devices');
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [query, setQuery] = useState('');
+  /** A home's id: only its devices and alerts. */
+  const [owner, setOwner] = useState('');
   const [open, setOpen] = useState<string | null>(null);
 
   const load = useCallback(() => {
@@ -296,14 +410,24 @@ export default function MonitoringPanel() {
     if (filter === 'alerts' && !worst(d.open_alerts)) return false;
     if (filter === 'behind' && (!d.version || d.version === newest)) return false;
     if ((filter === 'online' || filter === 'offline' || filter === 'unknown') && d.status !== filter) return false;
+    if (owner && d.home_id !== owner) return false;
     return matches(d.name, d.owner_name, d.owner_email, d.version, d.model, d.serial, d.id);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [data, filter, q, newest]);
+  }), [data, filter, q, newest, owner]);
   const alerts = useMemo(
-    () => (data?.alerts ?? []).filter(a => matches(a.title, a.owner_name, a.owner_email, a.subject_name, a.code)),
+    () => (data?.alerts ?? []).filter(a => (!owner || a.home_id === owner) && matches(a.title, a.owner_name, a.owner_email, a.subject_name, a.code)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [data, q],
+    [data, q, owner],
   );
+  const owners = useMemo(() => {
+    const m = new Map<string, { email: string; name: string; devices: number }>();
+    for (const d of data?.devices ?? []) {
+      const o = m.get(d.home_id) ?? { email: d.owner_email, name: d.owner_name, devices: 0 };
+      o.devices += 1;
+      m.set(d.home_id, o);
+    }
+    return Array.from(m.entries()).sort((a, b) => a[1].email.localeCompare(b[1].email));
+  }, [data]);
 
   if (missing) return <Note tone="error">The monitoring panel is for Nexora&apos;s admins.</Note>;
   if (!data) return <div style={{ color: T.faint }}>Loading…</div>;
@@ -367,8 +491,20 @@ export default function MonitoringPanel() {
             { value: 'alerts', label: `Alerts (${data.alerts.length})` },
           ]}
         />
-        <div style={{ width: 280, maxWidth: '100%' }}>
-          <TextInput placeholder="Search device, owner, email, version…" value={query} onChange={e => setQuery(e.target.value)} />
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flex: '1 1 420px', justifyContent: 'flex-end' }}>
+          <select
+            aria-label="Owner" value={owner} onChange={e => setOwner(e.target.value)}
+            style={{
+              flex: '1 1 200px', maxWidth: 280, padding: '11px 12px', borderRadius: 12, border: `1px solid ${owner ? T.accent : T.border}`,
+              background: T.surface2, color: owner ? T.text : T.muted, fontSize: 14, fontFamily: 'inherit',
+            }}
+          >
+            <option value="">All owners ({owners.length})</option>
+            {owners.map(([home, o]) => <option key={home} value={home}>{o.email} · {o.devices} {o.devices === 1 ? 'device' : 'devices'}</option>)}
+          </select>
+          <div style={{ flex: '1 1 200px', maxWidth: 280 }}>
+            <TextInput placeholder="Search device, owner, email, version…" value={query} onChange={e => setQuery(e.target.value)} />
+          </div>
         </div>
       </div>
 
@@ -455,7 +591,7 @@ export default function MonitoringPanel() {
         </div>
       )}
 
-      <DeviceSheet id={open} newest={newest} onClose={() => setOpen(null)} />
+      <DeviceSheet id={open} newest={newest} onClose={() => setOpen(null)} onChanged={load} />
     </div>
   );
 }

@@ -67,3 +67,42 @@ async fn admins_see_every_homes_devices_and_alerts() {
 
     assert_eq!(send(&app, "GET", "/admin/monitoring/devices/nope", As::Bearer(&admin), None).await.0, 404);
 }
+
+#[actix_web::test]
+async fn admins_read_logs_and_act_on_any_device() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let a = ctx.user("alice");
+    let (_, dev) = send(&app, "POST", "/devices", As::Bearer(&a), Some(&json!({"name": "Porch"}))).await;
+    let porch = dev["id"].as_str().unwrap().to_string();
+    let (_, dev) = send(&app, "POST", "/devices", As::Bearer(&a), Some(&json!({"name": "Hall"}))).await;
+    let hall = dev["id"].as_str().unwrap().to_string();
+    publish(&ctx, &a, &porch, "log", "fw=1.6.0 uptime=120s heap=180000");
+    publish(&ctx, &a, &porch, "log", "wifi rssi=-61");
+    let admin = ctx.app_admin();
+    let base = format!("/admin/monitoring/devices/{porch}");
+
+    // Everyone else, the owner included: none of it is there.
+    for (method, path) in [("GET", "/logs"), ("POST", "/logs/request"), ("POST", "/restart"), ("POST", "/update")] {
+        let uri = format!("{base}{path}");
+        assert_eq!(send(&app, method, &uri, As::Bearer(&a), None).await.0, 404, "{method} {uri}");
+    }
+
+    let (status, logs) = send(&app, "GET", &format!("{base}/logs"), As::Bearer(&admin), None).await;
+    assert_eq!(status, 200, "{logs}");
+    assert_eq!(logs["lines"][0]["text"], "fw=1.6.0 uptime=120s heap=180000");
+    assert_eq!(logs["lines"][1]["text"], "wifi rssi=-61");
+    let (_, other) = send(&app, "GET", &format!("/admin/monitoring/devices/{hall}/logs"), As::Bearer(&admin), None).await;
+    assert_eq!(other["lines"], json!([]));
+
+    assert_eq!(send(&app, "POST", &format!("{base}/logs/request"), As::Bearer(&admin), None).await.0, 200);
+    assert_eq!(send(&app, "POST", &format!("{base}/restart"), As::Bearer(&admin), None).await.0, 200);
+    assert_eq!(send(&app, "POST", "/admin/monitoring/devices/nope/restart", As::Bearer(&admin), None).await.0, 404);
+
+    // An admin's update is the owner's: the same answer for the same kind of device.
+    let (admin_status, admin_body) = send(&app, "POST", &format!("{base}/update"), As::Bearer(&admin), None).await;
+    let owner_uri = format!("/devices/{hall}/ota/build");
+    let (owner_status, owner_body) = send(&app, "POST", &owner_uri, As::Bearer(&a), Some(&json!({"deploy": true}))).await;
+    assert_eq!(admin_status, owner_status, "admin: {admin_body} owner: {owner_body}");
+    assert_eq!(admin_body.get("error").is_some(), owner_body.get("error").is_some());
+}
