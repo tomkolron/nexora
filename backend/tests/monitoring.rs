@@ -5,6 +5,7 @@ mod common;
 
 use common::*;
 use nexora::devices::ingest::{ChartedTopics, Incoming, write_batch};
+use nexora::devices::logs;
 use serde_json::json;
 
 fn publish(ctx: &Ctx, user: &TestUser, device: &str, suffix: &str, payload: &str) {
@@ -177,6 +178,40 @@ async fn replayed_log_lines_are_skipped_and_a_deleted_devices_log_goes() {
     assert_eq!(l["lines"][0]["text"], "fresh line");
 
     assert_eq!(send(&app, "DELETE", &format!("/devices/{porch}"), As::Bearer(&a), None).await.0, 204);
-    assert!(nexora::devices::logs::lines(&a.id, &porch).is_empty());
+    assert!(logs::lines(&mut ctx.conn(), &a.id, &porch, 10).unwrap().is_empty());
     assert_eq!(send(&app, "GET", &logs, As::Bearer(&admin), None).await.0, 404);
+}
+
+#[actix_web::test]
+async fn logs_are_kept_a_week_and_500_lines_per_device() {
+    let ctx = Ctx::new();
+    let conn = &mut ctx.conn();
+    let now = chrono::Utc::now().naive_utc();
+    let old = now - logs::LOG_RETENTION - chrono::Duration::minutes(1);
+    logs::record(conn, "h1", "quiet", "from last week", old).unwrap();
+    logs::record(conn, "h1", "quiet", "from today", now).unwrap();
+    for i in 0..logs::LINES_PER_DEVICE + 20 {
+        logs::record(conn, "h1", "chatty", &format!("line {i}"), now).unwrap();
+    }
+    logs::record(conn, "h2", "chatty", "another home's device", now).unwrap();
+
+    let removed = nexora::health::db::prune(conn, now).unwrap();
+    assert!(removed >= 21, "{removed}");
+    let quiet = logs::lines(conn, "h1", "quiet", 10).unwrap();
+    assert_eq!(quiet.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["from today"]);
+    let chatty = logs::lines(conn, "h1", "chatty", 1000).unwrap();
+    assert_eq!(chatty.len() as i64, logs::LINES_PER_DEVICE);
+    assert_eq!(chatty[0].text, "line 20", "the oldest go first");
+    assert_eq!(chatty.last().unwrap().text, format!("line {}", logs::LINES_PER_DEVICE + 19));
+    assert_eq!(logs::lines(conn, "h2", "chatty", 10).unwrap().len(), 1);
+    // Nothing left to prune.
+    assert_eq!(logs::prune(conn, now).unwrap(), 0);
+}
+
+#[actix_web::test]
+async fn a_long_line_is_cut() {
+    let ctx = Ctx::new();
+    let conn = &mut ctx.conn();
+    logs::record(conn, "h", "d", &"é".repeat(5000), chrono::Utc::now().naive_utc()).unwrap();
+    assert_eq!(logs::lines(conn, "h", "d", 1).unwrap()[0].text.chars().count(), 1000);
 }

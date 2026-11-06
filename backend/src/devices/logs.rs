@@ -1,123 +1,101 @@
-//! The last lines each device published on its `log` topic (its system info
-//! when asked over `debug`, and whatever else the firmware logs), kept in
-//! memory for the monitoring panel. Gone when the server restarts: this is
-//! for looking at a device now, not a history (that's health's device_events).
+//! What devices publish on their `log` topic (their system info when asked
+//! over `debug`, and whatever else the firmware logs), kept in `device_logs`
+//! for the monitoring panel: LOG_RETENTION and at most LINES_PER_DEVICE lines
+//! per device, so a server restart (every deploy) doesn't lose them.
+//!
+//! Written by ingest in its batch's transaction, so a batch that's retried
+//! doesn't log twice. Pruned hourly with the health monitor's other history.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
-
-use chrono::NaiveDateTime;
+use chrono::{Duration, NaiveDateTime};
+use diesel::prelude::*;
+use diesel::sqlite::SqliteConnection;
 use serde::Serialize;
 
-/// Lines kept per device, and at most this many bytes of them, so the whole
-/// buffer stays under MAX_DEVICES × MAX_BYTES (80 MB) however chatty devices are.
-pub const LINES_PER_DEVICE: usize = 200;
-pub const MAX_BYTES: usize = 16 * 1024;
+use crate::schema::device_logs;
+
+/// Lines older than this are dropped.
+pub const LOG_RETENTION: Duration = Duration::days(7);
+/// And at most this many per device, so one chatty device can't grow the
+/// table without bound inside the retention window.
+pub const LINES_PER_DEVICE: i64 = 500;
 /// Longer lines are cut to this many characters.
 const MAX_LINE: usize = 1000;
-/// Devices kept; past this the one that logged least recently is dropped (a
-/// linear scan, only once the map is full: microseconds at this size).
-const MAX_DEVICES: usize = 5_000;
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Queryable, Serialize, Clone, Debug, PartialEq)]
 pub struct LogLine {
-    pub at: NaiveDateTime,
+    #[serde(skip)]
+    pub id: i32,
     pub text: String,
+    pub at: NaiveDateTime,
 }
 
-struct Buffer {
-    lines: VecDeque<LogLine>,
-    bytes: usize,
-    last: NaiveDateTime,
-}
-
-static LOGS: Mutex<Option<HashMap<String, Buffer>>> = Mutex::new(None);
-
-/// Keyed by home too, so a device id reused in another home doesn't show the
-/// old one's lines.
-fn key(home_id: &str, device_id: &str) -> String {
-    format!("{home_id}/{device_id}")
-}
-
-pub fn record(home_id: &str, device_id: &str, text: &str, at: NaiveDateTime) {
+pub fn record(
+    conn: &mut SqliteConnection,
+    home_id: &str,
+    device_id: &str,
+    text: &str,
+    at: NaiveDateTime,
+) -> QueryResult<()> {
     let text: String = text.chars().take(MAX_LINE).collect();
-    let mut guard = LOGS.lock().unwrap_or_else(|e| e.into_inner());
-    let map = guard.get_or_insert_with(HashMap::new);
-    let k = key(home_id, device_id);
-    if !map.contains_key(&k) && map.len() >= MAX_DEVICES {
-        if let Some(oldest) = map.iter().min_by_key(|(_, b)| b.last).map(|(k, _)| k.clone()) {
-            map.remove(&oldest);
-        }
-    }
-    let buf = map.entry(k).or_insert_with(|| Buffer { lines: VecDeque::new(), bytes: 0, last: at });
-    buf.bytes += text.len();
-    buf.lines.push_back(LogLine { at, text });
-    while buf.lines.len() > LINES_PER_DEVICE || (buf.bytes > MAX_BYTES && buf.lines.len() > 1) {
-        if let Some(old) = buf.lines.pop_front() {
-            buf.bytes -= old.text.len();
-        }
-    }
-    buf.last = at;
+    diesel::insert_into(device_logs::table)
+        .values((
+            device_logs::home_id.eq(home_id),
+            device_logs::device_id.eq(device_id),
+            device_logs::text.eq(text),
+            device_logs::created_at.eq(at),
+        ))
+        .execute(conn)?;
+    Ok(())
 }
 
-/// Oldest first.
-pub fn lines(home_id: &str, device_id: &str) -> Vec<LogLine> {
-    LOGS.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|m| m.get(&key(home_id, device_id)))
-        .map(|b| b.lines.iter().cloned().collect())
-        .unwrap_or_default()
+/// The device's last `limit` lines, oldest first.
+pub fn lines(conn: &mut SqliteConnection, home_id: &str, device_id: &str, limit: i64) -> QueryResult<Vec<LogLine>> {
+    let mut l: Vec<LogLine> = device_logs::table
+        .filter(device_logs::home_id.eq(home_id))
+        .filter(device_logs::device_id.eq(device_id))
+        .order(device_logs::id.desc())
+        .limit(limit)
+        .select((device_logs::id, device_logs::text, device_logs::created_at))
+        .load(conn)?;
+    l.reverse();
+    Ok(l)
 }
 
-/// Called from inside the delete's transaction: if it rolls back, the device
-/// just starts with an empty log, which is all a restart would do anyway.
-pub fn forget(home_id: &str, device_id: &str) {
-    if let Some(m) = LOGS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        m.remove(&key(home_id, device_id));
-    }
+pub fn forget(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -> QueryResult<usize> {
+    diesel::delete(
+        device_logs::table
+            .filter(device_logs::home_id.eq(home_id))
+            .filter(device_logs::device_id.eq(device_id)),
+    )
+    .execute(conn)
 }
 
-/// Every device of a home that's being deleted.
-pub fn forget_home(home_id: &str) {
-    let prefix = format!("{home_id}/");
-    if let Some(m) = LOGS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        m.retain(|k, _| !k.starts_with(&prefix));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keeps_the_newest_lines() {
-        let at = chrono::Utc::now().naive_utc();
-        for i in 0..LINES_PER_DEVICE + 5 {
-            record("h-test", "d-test", &format!("line {i}"), at);
+/// Drops lines past the retention window, then each device's oldest past
+/// LINES_PER_DEVICE. Only devices over the cap are touched, each by index.
+pub fn prune(conn: &mut SqliteConnection, now: NaiveDateTime) -> QueryResult<usize> {
+    let mut removed =
+        diesel::delete(device_logs::table.filter(device_logs::created_at.lt(now - LOG_RETENTION))).execute(conn)?;
+    let over: Vec<(String, String)> = device_logs::table
+        .group_by((device_logs::home_id, device_logs::device_id))
+        .having(diesel::dsl::count_star().gt(LINES_PER_DEVICE))
+        .select((device_logs::home_id, device_logs::device_id))
+        .load(conn)?;
+    for (home, device) in over {
+        let device_lines = || {
+            device_logs::table
+                .filter(device_logs::home_id.eq(home.clone()))
+                .filter(device_logs::device_id.eq(device.clone()))
+        };
+        // The oldest line kept: everything before it goes.
+        let keep_from: Option<i32> = device_lines()
+            .order(device_logs::id.desc())
+            .offset(LINES_PER_DEVICE - 1)
+            .select(device_logs::id)
+            .first(conn)
+            .optional()?;
+        if let Some(id) = keep_from {
+            removed += diesel::delete(device_lines().filter(device_logs::id.lt(id))).execute(conn)?;
         }
-        let l = lines("h-test", "d-test");
-        assert_eq!(l.len(), LINES_PER_DEVICE);
-        assert_eq!(l[0].text, "line 5");
-        assert!(lines("other", "d-test").is_empty());
-        forget("h-test", "d-test");
-        assert!(lines("h-test", "d-test").is_empty());
     }
-
-    #[test]
-    fn a_chatty_device_is_held_to_its_byte_budget() {
-        let at = chrono::Utc::now().naive_utc();
-        let long = "x".repeat(900);
-        for _ in 0..100 {
-            record("h-bytes", "d", &long, at);
-        }
-        let l = lines("h-bytes", "d");
-        assert!(l.iter().map(|l| l.text.len()).sum::<usize>() <= MAX_BYTES);
-        assert_eq!(l.len(), MAX_BYTES / 900);
-        record("h-bytes", "d2", "kept", at);
-        record("h-other", "d", "kept", at);
-        forget_home("h-bytes");
-        assert!(lines("h-bytes", "d").is_empty() && lines("h-bytes", "d2").is_empty());
-        assert_eq!(lines("h-other", "d").len(), 1);
-    }
+    Ok(removed)
 }

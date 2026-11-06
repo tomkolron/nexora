@@ -24,6 +24,16 @@ diesel::table! {
 }
 
 diesel::table! {
+    device_logs (id) {
+        id -> Integer,
+        home_id -> Text,
+        device_id -> Text,
+        text -> Text,
+        created_at -> Timestamp,
+    }
+}
+
+diesel::table! {
     device_logins (device_id) {
         device_id -> Text,
         home_id -> Text,
@@ -437,6 +447,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     device_events,
     device_firmware,
     device_logins,
+    device_logs,
     device_migrations,
     device_ota_keys,
     device_health,

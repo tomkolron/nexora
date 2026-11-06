@@ -159,7 +159,7 @@ function DeviceLog({ id, online }: { id: string; online: boolean }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 12, color: T.muted }}>
-          What it has logged since the server started{lines?.length ? ` · ${lines.length} lines` : ''}
+          Its last 500 lines from the past 7 days{lines?.length ? ` · ${lines.length} kept` : ''}
         </span>
         <Button small onClick={ask} disabled={!online}>Ask for system info</Button>
       </div>

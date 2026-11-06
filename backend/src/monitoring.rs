@@ -491,9 +491,20 @@ fn admin_and_home(
 /// `GET /admin/monitoring/devices/{id}/logs`: the device's last log lines,
 /// oldest first.
 pub async fn logs_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path<String>) -> HttpResponse {
-    match admin_and_home(&pool, &req, &path) {
-        Ok((_, home)) => HttpResponse::Ok().json(json!({ "lines": crate::devices::logs::lines(&home, &path) })),
-        Err(r) => r,
+    let conn = &mut db_conn!(pool);
+    if let Err(r) = require_app_admin(&req, conn) {
+        return r;
+    }
+    let home = match home_of(conn, &path) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    match crate::devices::logs::lines(conn, &home, &path, crate::devices::logs::LINES_PER_DEVICE) {
+        Ok(lines) => HttpResponse::Ok().json(json!({ "lines": lines })),
+        Err(e) => {
+            log::error!("[monitoring] logs for device {}: {e}", path.as_str());
+            HttpResponse::InternalServerError().finish()
+        }
     }
 }
 
