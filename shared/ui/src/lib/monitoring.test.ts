@@ -15,7 +15,7 @@ const device = (o: Partial<MonitoredDevice> = {}): MonitoredDevice => ({
   status: 'online', status_changed_at: at(1), last_seen_at: at(0),
   uptime_s: 60, rssi: -60, free_heap: 1, min_free_heap: 1, reset_reason: null,
   version: '1.6.0', target_version: null, ota_status: 'idle', ota_error: null,
-  open_alerts: { critical: 0, warning: 0, info: 0 }, ...o,
+  open_alerts: { critical: 0, warning: 0, info: 0 }, behind: false, ...o,
 });
 
 const detail = (events: [number, 'connect' | 'disconnect' | 'reboot'][], o: Partial<MonitoredDevice> = {}): MonitoredDeviceDetail => ({
@@ -72,19 +72,17 @@ describe('uptimeTimeline', () => {
 describe('filters', () => {
   const devices = [
     device({ id: 'a', home_id: 'h1', owner_email: 'maya@example.com', version: '1.6.0' }),
-    device({ id: 'b', home_id: 'h2', owner_email: 'dan@example.com', version: '1.5.2', status: 'offline' }),
+    device({ id: 'b', home_id: 'h2', owner_email: 'dan@example.com', version: '1.5.2', status: 'offline', behind: true }),
     device({ id: 'c', home_id: 'h2', owner_email: 'dan@example.com', version: null, open_alerts: { critical: 1, warning: 0, info: 0 } }),
   ];
-  const base = { filter: 'all' as const, query: '', owner: '', newest: '1.6.0' };
+  const base = { filter: 'all' as const, query: '', owner: '' };
   const ids = (ds: { id: string }[]) => ds.map(d => d.id);
 
   it('filters by owner, status, alerts and version', () => {
     expect(ids(filterDevices(devices, { ...base, owner: 'h2' }))).toEqual(['b', 'c']);
     expect(ids(filterDevices(devices, { ...base, filter: 'offline' }))).toEqual(['b']);
     expect(ids(filterDevices(devices, { ...base, filter: 'alerts' }))).toEqual(['c']);
-    // Not reported isn't "behind": there's nothing to compare.
     expect(ids(filterDevices(devices, { ...base, filter: 'behind' }))).toEqual(['b']);
-    expect(ids(filterDevices(devices, { ...base, filter: 'behind', newest: null }))).toEqual([]);
   });
 
   it('searches emails and versions, case-insensitively', () => {

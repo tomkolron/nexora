@@ -55,6 +55,9 @@ pub struct VersionCount {
     /// None: the device hasn't reported a version yet.
     pub version: Option<String>,
     pub devices: usize,
+    /// The newest version out there (as version_key orders them: "1.10.0+abc"
+    /// is as new as "1.10.0").
+    pub newest: bool,
 }
 
 #[derive(Serialize)]
@@ -96,6 +99,8 @@ pub struct DeviceRow {
     pub ota_status: Option<String>,
     pub ota_error: Option<String>,
     pub open_alerts: Severities,
+    /// Runs an older version than the newest any device reports.
+    pub behind: bool,
 }
 
 #[derive(Serialize)]
@@ -167,6 +172,13 @@ fn version_key(v: &str) -> (Vec<u64>, bool, String) {
         nums.pop();
     }
     (nums, pre.is_none(), pre.unwrap_or_default().to_string())
+}
+
+fn mark_behind(devices: &mut [DeviceRow], newest: Option<&str>) {
+    let Some(newest) = newest.map(version_key) else { return };
+    for d in devices {
+        d.behind = d.version.as_deref().is_some_and(|v| version_key(v) < newest);
+    }
 }
 
 fn severity_rank(s: &str) -> u8 {
@@ -284,6 +296,7 @@ fn device_rows(
                 ota_status: fw.map(|f| f.2.clone()),
                 ota_error: fw.and_then(|f| f.3.clone()),
                 open_alerts: open.remove(&id).unwrap_or_default(),
+                behind: false,
                 id,
                 home_id,
                 name,
@@ -325,7 +338,7 @@ fn alert_rows(issues: Vec<HealthIssue>, owners: &HashMap<String, Owner>, names: 
 
 pub fn overview(conn: &mut SqliteConnection) -> QueryResult<Overview> {
     let owners = owners(conn, None)?;
-    let devices = device_rows(conn, &owners, None)?;
+    let mut devices = device_rows(conn, &owners, None)?;
     let names: HashMap<String, String> = devices.iter().map(|d| (d.id.clone(), d.name.clone())).collect();
     let mut issues: Vec<HealthIssue> = health_issues::table
         .filter(health_issues::resolved_at.is_null())
@@ -343,7 +356,7 @@ pub fn overview(conn: &mut SqliteConnection) -> QueryResult<Overview> {
     let (mut online, mut offline, mut unknown) = (0, 0, 0);
     let mut homes = std::collections::HashSet::new();
     for d in &devices {
-        homes.insert(d.home_id.as_str());
+        homes.insert(d.home_id.clone());
         *by_version.entry(d.version.clone()).or_default() += 1;
         match d.status.as_str() {
             "online" => online += 1,
@@ -357,7 +370,7 @@ pub fn overview(conn: &mut SqliteConnection) -> QueryResult<Overview> {
         severities.add(&a.severity);
     }
     let mut versions: Vec<VersionCount> =
-        by_version.into_iter().map(|(version, devices)| VersionCount { version, devices }).collect();
+        by_version.into_iter().map(|(version, devices)| VersionCount { version, devices, newest: false }).collect();
     versions.sort_by(|a, b| match (&a.version, &b.version) {
         (Some(x), Some(y)) => version_key(y).cmp(&version_key(x)),
         (Some(_), None) => std::cmp::Ordering::Less,
@@ -365,6 +378,12 @@ pub fn overview(conn: &mut SqliteConnection) -> QueryResult<Overview> {
         (None, None) => std::cmp::Ordering::Equal,
     });
     let newest_version = versions.first().and_then(|v| v.version.clone());
+    if let Some(newest) = newest_version.as_deref().map(version_key) {
+        for v in &mut versions {
+            v.newest = v.version.as_deref().map(version_key).as_ref() == Some(&newest);
+        }
+    }
+    mark_behind(&mut devices, newest_version.as_deref());
 
     Ok(Overview {
         summary: Summary {
@@ -392,9 +411,18 @@ pub fn device_detail(conn: &mut SqliteConnection, device_id: &str) -> QueryResul
         return Ok(None);
     };
     let owners = owners(conn, Some(&home))?;
-    let Some(device) = device_rows(conn, &owners, Some(device_id))?.into_iter().next() else {
+    let Some(mut device) = device_rows(conn, &owners, Some(device_id))?.into_iter().next() else {
         return Ok(None);
     };
+    let newest = device_firmware::table
+        .filter(device_firmware::current_version.is_not_null())
+        .select(device_firmware::current_version)
+        .distinct()
+        .load::<Option<String>>(conn)?
+        .into_iter()
+        .flatten()
+        .max_by_key(|v| version_key(v));
+    mark_behind(std::slice::from_mut(&mut device), newest.as_deref());
     let events = device_events::table
         .filter(device_events::user_id.eq(&device.home_id))
         .filter(device_events::device_id.eq(device_id))

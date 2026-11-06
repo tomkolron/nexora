@@ -13,6 +13,8 @@ export type MonitoredDevice = {
   reset_reason: string | null;
   version: string | null; target_version: string | null; ota_status: string | null; ota_error: string | null;
   open_alerts: Severities;
+  /** Older than the newest version any device reports (the server compares them). */
+  behind: boolean;
 };
 export type MonitoredAlert = {
   id: string; home_id: string; owner_name: string; owner_email: string;
@@ -23,7 +25,7 @@ export type MonitoredAlert = {
 export type MonitoringOverview = {
   summary: {
     homes: number; devices: number; online: number; offline: number; unknown: number;
-    alerts: Severities; versions: { version: string | null; devices: number }[]; newest_version: string | null;
+    alerts: Severities; versions: { version: string | null; devices: number; newest: boolean }[]; newest_version: string | null;
   };
   devices: MonitoredDevice[];
   alerts: MonitoredAlert[];
@@ -50,12 +52,12 @@ const matches = (query: string, ...fields: (string | null)[]) => {
 /** The devices table's rows: `owner` is a home id ('' for all). */
 export function filterDevices(
   devices: MonitoredDevice[],
-  o: { filter: DeviceFilter; query: string; owner: string; newest: string | null },
+  o: { filter: DeviceFilter; query: string; owner: string },
 ): MonitoredDevice[] {
   return devices.filter(d => {
     if (o.owner && d.home_id !== o.owner) return false;
     if (o.filter === 'alerts' && !worstSeverity(d.open_alerts)) return false;
-    if (o.filter === 'behind' && (!d.version || !o.newest || d.version === o.newest)) return false;
+    if (o.filter === 'behind' && !d.behind) return false;
     if ((o.filter === 'online' || o.filter === 'offline' || o.filter === 'unknown') && d.status !== o.filter) return false;
     return matches(o.query, d.name, d.owner_name, d.owner_email, d.version, d.model, d.serial, d.id);
   });

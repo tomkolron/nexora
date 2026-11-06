@@ -47,6 +47,8 @@ async fn admins_see_every_homes_devices_and_alerts() {
     assert_eq!(o["summary"]["newest_version"], "1.10.0");
     assert_eq!(o["summary"]["versions"][0]["version"], "1.10.0");
     assert_eq!(o["summary"]["versions"][1]["version"], "1.4.0");
+    assert_eq!(o["summary"]["versions"][0]["newest"], true);
+    assert_eq!(o["summary"]["versions"][1]["newest"], false);
 
     let rows = o["devices"].as_array().unwrap();
     let row = rows.iter().find(|d| d["id"] == porch.as_str()).unwrap();
@@ -55,6 +57,9 @@ async fn admins_see_every_homes_devices_and_alerts() {
     assert_eq!(row["uptime_s"], 7200);
     assert_eq!(row["rssi"], -88);
     assert_eq!(row["open_alerts"]["critical"], 1);
+    assert_eq!(row["behind"], true);
+    let kettle_row = rows.iter().find(|d| d["id"] == kettle.as_str()).unwrap();
+    assert_eq!(kettle_row["behind"], false);
 
     let alert = o["alerts"].as_array().unwrap().iter().find(|i| i["code"] == "weak_signal").unwrap();
     assert_eq!(alert["home_id"], a.id.as_str());
@@ -63,6 +68,7 @@ async fn admins_see_every_homes_devices_and_alerts() {
     let (status, d) = send(&app, "GET", &path, As::Bearer(&admin), None).await;
     assert_eq!(status, 200, "{d}");
     assert_eq!(d["device"]["name"], "Porch");
+    assert_eq!(d["device"]["behind"], true, "the device page knows too");
     assert_eq!(d["events"][0]["kind"], "connect");
     assert_eq!(d["alerts"][0]["code"], "weak_signal");
 
@@ -214,4 +220,23 @@ async fn a_long_line_is_cut() {
     let conn = &mut ctx.conn();
     logs::record(conn, "h", "d", &"é".repeat(5000), chrono::Utc::now().naive_utc()).unwrap();
     assert_eq!(logs::lines(conn, "h", "d", 1).unwrap()[0].text.chars().count(), 1000);
+}
+
+#[actix_web::test]
+async fn build_metadata_doesnt_make_a_device_behind() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let a = ctx.user("alice");
+    let mut ids = Vec::new();
+    for (name, fw) in [("A", "1.10.0"), ("B", "1.10.0+abc"), ("C", "1.10.0-rc1")] {
+        let (_, dev) = send(&app, "POST", "/devices", As::Bearer(&a), Some(&json!({"name": name}))).await;
+        let id = dev["id"].as_str().unwrap().to_string();
+        publish(&ctx, &a, &id, "fw", fw);
+        ids.push(id);
+    }
+    let (_, o) = send(&app, "GET", "/admin/monitoring", As::Bearer(&ctx.app_admin()), None).await;
+    let behind = |id: &str| o["devices"].as_array().unwrap().iter().find(|d| d["id"] == id).unwrap()["behind"].clone();
+    assert_eq!(behind(&ids[0]), false, "{o}");
+    assert_eq!(behind(&ids[1]), false);
+    assert_eq!(behind(&ids[2]), true, "a pre-release is behind its release");
 }

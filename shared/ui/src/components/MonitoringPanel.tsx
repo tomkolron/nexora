@@ -75,7 +75,7 @@ function AlertCounts({ s }: { s: Severities }) {
   );
 }
 
-function VersionCell({ d, newest }: { d: Device; newest: string | null }) {
+function VersionCell({ d }: { d: Device }) {
   if (!d.version) return <span style={{ color: T.faint }}>not reported</span>;
   const updating = ['pending', 'downloading', 'applied'].includes(d.ota_status ?? '');
   const failed = d.ota_status === 'failed' || d.ota_status === 'rolled_back';
@@ -84,7 +84,7 @@ function VersionCell({ d, newest }: { d: Device; newest: string | null }) {
       <span style={mono}>{d.version}</span>
       {updating && <Chip color={T.reconnecting}>updating{d.target_version ? ` → ${d.target_version}` : ''}</Chip>}
       {failed && <Chip color={T.danger}>{d.ota_status === 'rolled_back' ? 'rolled back' : 'update failed'}</Chip>}
-      {!updating && !failed && newest && d.version !== newest && <Chip color={T.warn}>behind</Chip>}
+      {!updating && !failed && d.behind && <Chip color={T.warn}>behind</Chip>}
     </span>
   );
 }
@@ -149,7 +149,8 @@ function DeviceLog({ id, online }: { id: string; online: boolean }) {
     const t = setInterval(read, LOG_POLL_MS);
     return () => { live = false; clearInterval(t); };
   }, [id]);
-  useEffect(() => { box.current?.scrollTo({ top: box.current.scrollHeight }); }, [lines?.length]);
+  const newestLine = lines?.length ? `${lines[lines.length - 1].at}|${lines[lines.length - 1].text}|${lines.length}` : '';
+  useEffect(() => { box.current?.scrollTo({ top: box.current.scrollHeight }); }, [newestLine]);
   const ask = () => {
     setAsked('Asked; the answer shows up here in a few seconds.');
     api.post(`/admin/monitoring/devices/${id}/logs/request`)
@@ -185,8 +186,8 @@ function DeviceLog({ id, online }: { id: string; online: boolean }) {
 
 type Done = { tone: 'info' | 'error'; text: string };
 
-function DeviceSheet({ id, newest, onClose, onChanged }: {
-  id: string | null; newest: string | null; onClose: () => void; onChanged: () => void;
+function DeviceSheet({ id, onClose, onChanged }: {
+  id: string | null; onClose: () => void; onChanged: () => void;
 }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [failed, setFailed] = useState(false);
@@ -259,7 +260,7 @@ function DeviceSheet({ id, newest, onClose, onChanged }: {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))', gap: 12, fontSize: 13 }}>
             {[
               ['Status', <span key="s" style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}><Dot color={STATUS[d.status].color} />{STATUS[d.status].label}</span>],
-              ['Firmware', <VersionCell key="v" d={d} newest={newest} />],
+              ['Firmware', <VersionCell key="v" d={d} />],
               ['Uptime', formatUptime(d.uptime_s)],
               ['Last seen', timeAgo(d.last_seen_at)],
               ['Signal', d.rssi === null ? '—' : `${d.rssi} dBm`],
@@ -328,7 +329,7 @@ function DeviceSheet({ id, newest, onClose, onChanged }: {
             <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 260, overflowY: 'auto', borderRadius: 10, background: T.surface2, padding: '6px 0' }}>
               {detail.events.map((e, i) => (
                 <div key={i} style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '5px 12px', fontSize: 12 }}>
-                  <Dot color={EVENT_COLOR[e.kind]} />
+                  <Dot color={EVENT_COLOR[e.kind] ?? T.faint} />
                   <span style={{ color: T.faint, minWidth: 140 }}>{when(e.created_at)}</span>
                   <span style={{ color: T.text2 }}>{EVENT_LABEL[e.kind] ?? e.kind}{e.detail ? ` · ${e.detail}` : ''}</span>
                 </div>
@@ -377,8 +378,8 @@ export default function MonitoringPanel() {
 
   const newest = data?.summary.newest_version ?? null;
   const devices = useMemo(
-    () => M.filterDevices(data?.devices ?? [], { filter, query, owner, newest }),
-    [data, filter, query, owner, newest],
+    () => M.filterDevices(data?.devices ?? [], { filter, query, owner }),
+    [data, filter, query, owner],
   );
   const alerts = useMemo(() => M.filterAlerts(data?.alerts ?? [], { query, owner }), [data, query, owner]);
   const owners = useMemo(() => M.ownerOptions(data?.devices ?? []), [data]);
@@ -435,7 +436,7 @@ export default function MonitoringPanel() {
             <span style={{ height: 10, borderRadius: 999, background: T.surface2, overflow: 'hidden' }}>
               <span style={{
                 display: 'block', height: '100%', borderRadius: 999, width: `${(v.devices / maxVersion) * 100}%`,
-                background: v.version === newest ? T.accent : v.version ? T.warn : T.faint,
+                background: v.newest ? T.accent : v.version ? T.warn : T.faint,
               }} />
             </span>
             <span style={{ color: T.muted, textAlign: 'right' }}>{v.devices} {v.devices === 1 ? 'device' : 'devices'}</span>
@@ -501,7 +502,7 @@ export default function MonitoringPanel() {
                       <div style={{ display: 'flex', gap: 6, alignItems: 'center', whiteSpace: 'nowrap' }}><Dot color={STATUS[d.status].color} />{STATUS[d.status].label}</div>
                       <div style={{ color: T.faint, fontSize: 12 }}>{d.status === 'online' ? `seen ${timeAgo(d.last_seen_at)}` : d.status_changed_at ? `since ${timeAgo(d.status_changed_at)}` : ''}</div>
                     </td>
-                    <td style={td}><VersionCell d={d} newest={newest} /></td>
+                    <td style={td}><VersionCell d={d} /></td>
                     <td style={{ ...td, whiteSpace: 'nowrap' }}>
                       <div>{d.status === 'online' ? formatUptime(d.uptime_s) : '—'}</div>
                       {d.reset_reason && <div style={{ color: T.faint, fontSize: 12 }}>{d.reset_reason}</div>}
@@ -551,7 +552,7 @@ export default function MonitoringPanel() {
         </div>
       )}
 
-      <DeviceSheet id={open} newest={newest} onClose={() => setOpen(null)} onChanged={load} />
+      <DeviceSheet id={open} onClose={() => setOpen(null)} onChanged={load} />
     </div>
   );
 }
