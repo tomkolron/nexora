@@ -62,9 +62,18 @@ async fn request_pin<R: Runtime>(app: AppHandle<R>) -> Result<serde_json::Value,
     call(&app, "requestPin", serde_json::json!({}))
 }
 
+/// Has the widget re-read its lights from the cloud after `delay_ms`: the app
+/// calls it when it goes to the background, so a light switched in the app
+/// shows its new state on the widget. (The delay lets the device report the
+/// change to the server first.)
+#[tauri::command]
+async fn refresh<R: Runtime>(app: AppHandle<R>, delay_ms: Option<u64>) -> Result<(), String> {
+    run(&app, "refresh", serde_json::json!({ "delayMs": delay_ms.unwrap_or(0) }))
+}
+
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("nexora-widget")
-        .invoke_handler(tauri::generate_handler![configure, clear, status, request_pin])
+        .invoke_handler(tauri::generate_handler![configure, clear, status, request_pin, refresh])
         .setup(|_app, _api| {
             #[cfg(target_os = "android")]
             {

@@ -6,6 +6,8 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.widget.RemoteViews
 import java.util.Collections
@@ -82,6 +84,19 @@ class LightsWidget : AppWidgetProvider() {
         private val ROWS = intArrayOf(
             R.id.nexora_widget_row0, R.id.nexora_widget_row1, R.id.nexora_widget_row2, R.id.nexora_widget_row3,
         )
+
+        /**
+         * Re-reads the cloud after `delayMs`, unless nothing is placed. The app
+         * calls it on going to the background: the widget otherwise kept the
+         * state from its last refresh, so a light switched in the app still
+         * showed its old state.
+         */
+        fun refreshLater(ctx: Context, delayMs: Long) {
+            val app = ctx.applicationContext
+            val mgr = AppWidgetManager.getInstance(app)
+            if (mgr.getAppWidgetIds(ComponentName(app, LightsWidget::class.java)).isEmpty()) return
+            Handler(Looper.getMainLooper()).postDelayed({ worker.execute { refreshNow(app) } }, delayMs)
+        }
 
         /** Re-reads the cloud in the background (the plugin calls this after a change). */
         fun refresh(ctx: Context) {
