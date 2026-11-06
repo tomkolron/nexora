@@ -98,8 +98,13 @@ A window edge in "Only if" can be a sun event too: `"sunset"`,
   again; changing it reschedules them, as a timezone change does.
 - **Polar days.** A day with no such event (midnight sun, polar night, or
   white nights for dawn/dusk) is skipped: the timer moves to the next day it
-  happens, up to a year ahead. A sun window edge that doesn't happen today
-  makes the window not match.
+  happens, up to a year ahead. In a window, an event that doesn't happen
+  today is treated as already past or not coming, whichever fits: "after
+  dark" (sunset → sunrise) holds all day in the polar night and never under
+  the midnight sun.
+- The sun times for a date are those of the solar day whose noon falls on
+  that local date, so zones far from their longitude (Samoa, Kiribati) get
+  the right day.
 - Both edges of a sun window are placed using the sun times of the current
   local date. For a window that wraps midnight, one edge therefore comes from
   the neighbouring day's sun times, which differ by a minute or so at most.

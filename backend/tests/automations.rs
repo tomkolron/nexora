@@ -673,4 +673,19 @@ async fn sun_rules_need_a_shared_location_and_follow_it() {
     assert_eq!(next_fire(&ctx, &h.user, id), None);
     send(&app, "PUT", "/automations/settings", who, Some(&json!({ "location": { "lat": 38.9, "lng": -77.0 } }))).await;
     assert!(next_fire(&ctx, &h.user, id).is_some());
+
+    // An arrive rule with an "after dark" window can't be switched back on
+    // while the location is gone: it could never match.
+    let dark = create(&app, &h, json!({
+        "trigger": { "type": "arrive", "who": { "kind": "anyone" } },
+        "condition": { "window": { "from": "sunset", "to": "sunrise" } },
+        "actions": porch_on(&h),
+    }))
+    .await;
+    let dark_id = dark["id"].as_str().unwrap();
+    let enabled = format!("/automations/{dark_id}/enabled");
+    send(&app, "PUT", &enabled, who, Some(&json!({ "enabled": false }))).await;
+    send(&app, "PUT", "/automations/settings", who, Some(&json!({ "location": null }))).await;
+    let (status, _) = send(&app, "PUT", &enabled, who, Some(&json!({ "enabled": true }))).await;
+    assert_eq!(status, 400);
 }

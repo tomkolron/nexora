@@ -90,6 +90,7 @@ export default function AutomationsView() {
   const status = (a: Automation): { head: string; color: string; tail: string } => {
     const last = a.last_fired_at ? ` · last ran ${describeInstant(a.last_fired_at, undefined, false, tz)}` : '';
     if (!a.enabled) return { head: 'Paused', color: C.muted, tail: last };
+    if (settings && !settings.location && usesSun(a)) return { head: 'Needs location', color: C.warn, tail: ' · share it below to follow the sun' };
     if (a.next_fire_at) return { head: 'Armed', color: C.on, tail: ` · next ${describeInstant(a.next_fire_at, undefined, false, tz)}` };
     if (!isTimer(a)) return { head: 'Armed', color: C.on, tail: last };
     return { head: 'Not scheduled', color: C.warn, tail: '' };

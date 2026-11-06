@@ -6,7 +6,7 @@
 import { useState } from 'react';
 import { MapPin } from 'lucide-react';
 import {
-  apiError, AutomationSettings, describeInstant, forgetLocation, shareLocation,
+  apiError, AutomationSettings, forgetLocation, formatClock, hhmmOf, shareLocation,
 } from '../lib/automations';
 import { Button, C, Note } from './AutomationUI';
 
@@ -34,7 +34,9 @@ export default function SunLocation({ settings, canEdit, compact }: {
     setBusy(false);
   };
 
-  const at = (t: string | null | undefined) => (t ? describeInstant(t, undefined, undefined, tz).replace(/^today at /, '') : '—');
+  // Just the clock time in the home's zone: dusk after midnight (far north
+  // in summer) still belongs to today's row, so no "tomorrow at".
+  const at = (t: string | null | undefined) => (t ? formatClock(hhmmOf(new Date(t), tz)) : '—');
 
   return (
     <div style={{

@@ -260,6 +260,15 @@ impl Automation {
     }
 }
 
+/// Whether a rule needs the home's location: a sun trigger or a sun-relative
+/// "only if" window.
+pub fn uses_sun(trigger: &Trigger, condition: &Condition) -> bool {
+    use super::schedule::{Edge, parse_edge};
+    let sun_edge = |s: &str| matches!(parse_edge(s), Some(Edge::Sun(..)));
+    matches!(trigger, Trigger::Sun { .. })
+        || condition.window.as_ref().is_some_and(|w| sun_edge(&w.from) || sun_edge(&w.to))
+}
+
 /// Create / replace body.
 #[derive(Deserialize, Clone, Debug)]
 pub struct AutomationInput {
@@ -327,7 +336,7 @@ impl AutomationInput {
         }
         if let Some(w) = &self.condition.window {
             if parse_edge(&w.from).is_none() || parse_edge(&w.to).is_none() {
-                return Err("time window must be HH:MM–HH:MM".into());
+                return Err("each end of the time window must be HH:MM, or dawn, sunrise, sunset or dusk shifted by at most 3 hours".into());
             }
         }
         if let Some(days) = &self.condition.days {
@@ -338,13 +347,9 @@ impl AutomationInput {
         Ok(())
     }
 
-    /// Whether this automation needs the home's location: a sun trigger or a
-    /// sun-relative "only if" window.
+    /// Whether this automation needs the home's location.
     pub fn uses_sun(&self) -> bool {
-        use super::schedule::{Edge, parse_edge};
-        let sun_edge = |s: &str| matches!(parse_edge(s), Some(Edge::Sun(..)));
-        matches!(self.trigger, Trigger::Sun { .. })
-            || self.condition.window.as_ref().is_some_and(|w| sun_edge(&w.from) || sun_edge(&w.to))
+        uses_sun(&self.trigger, &self.condition)
     }
 
     /// Person ids this automation refers to.

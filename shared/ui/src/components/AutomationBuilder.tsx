@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Automation, AutomationInput, Condition, createAutomation, describeAutomation, describeInstant, describeSun,
-  draftError, EVERY_DAY, apiError, hhmmOf, nextLocalTime, parseEdge, Person, Power, SUN_EVENTS, SunEvent, sunEdge,
+  describeWindow, draftError, EVERY_DAY, apiError, hhmmOf, nextLocalTime, parseEdge, Person, Power, SUN_EVENTS, SunEvent, sunEdge,
   SwitchTarget, targetKey, Trigger, updateAutomation, useAutomationSettings, usesSun, WEEKDAYS, WEEKEND,
 } from '../lib/automations';
 import { Button, C, Choice, DayPicker, Label, Note, Sheet, Step, TextInput, TimeInput } from './AutomationUI';
@@ -37,7 +37,8 @@ function EdgeInput({ value, onChange, label }: { value: string; onChange: (v: st
       <select
         aria-label={`${label}: time or sun`}
         value={e.sun ?? 'time'}
-        onChange={ev => onChange(ev.target.value === 'time' ? '18:00' : sunEdge(ev.target.value as SunEvent))}
+        // Switching between sun events keeps the edge's offset ("sunset+30" → "dusk+30").
+        onChange={ev => onChange(ev.target.value === 'time' ? '18:00' : sunEdge(ev.target.value as SunEvent, e.offset))}
         style={selectStyle}
       >
         <option value="time">Time</option>
@@ -209,7 +210,7 @@ export default function AutomationBuilder({
   // What the collapsed "Conditions and name" section currently holds.
   const conditionSummary = (presenceKind
     ? [
-        draft.windowMode === 'any' ? 'Any time' : draft.windowMode === 'dark' ? 'After dark' : draft.windowMode === 'after' ? `After ${draft.from}` : draft.windowMode === 'before' ? `Before ${draft.to}` : `${draft.from}–${draft.to}`,
+        input.condition.window ? describeWindow(input.condition.window).replace(/^./, c => c.toUpperCase()) : 'Any time',
         draft.onlySomeDays ? 'some days' : 'every day',
       ]
     : [draft.presence === 'any' ? 'Whoever is home' : draft.presence === 'someone_home' ? 'Only if someone is home' : 'Only if nobody is home']

@@ -472,20 +472,20 @@ export function describeSun(event: SunEvent, offset: number): string {
   return `${amount} ${offset < 0 ? 'before' : 'after'} ${SUN_WORD[event]}`;
 }
 
+/** "Every day" / "Weekdays" / "Mon and Wed": the start of a recurring rule's sentence. */
+function leadFor(days: number[]): string {
+  const d = describeDays(days);
+  return d === 'every day' ? 'Every day' : d.replace(/^on /, '').replace(/^./, c => c.toUpperCase());
+}
+
 export function describeTrigger(t: Trigger, people: Person[], now: Date = new Date(), hour12?: boolean, tz?: string): string {
   switch (t.type) {
     case 'once':
       return `Once, ${describeInstant(t.at, now, hour12, tz)}`;
-    case 'weekly': {
-      const days = describeDays(t.days);
-      const lead = days === 'every day' ? 'Every day' : days.replace(/^on /, '').replace(/^./, c => c.toUpperCase());
-      return `${lead} at ${formatClock(t.time, hour12)}`;
-    }
-    case 'sun': {
-      const days = describeDays(t.days);
-      const lead = days === 'every day' ? 'Every day' : days.replace(/^on /, '').replace(/^./, c => c.toUpperCase());
-      return `${lead} at ${describeSun(t.event, t.offset_min)}`;
-    }
+    case 'weekly':
+      return `${leadFor(t.days)} at ${formatClock(t.time, hour12)}`;
+    case 'sun':
+      return `${leadFor(t.days)} at ${describeSun(t.event, t.offset_min)}`;
     case 'arrive':
       if (t.who.kind === 'anyone') return 'When anyone arrives home';
       if (t.who.kind === 'everyone') return 'When the first person arrives home';

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::db::{self, AutomationFields};
 use super::engine::{publish_scanner_config, request_sweep, reschedule_user};
 use super::execute::{run_actions, target_ok};
-use super::models::{Action, Automation, AutomationInput, AutomationRow, PersonOut, Target, Trigger};
+use super::models::{Action, Automation, AutomationInput, AutomationRow, PersonOut, Target, Trigger, uses_sun};
 use super::presence::{clamp_away_minutes, is_private_mac, normalize_mac};
 use super::schedule::next_fire;
 use super::sun::{Geo, SunEvent, round_coord, sun_time};
@@ -217,6 +217,9 @@ pub async fn set_automation_enabled_api(
             Ok(p) => p,
             Err(e) => return internal(e),
         };
+        if geo.is_none() && uses_sun(&a.trigger, &a.condition) {
+            return bad("share the home's location to use sunrise and sunset");
+        }
         let next = next_fire(&a.trigger, Utc::now(), &tz, geo);
         if next.is_none() && matches!(a.trigger, Trigger::Sun { .. }) {
             return bad("share the home's location to use sunrise and sunset");
@@ -315,7 +318,7 @@ fn sun_today(s: &super::models::SettingsRow) -> Option<Value> {
     let geo = s.geo()?;
     let tz = super::schedule::parse_tz(s.timezone.as_deref().unwrap_or("UTC"));
     let date = Utc::now().with_timezone(&tz).date_naive();
-    let at = |e| sun_time(e, date, geo);
+    let at = |e| sun_time(e, date, geo, &tz);
     Some(json!({
         "date": date.to_string(),
         "dawn": at(SunEvent::Dawn),
@@ -387,29 +390,27 @@ pub async fn put_settings_api(
                 out
             }
         };
-        let mut place_changed = current.as_ref().and_then(|s| s.timezone.clone()) != tz;
-        if let Some(loc) = body.location {
-            let geo = match loc {
-                Some(l) if l.lat.is_finite() && l.lng.is_finite() && l.lat.abs() <= 90.0 && l.lng.abs() <= 180.0 => {
-                    Some(Geo { lat: round_coord(l.lat), lng: round_coord(l.lng) })
-                }
-                Some(_) => return bad("that location is out of range"),
-                None => None,
-            };
-            if current.as_ref().and_then(|s| s.geo()) != geo {
-                if let Err(e) = db::set_location(conn, &home.home_id, geo) {
-                    return internal(e);
-                }
-                place_changed = true;
+        let old_geo = current.as_ref().and_then(|s| s.geo());
+        let geo = match body.location {
+            None => old_geo,
+            Some(Some(l)) if l.lat.is_finite() && l.lng.is_finite() && l.lat.abs() <= 90.0 && l.lng.abs() <= 180.0 => {
+                Some(Geo { lat: round_coord(l.lat), lng: round_coord(l.lng) })
             }
-        }
-        if let Err(e) = db::upsert_settings(conn, &home.home_id, tz.as_deref(), away, &serde_json::to_string(&new_ids).unwrap_or_default()) {
+            Some(Some(_)) => return bad("that location is out of range"),
+            Some(None) => None,
+        };
+        let place_changed = current.as_ref().and_then(|s| s.timezone.clone()) != tz || old_geo != geo;
+        // One transaction: a failed reschedule must not leave a new zone or
+        // location stored with timers still set for the old one.
+        let saved = conn.immediate_transaction(|conn| {
+            db::upsert_settings(conn, &home.home_id, tz.as_deref(), geo, away, &serde_json::to_string(&new_ids).unwrap_or_default())?;
+            if place_changed {
+                reschedule_user(conn, &home.home_id, Utc::now())?;
+            }
+            Ok::<_, diesel::result::Error>(())
+        });
+        if let Err(e) = saved {
             return internal(e);
-        }
-        if place_changed {
-            if let Err(e) = reschedule_user(conn, &home.home_id, Utc::now()) {
-                return internal(e);
-            }
         }
         let started: Vec<String> = new_ids.iter().filter(|i| !old_ids.contains(i)).cloned().collect();
         let stopped: Vec<String> = old_ids.iter().filter(|i| !new_ids.contains(i)).cloned().collect();

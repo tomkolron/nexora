@@ -167,31 +167,11 @@ pub fn user_place(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<(ch
     Ok((tz, s.as_ref().and_then(|s| s.geo())))
 }
 
-/// Set or clear the home's location (already rounded).
-pub fn set_location(conn: &mut SqliteConnection, user_id: &str, geo: Option<Geo>) -> QueryResult<usize> {
-    let now = Utc::now().naive_utc();
-    let (lat, lng) = (geo.map(|g| g.lat), geo.map(|g| g.lng));
-    diesel::insert_into(automation_settings::table)
-        .values((
-            automation_settings::user_id.eq(user_id),
-            automation_settings::latitude.eq(lat),
-            automation_settings::longitude.eq(lng),
-            automation_settings::updated_at.eq(now),
-        ))
-        .on_conflict(automation_settings::user_id)
-        .do_update()
-        .set((
-            automation_settings::latitude.eq(lat),
-            automation_settings::longitude.eq(lng),
-            automation_settings::updated_at.eq(now),
-        ))
-        .execute(conn)
-}
-
 pub fn upsert_settings(
     conn: &mut SqliteConnection,
     user_id: &str,
     timezone: Option<&str>,
+    geo: Option<Geo>,
     away_after_minutes: i32,
     scanner_device_ids: &str,
 ) -> QueryResult<usize> {
@@ -200,6 +180,8 @@ pub fn upsert_settings(
         .values((
             automation_settings::user_id.eq(user_id),
             automation_settings::timezone.eq(timezone),
+            automation_settings::latitude.eq(geo.map(|g| g.lat)),
+            automation_settings::longitude.eq(geo.map(|g| g.lng)),
             automation_settings::away_after_minutes.eq(away_after_minutes),
             automation_settings::scanner_device_ids.eq(scanner_device_ids),
             automation_settings::updated_at.eq(now),
@@ -208,6 +190,8 @@ pub fn upsert_settings(
         .do_update()
         .set((
             automation_settings::timezone.eq(timezone),
+            automation_settings::latitude.eq(geo.map(|g| g.lat)),
+            automation_settings::longitude.eq(geo.map(|g| g.lng)),
             automation_settings::away_after_minutes.eq(away_after_minutes),
             automation_settings::scanner_device_ids.eq(scanner_device_ids),
             automation_settings::updated_at.eq(now),

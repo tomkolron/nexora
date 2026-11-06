@@ -2,11 +2,11 @@
 //! "only if" condition holds right now. Pure functions over explicit instants
 //! and timezones so every edge (DST, midnight-wrapping windows) is testable.
 
-use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 
 use super::models::{Condition, PresenceCondition, TimeWindow, Trigger};
-use super::sun::{Geo, SunEvent, sun_time};
+use super::sun::{Geo, Sun, SunEvent, sun_event, sun_time};
 
 /// A due timer found later than this is skipped instead of run: after a long
 /// backend outage, "turn the porch light on at 18:00" should not happen at
@@ -57,15 +57,28 @@ pub fn parse_edge(s: &str) -> Option<Edge> {
     (offset.abs() <= MAX_SUN_OFFSET_MIN).then_some(Edge::Sun(event, offset))
 }
 
-/// The local time of day an edge falls on, on local date `date`. None for a
-/// sun edge without a location or on a day the event doesn't happen.
-fn resolve_edge(edge: Edge, date: NaiveDate, tz: &Tz, geo: Option<Geo>) -> Option<NaiveTime> {
+/// Minutes in a day; as a window edge, "not today".
+const DAY_MIN: u32 = 24 * 60;
+
+fn minute_of(t: NaiveTime) -> u32 {
+    t.hour() * 60 + t.minute()
+}
+
+/// The local minute of the day an edge falls on, on local date `date`. None
+/// for a sun edge without a location. A sun event that doesn't happen that
+/// day is placed where it leaves the window making sense: with the sun up all
+/// day (midnight sun) a morning event has "already happened" (0) and an
+/// evening one "never comes" ([`DAY_MIN`]); with it down all day (polar
+/// night) the other way round. So "sunset → sunrise" (after dark) holds all
+/// day in the polar night and never under the midnight sun.
+fn resolve_edge(edge: Edge, date: NaiveDate, tz: &Tz, geo: Option<Geo>) -> Option<u32> {
     match edge {
-        Edge::Clock(t) => Some(t),
-        Edge::Sun(event, offset) => {
-            let at = sun_time(event, date, geo?)? + Duration::minutes(offset.into());
-            Some(at.with_timezone(tz).time())
-        }
+        Edge::Clock(t) => Some(minute_of(t)),
+        Edge::Sun(event, offset) => Some(match sun_event(event, date, geo?, tz) {
+            Sun::At(at) => minute_of((at + Duration::minutes(offset.into())).with_timezone(tz).time()),
+            Sun::AlwaysAbove => if event.morning() { 0 } else { DAY_MIN },
+            Sun::AlwaysBelow => if event.morning() { DAY_MIN } else { 0 },
+        }),
     }
 }
 
@@ -79,7 +92,7 @@ pub fn next_sun(after: DateTime<Utc>, tz: &Tz, geo: Geo, event: SunEvent, offset
         if !days.contains(&(date.weekday().num_days_from_monday() as u8)) {
             return None;
         }
-        let at = sun_time(event, date, geo)? + Duration::minutes(offset_min.into());
+        let at = sun_time(event, date, geo, tz)? + Duration::minutes(offset_min.into());
         (at > after).then_some(at)
     })
 }
@@ -149,28 +162,45 @@ pub fn in_window(t: NaiveTime, from: NaiveTime, to: NaiveTime) -> bool {
     }
 }
 
-/// The window's edges as local times of day on `date`. None when an edge
-/// can't be placed (malformed, or a sun edge with no location or no such
-/// event that day): the window then doesn't hold, rather than silently
-/// turning into "any time".
-fn window_bounds(w: &TimeWindow, date: NaiveDate, tz: &Tz, geo: Option<Geo>) -> Option<(NaiveTime, NaiveTime)> {
-    let from = resolve_edge(parse_edge(&w.from)?, date, tz, geo)?;
-    let to = resolve_edge(parse_edge(&w.to)?, date, tz, geo)?;
-    Some((from, to))
+/// The window's edges as local minutes of the day on `date`, and whether it
+/// is "all day" (both edges the same). None when an edge can't be placed
+/// (malformed, or a sun edge with no location): the window then doesn't
+/// hold, rather than silently turning into "any time".
+fn window_bounds(w: &TimeWindow, date: NaiveDate, tz: &Tz, geo: Option<Geo>) -> Option<(u32, u32, bool)> {
+    let (from, to) = (parse_edge(&w.from)?, parse_edge(&w.to)?);
+    Some((resolve_edge(from, date, tz, geo)?, resolve_edge(to, date, tz, geo)?, from == to))
+}
+
+/// [`in_window`] over minutes of the day, where a `from` of [`DAY_MIN`] (a
+/// sun event that doesn't come today) never opens, and equal edges that
+/// aren't the same edge (sunrise and 00:00 under the midnight sun) are empty.
+fn in_minutes(t: u32, from: u32, to: u32, all_day: bool) -> bool {
+    if all_day {
+        true
+    } else if from >= DAY_MIN {
+        false
+    } else if from < to {
+        from <= t && t < to
+    } else if from > to {
+        t >= from || t < to
+    } else {
+        false
+    }
 }
 
 /// Whether every set part of `cond` holds at `now`. `someone_home` is the
 /// household state *after* any presence change that triggered this check.
-/// Sun edges are placed on today's sun times (a minute or so off yesterday's
-/// for the part of a "sunset → sunrise" window after midnight).
+/// Sun edges are placed on the current local date's sun times, so for a
+/// window that wraps midnight one edge comes from the neighbouring day's
+/// (a minute or so off).
 pub fn condition_holds(cond: &Condition, now: DateTime<Utc>, tz: &Tz, geo: Option<Geo>, someone_home: bool) -> bool {
     let local = now.with_timezone(tz);
     let mut bounds = None;
     if let Some(w) = &cond.window {
-        let Some((from, to)) = window_bounds(w, local.date_naive(), tz, geo) else {
+        let Some((from, to, all_day)) = window_bounds(w, local.date_naive(), tz, geo) else {
             return false;
         };
-        if !in_window(local.time(), from, to) {
+        if !in_minutes(minute_of(local.time()), from, to, all_day) {
             return false;
         }
         bounds = Some((from, to));
@@ -180,7 +210,7 @@ pub fn condition_holds(cond: &Condition, now: DateTime<Utc>, tz: &Tz, geo: Optio
         // "Fridays 22:00–02:00" includes 01:00 on Saturday morning.
         let mut day = local.date_naive();
         if let Some((from, to)) = bounds {
-            if from > to && local.time() < to {
+            if from > to && from < DAY_MIN && minute_of(local.time()) < to {
                 day = day.pred_opt().unwrap_or(day);
             }
         }
@@ -418,5 +448,38 @@ mod tests {
         };
         assert!(condition_holds(&evening, utc("2026-06-22T01:30:00Z"), &ny, Some(DC), true)); // 21:30
         assert!(!condition_holds(&evening, utc("2026-06-22T03:30:00Z"), &ny, Some(DC), true)); // 23:30
+    }
+
+    #[test]
+    fn after_dark_holds_all_day_in_the_polar_night_and_never_under_the_midnight_sun() {
+        let tromso = Geo { lat: 69.6, lng: 19.0 };
+        let oslo = Tz::Europe__Oslo;
+        let dark = Condition {
+            window: Some(TimeWindow { from: "sunset".into(), to: "sunrise".into() }),
+            ..Default::default()
+        };
+        let daylight = Condition {
+            window: Some(TimeWindow { from: "sunrise".into(), to: "sunset".into() }),
+            ..Default::default()
+        };
+        // Midday on 21 December: polar night.
+        assert!(condition_holds(&dark, utc("2026-12-21T11:00:00Z"), &oslo, Some(tromso), true));
+        assert!(!condition_holds(&daylight, utc("2026-12-21T11:00:00Z"), &oslo, Some(tromso), true));
+        // Midnight on 21 June: midnight sun.
+        assert!(!condition_holds(&dark, utc("2026-06-20T22:30:00Z"), &oslo, Some(tromso), true));
+        assert!(condition_holds(&daylight, utc("2026-06-20T22:30:00Z"), &oslo, Some(tromso), true));
+        // "Sunset until 23:00" never opens on a day the sun doesn't set,
+        // "midnight until sunrise" is empty on a day it doesn't rise… or set.
+        let evening = Condition {
+            window: Some(TimeWindow { from: "sunset".into(), to: "23:00".into() }),
+            ..Default::default()
+        };
+        assert!(!condition_holds(&evening, utc("2026-06-21T18:00:00Z"), &oslo, Some(tromso), true));
+        let early = Condition {
+            window: Some(TimeWindow { from: "00:00".into(), to: "sunrise".into() }),
+            ..Default::default()
+        };
+        assert!(!condition_holds(&early, utc("2026-06-20T23:30:00Z"), &oslo, Some(tromso), true));
+        assert!(condition_holds(&early, utc("2026-12-21T11:00:00Z"), &oslo, Some(tromso), true));
     }
 }
