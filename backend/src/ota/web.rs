@@ -296,34 +296,114 @@ pub async fn start_build(
     body: BuildBody,
 ) -> HttpResponse {
     let conn = &mut db_conn!(pool);
-    let device = match get_managed_device(conn, &device_id, &home_id) {
+    match update_device(conn, mqtt.get_ref(), &home_id, &device_id, body.deploy).await {
+        Ok(d) => HttpResponse::Ok().json(json!({
+            "build_id": d.build_id,
+            "status": "building",
+            "settingsOnly": d.settings_only,
+        })),
+        Err(e) => e.response(),
+    }
+}
+
+/// What `update_device` sent.
+#[derive(Debug, Clone)]
+pub struct Delivery {
+    pub build_id: String,
+    pub version: String,
+    /// The device already runs this release: only its settings went.
+    pub settings_only: bool,
+    /// Sent now, rather than waiting for it to come online (ota::auto).
+    pub deployed: bool,
+}
+
+/// Why `update_device` sent nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UpdateError {
+    NotFound,
+    /// This server's devices use another broker, which the standard firmware
+    /// doesn't trust.
+    WrongBroker,
+    /// No generic image for the device's board in this release.
+    Unsupported { board: String, label: String },
+    BadSettings(String),
+    /// An update or build is already on its way ("building" / "deploying").
+    Busy(String),
+    Settings,
+    Internal,
+}
+
+impl UpdateError {
+    pub fn response(&self) -> HttpResponse {
+        match self {
+            Self::NotFound => HttpResponse::NotFound().json(json!({"error": "device not found"})),
+            Self::WrongBroker => HttpResponse::Conflict().json(json!({
+                "error": "this server's devices use another broker, which the standard firmware doesn't trust"
+            })),
+            Self::Unsupported { board, label } => HttpResponse::BadRequest().json(json!({
+                "error": format!("{label} boards aren't supported yet"),
+                "unsupported_board": board,
+            })),
+            Self::BadSettings(e) => HttpResponse::BadRequest().json(json!({ "error": e })),
+            Self::Busy(phase) => {
+                let error = if phase == "building" {
+                    "a build is already running for this device"
+                } else {
+                    "this device is being updated"
+                };
+                HttpResponse::Conflict().json(json!({ "error": error, "phase": phase }))
+            }
+            Self::Settings => HttpResponse::InternalServerError().json(json!({ "error": "could not send the settings" })),
+            Self::Internal => HttpResponse::InternalServerError().finish(),
+        }
+    }
+}
+
+impl std::fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => write!(f, "device not found"),
+            Self::WrongBroker => write!(f, "this server's devices use another broker"),
+            Self::Unsupported { label, .. } => write!(f, "{label} boards aren't supported yet"),
+            Self::BadSettings(e) => write!(f, "{e}"),
+            Self::Busy(phase) => write!(f, "busy ({phase})"),
+            Self::Settings => write!(f, "could not send the settings"),
+            Self::Internal => write!(f, "internal error"),
+        }
+    }
+}
+
+/// `start_build` without HTTP: also what fleet rollouts (ota::rollouts) call.
+pub async fn update_device(
+    conn: &mut diesel::SqliteConnection,
+    mqtt: &AsyncClient,
+    home_id: &str,
+    device_id: &str,
+    deploy: bool,
+) -> Result<Delivery, UpdateError> {
+    let device = match get_managed_device(conn, device_id, home_id) {
         Ok(Some(d)) => d,
-        Ok(None) => return HttpResponse::NotFound().json(json!({"error": "device not found"})),
+        Ok(None) => return Err(UpdateError::NotFound),
         Err(e) => {
             log::error!("{e}");
-            return HttpResponse::InternalServerError().finish();
+            return Err(UpdateError::Internal);
         }
     };
-    let components = device_components(conn, &device, &device_id, &home_id);
-    let login = login_or_blank(conn, &home_id, &device_id);
-    let unit = unit_or_none(conn, &device_id);
+    let components = device_components(conn, &device, device_id, home_id);
+    let login = login_or_blank(conn, home_id, device_id);
+    let unit = unit_or_none(conn, device_id);
     let cfg = build_config_json(&login, unit.as_ref(), &device, &components, "", "", "0.0.0");
-    let board_id = device_board(conn, &device_id);
+    let board_id = device_board(conn, device_id);
 
     if !generic_fits_server() {
-        return HttpResponse::Conflict().json(json!({
-            "error": "this server's devices use another broker, which the standard firmware doesn't trust"
-        }));
+        return Err(UpdateError::WrongBroker);
     }
     let Some(image) = super::release::for_board(&board_id) else {
         let label = boards::resolve(Some(&board_id)).label.clone();
         log::info!("[ota] update device={device_id}: no generic image for board {board_id}");
-        return HttpResponse::BadRequest().json(json!({
-            "error": format!("{label} boards aren't supported yet"),
-            "unsupported_board": board_id,
-        }));
+        return Err(UpdateError::Unsupported { board: board_id, label });
     };
-    deliver_generic(conn, mqtt.get_ref(), &home_id, &device_id, &board_id, &cfg, image, body.deploy).await
+    deliver_generic(conn, mqtt, home_id, device_id, &board_id, &cfg, image, deploy).await
 }
 
 /// Whether this server's devices can run the generic image. It trusts only
@@ -334,9 +414,9 @@ fn generic_fits_server() -> bool {
 }
 
 /// Updates a device without compiling: sends its settings, and the current
-/// generic image for its board if it isn't already running it. The response
-/// and the `builds/<id>` message are the same a compile gives, so clients
-/// follow it the same way; `settingsOnly` says no firmware was sent.
+/// generic image for its board if it isn't already running it. The
+/// `builds/<id>` message is the same a compile gives, so clients follow it the
+/// same way; `settingsOnly` says no firmware was sent.
 #[allow(clippy::too_many_arguments)]
 async fn deliver_generic(
     conn: &mut diesel::SqliteConnection,
@@ -347,10 +427,10 @@ async fn deliver_generic(
     cfg: &Value,
     image: super::release::ReleaseImage,
     deploy: bool,
-) -> HttpResponse {
+) -> Result<Delivery, UpdateError> {
     let doc = super::settings::document(cfg);
     if let Err(e) = super::settings::payload(&doc) {
-        return HttpResponse::BadRequest().json(json!({ "error": e }));
+        return Err(UpdateError::BadSettings(e.to_string()));
     }
     let current = db::get_device_firmware(conn, device_id)
         .ok()
@@ -375,17 +455,10 @@ async fn deliver_generic(
     });
     let build = match claimed {
         Ok(Ok(b)) => b,
-        Ok(Err(phase)) => {
-            let error = if phase == "building" {
-                "a build is already running for this device"
-            } else {
-                "this device is being updated"
-            };
-            return HttpResponse::Conflict().json(json!({ "error": error, "phase": phase }));
-        }
+        Ok(Err(phase)) => return Err(UpdateError::Busy(phase.to_string())),
         Err(e) => {
             log::error!("[ota] generic build row device={device_id}: {e}");
-            return HttpResponse::InternalServerError().finish();
+            return Err(UpdateError::Internal);
         }
     };
 
@@ -395,7 +468,7 @@ async fn deliver_generic(
         Ok(r) => r,
         Err(e) => {
             log::error!("[ota] settings publish device={device_id}: {e}");
-            return HttpResponse::InternalServerError().json(json!({ "error": "could not send the settings" }));
+            return Err(UpdateError::Settings);
         }
     };
 
@@ -424,7 +497,7 @@ async fn deliver_generic(
         }
     );
 
-    // A settings-only update has no build row; the id only pairs this
+    // A settings-only update has no build row; the id only pairs the caller's
     // response with its message.
     let build_id = build.as_ref().map_or_else(|| uuid::Uuid::new_v4().to_string(), |b| b.id.clone());
     let message = json!({
@@ -440,11 +513,7 @@ async fn deliver_generic(
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         mqtt.publish(&topic, QoS::AtMostOnce, false, message.to_string().into_bytes()).await.ok();
     });
-    HttpResponse::Ok().json(json!({
-        "build_id": build_id,
-        "status": "building",
-        "settingsOnly": build.is_none(),
-    }))
+    Ok(Delivery { build_id, version: image.version, settings_only: build.is_none(), deployed })
 }
 
 /// A build's version when the caller doesn't give one: the UTC time it was

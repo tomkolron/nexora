@@ -181,6 +181,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
 
     // Home health: ping quiet devices, detect outages, diagnose (every minute).
     crate::health::start(pool.clone(), mqtt_client.clone());
+    crate::ota::rollouts::start(pool.clone(), mqtt_client.clone());
 
     let mqtt_data = web::Data::new(mqtt_client);
 
@@ -304,6 +305,12 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         .route("/admin/firmware", web::post().to(crate::products::admin::request_firmware))
         .route("/admin/firmware/{id}", web::get().to(crate::products::admin::firmware_status))
         .route("/admin/firmware/{id}/{part}", web::get().to(crate::products::admin::firmware_part))
+        // Fleet rollouts of the firmware release (app admins only)
+        .route("/admin/rollouts", web::get().to(crate::ota::rollouts::list_api))
+        .route("/admin/rollouts", web::post().to(crate::ota::rollouts::create_api))
+        .route("/admin/rollouts/preview", web::get().to(crate::ota::rollouts::preview_api))
+        .route("/admin/rollouts/{id}", web::put().to(crate::ota::rollouts::update_api))
+        .route("/admin/rollouts/{id}/devices", web::get().to(crate::ota::rollouts::devices_api))
         // The monitoring panel (app admins only)
         .route("/admin/monitoring", web::get().to(crate::monitoring::overview_api))
         .route("/admin/monitoring/devices/{id}", web::get().to(crate::monitoring::device_api))

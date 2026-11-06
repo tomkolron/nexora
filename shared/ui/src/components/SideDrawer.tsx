@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import NextLink from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
-  Activity, Blocks, Cpu, Download, Factory, House, LogOut, Settings, Sparkles, Timer, User, Users,
+  Activity, Blocks, Cpu, Download, Factory, House, LogOut, Rocket, Settings, Sparkles, Timer, User, Users,
   type LucideIcon,
 } from 'lucide-react';
 import { T } from '../tokens';
@@ -110,7 +110,10 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
             // Nexora's own admins: the factory panel (website only, like the
             // sidebar's) and monitoring (here too).
             ...(user?.app_admin && !isNative() ? [{ href: '/admin/factory', label: 'Factory', icon: Factory }] : []),
-            ...(user?.app_admin ? [{ href: '/admin/monitoring', label: 'Monitoring', icon: Activity }] : []),
+            ...(user?.app_admin ? [
+              { href: '/admin/monitoring', label: 'Monitoring', icon: Activity },
+              { href: '/admin/releases', label: 'Releases', icon: Rocket },
+            ] : []),
           ].filter(({ href }) => pageAllowed(user, href)).map(({ href, label, icon: Icon }) => {
             const active = pathname.startsWith(href);
             return (
