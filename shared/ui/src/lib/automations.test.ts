@@ -3,6 +3,7 @@ import {
   Automation, automationsFor, describeAutomation, describeCountdown, describeDays, describeInstant,
   describeTrigger, describeWindow, draftError, formatClock, nextLocalTime, nextTimerFor, normalizeMac,
   commandTargets, Person, quickTimer, shortCountdown, SwitchTarget, targetKey, thisDeviceWord, zonedToUtc,
+  parseEdge, sunEdge, usesSun,
 } from './automations';
 
 const tom: Person = {
@@ -190,5 +191,28 @@ describe('running a saved command', () => {
   it('a deleted command is named as such', () => {
     const a = automation({ actions: [{ target: { kind: 'command', id: 'gone' }, state: 'on' }] });
     expect(describeAutomation(a, [], all).then).toBe('Run a removed command');
+  });
+});
+
+describe('sun rules', () => {
+  it('describes sun triggers and windows', () => {
+    expect(describeTrigger({ type: 'sun', event: 'sunset', offset_min: 0, days: [0, 1, 2, 3, 4, 5, 6] }, [])).toBe('Every day at sunset');
+    expect(describeTrigger({ type: 'sun', event: 'sunrise', offset_min: -30, days: [0, 1, 2, 3, 4] }, [])).toBe('Weekdays at 30 min before sunrise');
+    expect(describeTrigger({ type: 'sun', event: 'dusk', offset_min: 90, days: [5, 6] }, [])).toBe('Weekends at 1 h 30 min after dusk');
+    expect(describeWindow({ from: 'sunset', to: 'sunrise' })).toBe('after dark');
+    expect(describeWindow({ from: 'dusk+15', to: '23:00' }, false)).toBe('between 15 min after dusk and 23:00');
+    expect(describeWindow({ from: '00:00', to: 'dawn' }, false)).toBe('between midnight and dawn');
+  });
+
+  it('parses window edges and knows when a rule needs the location', () => {
+    expect(parseEdge('sunrise+30')).toEqual({ sun: 'sunrise', offset: 30, time: '' });
+    expect(parseEdge('dusk-15')).toEqual({ sun: 'dusk', offset: -15, time: '' });
+    expect(parseEdge('18:00').sun).toBeNull();
+    expect(sunEdge('sunset', -10)).toBe('sunset-10');
+    expect(sunEdge('dawn')).toBe('dawn');
+    const arrive = { type: 'arrive', who: { kind: 'anyone' } } as const;
+    expect(usesSun({ trigger: arrive, condition: { window: { from: 'sunset', to: 'sunrise' } } })).toBe(true);
+    expect(usesSun({ trigger: arrive, condition: { window: { from: '18:00', to: '00:00' } } })).toBe(false);
+    expect(usesSun({ trigger: { type: 'sun', event: 'dawn', offset_min: 0, days: [0] }, condition: {} })).toBe(true);
   });
 });

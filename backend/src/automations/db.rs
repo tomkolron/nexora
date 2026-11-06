@@ -4,6 +4,7 @@ use diesel::sqlite::SqliteConnection;
 use uuid::Uuid;
 
 use super::models::{AutomationRow, Neighbor, NewAutomationRow, Person, SettingsRow};
+use super::sun::Geo;
 use crate::schema::{automation_settings, automations, lan_neighbors, managed_devices, presence_people, presence_scanners};
 
 // ── Automations ───────────────────────────────────────────────────────────────
@@ -158,15 +159,19 @@ pub fn get_settings(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<O
         .optional()
 }
 
-/// The user's timezone name, "UTC" until they set one.
-pub fn user_timezone(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<String> {
-    Ok(get_settings(conn, user_id)?.and_then(|s| s.timezone).unwrap_or_else(|| "UTC".to_string()))
+/// The user's timezone and (approximate) location: everything time rules
+/// need. UTC and no location until they're set.
+pub fn user_place(conn: &mut SqliteConnection, user_id: &str) -> QueryResult<(chrono_tz::Tz, Option<Geo>)> {
+    let s = get_settings(conn, user_id)?;
+    let tz = super::schedule::parse_tz(s.as_ref().and_then(|s| s.timezone.as_deref()).unwrap_or("UTC"));
+    Ok((tz, s.as_ref().and_then(|s| s.geo())))
 }
 
 pub fn upsert_settings(
     conn: &mut SqliteConnection,
     user_id: &str,
     timezone: Option<&str>,
+    geo: Option<Geo>,
     away_after_minutes: i32,
     scanner_device_ids: &str,
 ) -> QueryResult<usize> {
@@ -175,6 +180,8 @@ pub fn upsert_settings(
         .values((
             automation_settings::user_id.eq(user_id),
             automation_settings::timezone.eq(timezone),
+            automation_settings::latitude.eq(geo.map(|g| g.lat)),
+            automation_settings::longitude.eq(geo.map(|g| g.lng)),
             automation_settings::away_after_minutes.eq(away_after_minutes),
             automation_settings::scanner_device_ids.eq(scanner_device_ids),
             automation_settings::updated_at.eq(now),
@@ -183,6 +190,8 @@ pub fn upsert_settings(
         .do_update()
         .set((
             automation_settings::timezone.eq(timezone),
+            automation_settings::latitude.eq(geo.map(|g| g.lat)),
+            automation_settings::longitude.eq(geo.map(|g| g.lng)),
             automation_settings::away_after_minutes.eq(away_after_minutes),
             automation_settings::scanner_device_ids.eq(scanner_device_ids),
             automation_settings::updated_at.eq(now),

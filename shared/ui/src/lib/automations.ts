@@ -14,12 +14,19 @@ export type Who =
   | { kind: 'everyone' }
   | { kind: 'person'; person_id: string };
 
+/** Civil dawn / dusk: the sun 6° below the horizon (still light enough outside). */
+export type SunEvent = 'dawn' | 'sunrise' | 'sunset' | 'dusk';
+export const SUN_EVENTS: SunEvent[] = ['dawn', 'sunrise', 'sunset', 'dusk'];
+
 export type Trigger =
   | { type: 'once'; at: string }
   | { type: 'weekly'; time: string; days: number[] }
+  /** At the home's sunrise/sunset/dawn/dusk, shifted by offset_min (negative = before). */
+  | { type: 'sun'; event: SunEvent; offset_min: number; days: number[] }
   | { type: 'arrive'; who: Who }
   | { type: 'leave'; who: Who };
 
+/** Each end is "HH:MM" or a sun event with an optional offset: "sunset", "sunrise+30", "dusk-15". */
 export type TimeWindow = { from: string; to: string };
 export type PresenceCondition = 'someone_home' | 'nobody_home';
 
@@ -83,7 +90,47 @@ export type AutomationSettings = {
   last_scan_at: string | null;
   /** Each device's last report as a watcher; missing = it never reported. */
   scanners?: { device_id: string; last_scan_at: string }[];
+  /** The home's approximate (~10 km) location for sun rules, or null. Send null to forget it. */
+  location?: { lat: number; lng: number } | null;
+  /** Today's sun times at the home (UTC instants; null when it doesn't happen today). */
+  sun_today?: ({ date: string } & Record<SunEvent, string | null>) | null;
 };
+
+/**
+ * Ask this device where it is (the browser / WebView location prompt), round
+ * it to one decimal (~10 km, plenty for sun times and no exact address), and
+ * save it as the home's location.
+ */
+export async function shareLocation(): Promise<AutomationSettings> {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    throw new Error('This device can’t share its location.');
+  }
+  const pos = await new Promise<GeolocationPosition>((resolve, reject) =>
+    navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: false, maximumAge: 3_600_000, timeout: 20_000 }),
+  ).catch((e: GeolocationPositionError) => {
+    throw new Error(e?.code === 1
+      ? 'Location access was turned down. Allow it for Nexora in your device settings and try again.'
+      : 'Couldn’t get your location. Try again in a moment.');
+  });
+  const round = (v: number) => Math.round(v * 10) / 10;
+  const saved = await saveAutomationSettings({ location: { lat: round(pos.coords.latitude), lng: round(pos.coords.longitude) } });
+  void mutate(SETTINGS_KEY, saved, { revalidate: false });
+  void mutate(AUTOMATIONS_KEY);
+  return saved;
+}
+
+export async function forgetLocation(): Promise<AutomationSettings> {
+  const saved = await saveAutomationSettings({ location: null });
+  void mutate(SETTINGS_KEY, saved, { revalidate: false });
+  void mutate(AUTOMATIONS_KEY);
+  return saved;
+}
+
+/** Whether a rule needs the home's location (sun trigger or sun window edge). */
+export function usesSun(a: Pick<Automation, 'trigger' | 'condition'>): boolean {
+  const w = a.condition.window;
+  return a.trigger.type === 'sun' || Boolean(w && (parseEdge(w.from).sun || parseEdge(w.to).sun));
+}
 
 // ── API ───────────────────────────────────────────────────────────────────────
 
@@ -404,15 +451,41 @@ export function personName(id: string, people: Person[]): string {
   return people.find(p => p.id === id)?.name ?? 'someone (removed)';
 }
 
+const SUN_WORD: Record<SunEvent, string> = { dawn: 'dawn', sunrise: 'sunrise', sunset: 'sunset', dusk: 'dusk' };
+
+/** A window edge, split: a clock time, or a sun event and its minute offset. */
+export function parseEdge(edge: string): { sun: SunEvent | null; offset: number; time: string } {
+  const m = /^(dawn|sunrise|sunset|dusk)([+-]\d+)?$/.exec(edge.trim());
+  if (!m) return { sun: null, offset: 0, time: edge };
+  return { sun: m[1] as SunEvent, offset: m[2] ? parseInt(m[2], 10) : 0, time: '' };
+}
+
+export function sunEdge(event: SunEvent, offset = 0): string {
+  return offset ? `${event}${offset > 0 ? '+' : ''}${offset}` : event;
+}
+
+/** "sunset" / "30 min after sunset" / "1 h before sunrise". */
+export function describeSun(event: SunEvent, offset: number): string {
+  if (!offset) return SUN_WORD[event];
+  const n = Math.abs(offset);
+  const amount = n % 60 === 0 ? `${n / 60} h` : n > 60 ? `${Math.floor(n / 60)} h ${n % 60} min` : `${n} min`;
+  return `${amount} ${offset < 0 ? 'before' : 'after'} ${SUN_WORD[event]}`;
+}
+
+/** "Every day" / "Weekdays" / "Mon and Wed": the start of a recurring rule's sentence. */
+function leadFor(days: number[]): string {
+  const d = describeDays(days);
+  return d === 'every day' ? 'Every day' : d.replace(/^on /, '').replace(/^./, c => c.toUpperCase());
+}
+
 export function describeTrigger(t: Trigger, people: Person[], now: Date = new Date(), hour12?: boolean, tz?: string): string {
   switch (t.type) {
     case 'once':
       return `Once, ${describeInstant(t.at, now, hour12, tz)}`;
-    case 'weekly': {
-      const days = describeDays(t.days);
-      const lead = days === 'every day' ? 'Every day' : days.replace(/^on /, '').replace(/^./, c => c.toUpperCase());
-      return `${lead} at ${formatClock(t.time, hour12)}`;
-    }
+    case 'weekly':
+      return `${leadFor(t.days)} at ${formatClock(t.time, hour12)}`;
+    case 'sun':
+      return `${leadFor(t.days)} at ${describeSun(t.event, t.offset_min)}`;
     case 'arrive':
       if (t.who.kind === 'anyone') return 'When anyone arrives home';
       if (t.who.kind === 'everyone') return 'When the first person arrives home';
@@ -429,7 +502,12 @@ export function describeWindow(w: TimeWindow, hour12?: boolean): string {
   // Spell out both ends: "after 6 PM" would hide that the window closes at
   // midnight, and an arrival at 00:30 doesn't count.
   if (w.from === w.to) return 'at any time';
-  const end = (t: string) => (t === '00:00' ? 'midnight' : formatClock(t, hour12));
+  if (w.from === 'sunset' && w.to === 'sunrise') return 'after dark';
+  const end = (t: string) => {
+    const e = parseEdge(t);
+    if (e.sun) return describeSun(e.sun, e.offset);
+    return t === '00:00' ? 'midnight' : formatClock(t, hour12);
+  };
   return `between ${end(w.from)} and ${end(w.to)}`;
 }
 
@@ -473,7 +551,8 @@ export function describeAutomation(
   };
 }
 
-export const isTimer = (a: Pick<Automation, 'trigger'>) => a.trigger.type === 'once' || a.trigger.type === 'weekly';
+export const isTimer = (a: Pick<Automation, 'trigger'>) =>
+  a.trigger.type === 'once' || a.trigger.type === 'weekly' || a.trigger.type === 'sun';
 
 /** Automations that switch a given device, soonest first — for the device's timer sheet. */
 export function automationsFor(all: Automation[], key: string): Automation[] {
@@ -538,7 +617,7 @@ export function normalizeMac(raw: string): string | null {
 /** Whether the builder's current draft can be saved. */
 export function draftError(a: AutomationInput, now: Date = new Date()): string | null {
   if (a.actions.length === 0) return 'Pick at least one device.';
-  if (a.trigger.type === 'weekly' && a.trigger.days.length === 0) return 'Pick at least one day.';
+  if ((a.trigger.type === 'weekly' || a.trigger.type === 'sun') && a.trigger.days.length === 0) return 'Pick at least one day.';
   if (a.trigger.type === 'once' && new Date(a.trigger.at).getTime() < now.getTime() - 60000) return 'That time has already passed.';
   if (a.trigger.type === 'arrive' || a.trigger.type === 'leave') {
     if (a.condition.days && a.condition.days.length === 0) return 'Pick at least one day.';

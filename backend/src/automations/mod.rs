@@ -8,6 +8,7 @@ pub mod execute;
 pub mod models;
 pub mod presence;
 pub mod schedule;
+pub mod sun;
 pub mod web;
 
 pub use web::{

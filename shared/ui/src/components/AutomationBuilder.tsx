@@ -4,21 +4,58 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Automation, AutomationInput, Condition, createAutomation, describeAutomation, describeInstant,
-  draftError, EVERY_DAY, apiError, hhmmOf, nextLocalTime, Person, Power, SwitchTarget, targetKey,
-  Trigger, updateAutomation, WEEKDAYS, WEEKEND,
+  Automation, AutomationInput, Condition, createAutomation, describeAutomation, describeInstant, describeSun,
+  describeWindow, draftError, EVERY_DAY, apiError, hhmmOf, nextLocalTime, parseEdge, Person, Power, SUN_EVENTS, SunEvent, sunEdge,
+  SwitchTarget, targetKey, Trigger, updateAutomation, useAutomationSettings, usesSun, WEEKDAYS, WEEKEND,
 } from '../lib/automations';
 import { Button, C, Choice, DayPicker, Label, Note, Sheet, Step, TextInput, TimeInput } from './AutomationUI';
 import { Advanced } from './IconButton';
+import SunLocation from './SunLocation';
 
-type Kind = 'time' | 'arrive' | 'leave';
-type WindowMode = 'any' | 'after' | 'before' | 'between';
+type Kind = 'time' | 'sun' | 'arrive' | 'leave';
+type WindowMode = 'any' | 'dark' | 'after' | 'before' | 'between';
+
+const SUN_LABEL: Record<SunEvent, string> = { dawn: 'Dawn', sunrise: 'Sunrise', sunset: 'Sunset', dusk: 'Dusk' };
+const SUN_HINT: Record<SunEvent, string> = {
+  dawn: 'First light, before sunrise',
+  sunrise: 'Sun comes up',
+  sunset: 'Sun goes down',
+  dusk: 'Last light, after sunset',
+};
+const OFFSETS = [-120, -90, -60, -45, -30, -15, 0, 15, 30, 45, 60, 90, 120];
+
+const selectStyle: React.CSSProperties = {
+  padding: '9px 12px', borderRadius: 10, border: `1px solid ${C.border}`, background: C.bg,
+  color: C.text, fontSize: 14, fontWeight: 600, fontFamily: 'inherit', colorScheme: 'dark',
+};
+
+/** One end of a time window: a clock time, or dawn / sunrise / sunset / dusk. */
+function EdgeInput({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
+  const e = parseEdge(value);
+  return (
+    <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+      <select
+        aria-label={`${label}: time or sun`}
+        value={e.sun ?? 'time'}
+        // Switching between sun events keeps the edge's offset ("sunset+30" → "dusk+30").
+        onChange={ev => onChange(ev.target.value === 'time' ? '18:00' : sunEdge(ev.target.value as SunEvent, e.offset))}
+        style={selectStyle}
+      >
+        <option value="time">Time</option>
+        {SUN_EVENTS.map(s => <option key={s} value={s}>{SUN_LABEL[s]}</option>)}
+      </select>
+      {!e.sun && <TimeInput label={label} value={value} onChange={onChange} />}
+    </span>
+  );
+}
 
 type Draft = {
   kind: Kind;
   repeat: 'once' | 'weekly';
   time: string;
   days: number[];
+  sunEvent: SunEvent;
+  sunOffset: number;
   /** 'anyone' | 'everyone' | a person id */
   who: string;
   windowMode: WindowMode;
@@ -32,11 +69,11 @@ type Draft = {
   enabled: boolean;
 };
 
-export type BuilderPreset = Partial<Pick<Draft, 'kind' | 'repeat' | 'time' | 'actions'>>;
+export type BuilderPreset = Partial<Pick<Draft, 'kind' | 'repeat' | 'time' | 'actions' | 'sunEvent' | 'windowMode'>>;
 
 function blank(preset?: BuilderPreset): Draft {
   return {
-    kind: 'arrive', repeat: 'weekly', time: '18:00', days: [...EVERY_DAY], who: 'anyone',
+    kind: 'arrive', repeat: 'weekly', time: '18:00', days: [...EVERY_DAY], sunEvent: 'sunset', sunOffset: 0, who: 'anyone',
     windowMode: 'any', from: '18:00', to: '06:00', onlySomeDays: false, condDays: [...EVERY_DAY],
     presence: 'any', actions: {}, name: '', enabled: true, ...preset,
   };
@@ -52,6 +89,8 @@ function fromAutomation(a: Automation, tz: string): Draft {
     d.kind = 'time'; d.repeat = 'once'; d.time = hhmmOf(new Date(t.at), tz);
   } else if (t.type === 'weekly') {
     d.kind = 'time'; d.repeat = 'weekly'; d.time = t.time; d.days = [...t.days];
+  } else if (t.type === 'sun') {
+    d.kind = 'sun'; d.sunEvent = t.event; d.sunOffset = t.offset_min; d.days = [...t.days];
   } else {
     d.kind = t.type;
     d.who = t.who.kind === 'person' ? t.who.person_id : t.who.kind;
@@ -59,7 +98,8 @@ function fromAutomation(a: Automation, tz: string): Draft {
   const w = a.condition.window;
   if (w) {
     d.from = w.from; d.to = w.to;
-    d.windowMode = w.to === '00:00' ? 'after' : w.from === '00:00' ? 'before' : 'between';
+    d.windowMode = w.from === 'sunset' && w.to === 'sunrise' ? 'dark'
+      : w.to === '00:00' ? 'after' : w.from === '00:00' ? 'before' : 'between';
   }
   if (a.condition.days) { d.onlySomeDays = true; d.condDays = [...a.condition.days]; }
   if (a.condition.presence) d.presence = a.condition.presence;
@@ -74,9 +114,13 @@ function toInput(d: Draft, targets: Record<string, SwitchTarget>, tz: string, no
       ? { type: 'once', at: nextLocalTime(d.time, now, tz).toISOString() }
       : { type: 'weekly', time: d.time, days: d.days };
     if (d.presence !== 'any') condition.presence = d.presence;
+  } else if (d.kind === 'sun') {
+    trigger = { type: 'sun', event: d.sunEvent, offset_min: d.sunOffset, days: d.days };
+    if (d.presence !== 'any') condition.presence = d.presence;
   } else {
     const who = d.who === 'anyone' || d.who === 'everyone' ? { kind: d.who } as const : { kind: 'person' as const, person_id: d.who };
     trigger = { type: d.kind, who };
+    if (d.windowMode === 'dark') condition.window = { from: 'sunset', to: 'sunrise' };
     if (d.windowMode === 'after') condition.window = { from: d.from, to: '00:00' };
     if (d.windowMode === 'before') condition.window = { from: '00:00', to: d.to };
     if (d.windowMode === 'between') condition.window = { from: d.from, to: d.to };
@@ -89,7 +133,7 @@ function toInput(d: Draft, targets: Record<string, SwitchTarget>, tz: string, no
 }
 
 export default function AutomationBuilder({
-  open, editing, preset, targets, people, timezone, onSaved, onClose, onManagePeople,
+  open, editing, preset, targets, people, timezone, onSaved, onClose, onManagePeople, canShareLocation = true,
 }: {
   open: boolean;
   editing: Automation | null;
@@ -100,10 +144,13 @@ export default function AutomationBuilder({
   onSaved: (a: Automation) => void;
   onClose: () => void;
   onManagePeople: () => void;
+  /** Whether this user may set the home's location (owners / managers). */
+  canShareLocation?: boolean;
 }) {
   const [draft, setDraft] = useState<Draft>(blank());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { settings } = useAutomationSettings(open);
 
   useEffect(() => {
     if (!open) return;
@@ -132,7 +179,8 @@ export default function AutomationBuilder({
     [editing, preset, timezone],
   );
   const input = toInput(draft, byKey, timezone);
-  const problem = draftError(input);
+  const needsLocation = usesSun(input) && settings !== null && !settings.location;
+  const problem = draftError(input) ?? (needsLocation ? 'Share your location to use sunrise and sunset.' : null);
   const sentence = describeAutomation(input, people, byKey, undefined, undefined, timezone);
 
   const save = async () => {
@@ -162,7 +210,7 @@ export default function AutomationBuilder({
   // What the collapsed "Conditions and name" section currently holds.
   const conditionSummary = (presenceKind
     ? [
-        draft.windowMode === 'any' ? 'Any time' : draft.windowMode === 'after' ? `After ${draft.from}` : draft.windowMode === 'before' ? `Before ${draft.to}` : `${draft.from}–${draft.to}`,
+        input.condition.window ? describeWindow(input.condition.window).replace(/^./, c => c.toUpperCase()) : 'Any time',
         draft.onlySomeDays ? 'some days' : 'every day',
       ]
     : [draft.presence === 'any' ? 'Whoever is home' : draft.presence === 'someone_home' ? 'Only if someone is home' : 'Only if nobody is home']
@@ -212,6 +260,7 @@ export default function AutomationBuilder({
           onChange={kind => set({ kind })}
           options={[
             { value: 'time', label: 'At a time', hint: 'A timer or schedule' },
+            { value: 'sun', label: 'Sunrise or sunset', hint: 'Follows the seasons' },
             { value: 'arrive', label: 'Someone arrives', hint: 'Phone joins the Wi-Fi' },
             { value: 'leave', label: 'Someone leaves', hint: 'Phone leaves the Wi-Fi' },
           ]}
@@ -243,6 +292,31 @@ export default function AutomationBuilder({
             )}
           </>
         )}
+        {draft.kind === 'sun' && (
+          <>
+            <Choice<SunEvent>
+              size="sm"
+              value={draft.sunEvent}
+              onChange={sunEvent => set({ sunEvent })}
+              options={SUN_EVENTS.map(e => ({ value: e, label: SUN_LABEL[e] }))}
+            />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 13, color: C.muted }}>
+              <select aria-label="Offset" value={draft.sunOffset} onChange={e => set({ sunOffset: Number(e.target.value) })} style={selectStyle}>
+                {OFFSETS.map(o => (
+                  <option key={o} value={o}>{o === 0 ? `At ${draft.sunEvent}` : describeSun(draft.sunEvent, o).replace(/^./, c => c.toUpperCase())}</option>
+                ))}
+              </select>
+              <span>{SUN_HINT[draft.sunEvent]}</span>
+            </div>
+            <DayPicker days={draft.days} onChange={days => set({ days })} />
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <Button small onClick={() => set({ days: [...EVERY_DAY] })}>Every day</Button>
+              <Button small onClick={() => set({ days: [...WEEKDAYS] })}>Weekdays</Button>
+              <Button small onClick={() => set({ days: [...WEEKEND] })}>Weekends</Button>
+            </div>
+          </>
+        )}
+        {needsLocation && <SunLocation settings={settings} canEdit={canShareLocation} compact />}
         {presenceKind && (
           <>
             <Label>Who</Label>
@@ -337,16 +411,20 @@ export default function AutomationBuilder({
                 onChange={windowMode => set({ windowMode })}
                 options={[
                   { value: 'any', label: 'Any time' },
+                  { value: 'dark', label: 'After dark' },
                   { value: 'after', label: 'After…' },
                   { value: 'before', label: 'Before…' },
                   { value: 'between', label: 'Between…' },
                 ]}
               />
-              {draft.windowMode !== 'any' && (
+              {draft.windowMode === 'dark' && (
+                <div style={{ color: C.muted, fontSize: 13 }}>Between sunset and sunrise, following the seasons.</div>
+              )}
+              {draft.windowMode !== 'any' && draft.windowMode !== 'dark' && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', color: C.muted, fontSize: 13, fontWeight: 600 }}>
-                  {draft.windowMode !== 'before' && <TimeInput label="From" value={draft.from} onChange={from => set({ from })} />}
+                  {draft.windowMode !== 'before' && <EdgeInput label="From" value={draft.from} onChange={from => set({ from })} />}
                   {draft.windowMode === 'between' && <span>and</span>}
-                  {draft.windowMode !== 'after' && <TimeInput label="Until" value={draft.to} onChange={to => set({ to })} />}
+                  {draft.windowMode !== 'after' && <EdgeInput label="Until" value={draft.to} onChange={to => set({ to })} />}
                   {draft.windowMode === 'after' && <span>until midnight</span>}
                   {draft.windowMode === 'before' && <span>from midnight</span>}
                 </div>

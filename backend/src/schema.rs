@@ -287,6 +287,8 @@ diesel::table! {
         scanner_device_ids -> Text,
         last_scan_at -> Nullable<Timestamp>,
         updated_at -> Timestamp,
+        latitude -> Nullable<Double>,
+        longitude -> Nullable<Double>,
     }
 }
 
