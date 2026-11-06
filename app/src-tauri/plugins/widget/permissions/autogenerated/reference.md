@@ -1,6 +1,6 @@
 ## Default Permission
 
-Lets the app hand the home-screen widget its lights and sign-in, clear them on sign-out, and offer to place the widget.
+Lets the app hand the home-screen widget its lights and sign-in, clear them on sign-out, offer to place the widget, and have it re-read its lights.
 
 #### This default permission set includes the following:
 
@@ -8,6 +8,7 @@ Lets the app hand the home-screen widget its lights and sign-in, clear them on s
 - `allow-clear`
 - `allow-status`
 - `allow-request-pin`
+- `allow-refresh`
 
 ## Permission Table
 
@@ -66,6 +67,32 @@ Enables the configure command without any pre-configured scope.
 <td>
 
 Denies the configure command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`nexora-widget:allow-refresh`
+
+</td>
+<td>
+
+Enables the refresh command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`nexora-widget:deny-refresh`
+
+</td>
+<td>
+
+Denies the refresh command without any pre-configured scope.
 
 </td>
 </tr>

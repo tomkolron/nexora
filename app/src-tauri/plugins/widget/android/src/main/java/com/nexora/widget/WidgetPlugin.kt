@@ -27,6 +27,14 @@ class WidgetPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /** Re-reads the lights from the cloud, after `delayMs` (see lib.rs). */
+    @Command
+    fun refresh(invoke: Invoke) {
+        val delayMs = invoke.getArgs().optLong("delayMs", 0L).coerceIn(0L, 10_000L)
+        LightsWidget.refreshLater(activity.applicationContext, delayMs)
+        invoke.resolve()
+    }
+
     @Command
     fun clear(invoke: Invoke) {
         val ctx = activity.applicationContext

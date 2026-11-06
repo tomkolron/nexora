@@ -14,7 +14,7 @@ import {
 } from '@nexora/ui/lib/auth';
 import { useMqtt } from '@/hooks/useMqtt';
 import { homeIdOf, lanKeysOf, rememberHomeId, rememberedHomeId } from '@nexora/ui/lib/home';
-import { setWidgetAccount, setWidgetToken } from '@/lib/homeWidget';
+import { refreshWidget, setWidgetAccount, setWidgetToken } from '@/lib/homeWidget';
 import { currentHomeId } from '@/lib/localMutations';
 
 // Wire up local-first mutation adapter once at module load.
@@ -201,6 +201,15 @@ function TauriSyncEventListener({ runSyncRef }: { runSyncRef: MutableRefObject<(
     if (apiUrl) void setWidgetAccount({ apiUrl, homeId, lanSecret, lanKeys: JSON.parse(lanKeysJson) });
     void getSessionToken().then(token => { if (token) void setWidgetToken(token); });
   }, [homeId, lanSecret, lanKeysJson]);
+
+  // Leaving the app is when the widget comes into view: have it pick up what
+  // was switched here (it otherwise refreshes only every half hour).
+  useEffect(() => {
+    if (!homeId) return;
+    const onHidden = () => { if (document.visibilityState === 'hidden') void refreshWidget(); };
+    document.addEventListener('visibilitychange', onHidden);
+    return () => document.removeEventListener('visibilitychange', onHidden);
+  }, [homeId]);
 
   useEffect(() => {
     if (!user) return;

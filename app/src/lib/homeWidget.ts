@@ -182,6 +182,21 @@ export function starterTiles(
   return tiles.slice(0, STARTER_TILES);
 }
 
+/**
+ * Has the widget re-read its lights (after `delayMs`, so a change made just
+ * now has reached the server). Called when the app goes to the background:
+ * the widget only refreshed on its own every half hour, so a light switched
+ * in the app kept its old state there.
+ */
+export async function refreshWidget(delayMs = 1500): Promise<void> {
+  if (!widgetSupported()) return;
+  try {
+    await invoke('plugin:nexora-widget|refresh', { delayMs });
+  } catch (e) {
+    console.warn('[widget] refresh failed', e);
+  }
+}
+
 /** Sign-out: the widget forgets the session and its lights. */
 export async function clearWidget(): Promise<void> {
   if (!widgetSupported()) return;
