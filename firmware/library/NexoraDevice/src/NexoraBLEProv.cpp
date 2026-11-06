@@ -15,11 +15,11 @@ namespace nexora {
 #ifdef NEXORA_HAS_BLE
 
 // Callback that captures the last value written to a characteristic.
-// Called from the BLE stack task — read from the main loop via poll().
-class ProvCB : public BLECharacteristicCallbacks {
+// Called from the BLE host task — read from the main loop via poll().
+class ProvCB : public NimBLECharacteristicCallbacks {
 public:
     String value;
-    void onWrite(BLECharacteristic* c) override {
+    void onWrite(NimBLECharacteristic* c, NimBLEConnInfo&) override {
         value = String(c->getValue().c_str());
     }
 };
@@ -28,21 +28,23 @@ public:
 // Allocated on first begin(); never freed (BLE stack owns it after init).
 struct ProvState {
     ProvCB ssid, pass, cmit, did, musr, mpas, brkr, mprt, lank;
-    BLECharacteristic* dpp = nullptr;
+    NimBLECharacteristic* dpp = nullptr;
 };
-static ProvState* s_state   = nullptr;
-static BLEServer* s_server  = nullptr;
-static bool       s_inited  = false;   // BLEDevice::init() called
-static bool       s_running = false;   // currently advertising
+static ProvState*    s_state   = nullptr;
+static NimBLEServer* s_server  = nullptr;
+static bool          s_inited  = false;   // NimBLEDevice::init() called
+static bool          s_running = false;   // currently advertising
 
 // A phone connecting stops advertising (one connection at a time), and
 // nothing started it again: a phone that left setup before sending Wi-Fi left
 // the device invisible until it restarted. Advertise again as soon as it goes.
-class ProvServerCB : public BLEServerCallbacks {
+// (NimBLE's own advertise-on-disconnect is off: it would also re-advertise
+// after stop(), when MQTT is back and the device shouldn't be in setup mode.)
+class ProvServerCB : public NimBLEServerCallbacks {
 public:
-    void onDisconnect(BLEServer*) override {
+    void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) override {
         if (!s_running) return;
-        BLEDevice::startAdvertising();
+        NimBLEDevice::startAdvertising();
         Serial.println("[prov] phone disconnected — advertising again");
     }
 };
@@ -50,7 +52,7 @@ static ProvServerCB s_serverCB;
 
 static void startBle(const String& name) {
     if (!s_inited) {
-        BLEDevice::init(name.c_str());
+        NimBLEDevice::init(name.c_str());
         s_inited = true;
     }
 
@@ -63,30 +65,29 @@ static void startBle(const String& name) {
     // Started before (stopped once MQTT connected, now needed again): the
     // service is still there, so advertise it rather than build a second one.
     if (s_server != nullptr) {
-        BLEDevice::startAdvertising();
+        NimBLEDevice::startAdvertising();
         s_running = true;
         return;
     }
 
-    BLEServer*  server = BLEDevice::createServer();
+    NimBLEServer* server = NimBLEDevice::createServer();
     s_server = server;
-    server->setCallbacks(&s_serverCB);
-    // 10 characteristics × 2 handles each + 1 service = 21 minimum; 32 gives headroom.
-    BLEService* svc    = server->createService(BLEUUID(NEXORA_PROV_SVC_UUID), 32);
+    server->setCallbacks(&s_serverCB, false);
+    server->advertiseOnDisconnect(false);
+    NimBLEService* svc   = server->createService(NEXORA_PROV_SVC_UUID);
 
-    uint32_t props = BLECharacteristic::PROPERTY_WRITE
-                   | BLECharacteristic::PROPERTY_WRITE_NR;
+    uint32_t props = NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR;
 
-    BLECharacteristic* cSsid = svc->createCharacteristic(NEXORA_PROV_SSID_UUID, props);
-    BLECharacteristic* cPass = svc->createCharacteristic(NEXORA_PROV_PASS_UUID, props);
-    BLECharacteristic* cCmit = svc->createCharacteristic(NEXORA_PROV_CMIT_UUID, props);
-    BLECharacteristic* cDid  = svc->createCharacteristic(NEXORA_PROV_DID_UUID,  props);
-    BLECharacteristic* cMusr = svc->createCharacteristic(NEXORA_PROV_MUSR_UUID, props);
-    BLECharacteristic* cMpas = svc->createCharacteristic(NEXORA_PROV_MPAS_UUID, props);
-    BLECharacteristic* cBrkr = svc->createCharacteristic(NEXORA_PROV_BRKR_UUID, props);
-    BLECharacteristic* cMprt = svc->createCharacteristic(NEXORA_PROV_MPRT_UUID, props);
-    BLECharacteristic* cLank = svc->createCharacteristic(NEXORA_PROV_LANK_UUID, props);
-    s_state->dpp = svc->createCharacteristic(NEXORA_PROV_DPP_UUID, BLECharacteristic::PROPERTY_READ);
+    NimBLECharacteristic* cSsid = svc->createCharacteristic(NEXORA_PROV_SSID_UUID, props);
+    NimBLECharacteristic* cPass = svc->createCharacteristic(NEXORA_PROV_PASS_UUID, props);
+    NimBLECharacteristic* cCmit = svc->createCharacteristic(NEXORA_PROV_CMIT_UUID, props);
+    NimBLECharacteristic* cDid  = svc->createCharacteristic(NEXORA_PROV_DID_UUID,  props);
+    NimBLECharacteristic* cMusr = svc->createCharacteristic(NEXORA_PROV_MUSR_UUID, props);
+    NimBLECharacteristic* cMpas = svc->createCharacteristic(NEXORA_PROV_MPAS_UUID, props);
+    NimBLECharacteristic* cBrkr = svc->createCharacteristic(NEXORA_PROV_BRKR_UUID, props);
+    NimBLECharacteristic* cMprt = svc->createCharacteristic(NEXORA_PROV_MPRT_UUID, props);
+    NimBLECharacteristic* cLank = svc->createCharacteristic(NEXORA_PROV_LANK_UUID, props);
+    s_state->dpp = svc->createCharacteristic(NEXORA_PROV_DPP_UUID, NIMBLE_PROPERTY::READ);
     s_state->dpp->setValue("");
 
     cSsid->setCallbacks(&s_state->ssid);
@@ -98,13 +99,16 @@ static void startBle(const String& name) {
     cBrkr->setCallbacks(&s_state->brkr);
     cMprt->setCallbacks(&s_state->mprt);
     cLank->setCallbacks(&s_state->lank);
+    // No svc->start(): NimBLE starts the GATT server when advertising starts.
 
-    svc->start();
-
-    BLEAdvertising* adv = BLEDevice::getAdvertising();
+    // As before: the service UUID in the advertisement, the full
+    // "Nexora XXXXXX" name in the scan response (both don't fit in 31 bytes).
+    // The app finds a unit by either.
+    NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
     adv->addServiceUUID(NEXORA_PROV_SVC_UUID);
-    adv->setScanResponse(true);
-    BLEDevice::startAdvertising();
+    adv->enableScanResponse(true);
+    adv->setName(name.c_str());
+    NimBLEDevice::startAdvertising();
     s_running = true;
 }
 
@@ -270,7 +274,7 @@ bool NexoraBLEProv::poll() {
 
 void NexoraBLEProv::stop() {
     if (!s_running) return;
-    BLEDevice::stopAdvertising();
+    NimBLEDevice::stopAdvertising();
     s_running = false;
     Serial.println("[prov] BLE fallback stopped (MQTT connected)");
 }
@@ -278,7 +282,7 @@ void NexoraBLEProv::stop() {
 #else // NEXORA_HAS_BLE not defined
 
 void NexoraBLEProv::run() {
-    Serial.println("[prov] ERROR: BLEDevice.h not found — BLE not available on this build");
+    Serial.println("[prov] ERROR: this build has no BLE setup (NEXORA_BLE_PROV is off)");
     while (true) { delay(100); }
 }
 void NexoraBLEProv::begin() {}

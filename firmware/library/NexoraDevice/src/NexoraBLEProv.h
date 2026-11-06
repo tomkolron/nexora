@@ -11,8 +11,16 @@
 //         Needs CONFIG_ESP_WIFI_DPP_SUPPORT (platformio.ini custom_sdkconfig);
 //         without it the URI stays empty and the app falls back to typing.
 //
-// Uses the built-in Arduino-ESP32 BLE library (BLEDevice.h) which ships with
-// espressif32 @ 6.x (Arduino-ESP32 3.x / IDF 5.x). No external library needed.
+// Uses NimBLE-Arduino (h2zero/NimBLE-Arduino, platformio.ini lib_deps), not
+// Arduino-ESP32's built-in BLE library. On the classic ESP32 that replaces the
+// Bluedroid stack (~224 KB less flash); on the C3/S3/C6 the framework is
+// already NimBLE and NimBLE-Arduino runs on it, trimmed by custom_sdkconfig.
+// The service, characteristics, payloads and advertising name are unchanged,
+// so every app version still sets devices up the same way.
+//
+// NEXORA_BLE_PROV turns BLE setup on for a build. Without it the stubs at the
+// end of NexoraBLEProv.cpp are compiled instead and the device needs another
+// way to get Wi-Fi. Chips with no BLE radio (ESP32-S2) must leave it off.
 //
 // First-boot (blocking): NexoraDevice::begin() calls run() when credentials are missing.
 // Failsafe (non-blocking): NexoraDevice::loop() calls begin() then poll() each tick when
@@ -23,13 +31,16 @@
 #include <Arduino.h>
 #include <Preferences.h>
 
+// Keep this condition to the build flag alone: PlatformIO's dependency finder
+// evaluates it, and only knows build flags, not chip headers. Behind anything
+// else it misses the include and builds without NimBLE.
 #ifdef NEXORA_BLE_PROV
+#include <soc/soc_caps.h>
+#if !SOC_BLE_SUPPORTED
+#error "NEXORA_BLE_PROV is set, but this chip has no BLE: leave the flag out of this board's build_flags"
+#endif
 #define NEXORA_HAS_BLE 1
-#include <BLEDevice.h>
-#include <BLEServer.h>
-#include <BLEService.h>
-#include <BLECharacteristic.h>
-#include <BLEAdvertising.h>
+#include <NimBLEDevice.h>
 #endif
 
 namespace nexora {
