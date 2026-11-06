@@ -544,6 +544,7 @@ pub fn prune(conn: &mut SqliteConnection, now: NaiveDateTime) -> QueryResult<usi
         health_issues::table.filter(health_issues::resolved_at.lt(now - RESOLVED_RETENTION)),
     )
     .execute(conn)?;
+    removed += crate::devices::logs::prune(conn, now)?;
     Ok(removed)
 }
 
@@ -554,6 +555,7 @@ pub fn delete_device(
     user_id: &str,
     device_id: &str,
 ) -> QueryResult<()> {
+    crate::devices::logs::forget(conn, user_id, device_id)?;
     diesel::delete(row(user_id, device_id)).execute(conn)?;
     diesel::delete(
         device_events::table.filter(

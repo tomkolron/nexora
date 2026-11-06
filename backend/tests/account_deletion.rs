@@ -122,6 +122,8 @@ async fn deleting_an_account_alone_removes_everything() {
     let ann = ctx.user("ann");
     let hall = room(&app, &ann, "Hall").await;
     let esp = device(&app, &ann, &hall).await;
+    let now = chrono::Utc::now().naive_utc();
+    nexora::devices::logs::record(&mut ctx.conn(), &ann.id, &esp, "boot", now).unwrap();
     let (status, _) = send(
         &app,
         "POST",
@@ -151,6 +153,7 @@ async fn deleting_an_account_alone_removes_everything() {
         ("templates", "user_id"),
         ("managed_devices", "user_id"),
         ("commands", "user_id"),
+        ("device_logs", "home_id"),
     ] {
         assert_eq!(
             count(

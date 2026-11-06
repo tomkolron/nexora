@@ -304,7 +304,7 @@ pub fn run_cycle(
 
     if prune {
         match db::prune(conn, now) {
-            Ok(n) if n > 0 => log::info!("[health] pruned {n} old events/issues"),
+            Ok(n) if n > 0 => log::info!("[health] pruned {n} old events/issues/log lines"),
             Ok(_) => {}
             Err(e) => log::error!("[health] prune failed: {e}"),
         }

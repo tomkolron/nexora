@@ -12,6 +12,7 @@ pub mod homes;
 pub mod devices;
 pub mod integrations;
 pub mod login_throttle;
+pub mod monitoring;
 pub mod ota;
 pub mod products;
 pub mod rate_limit;

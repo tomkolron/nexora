@@ -241,8 +241,13 @@ fn write_one(
     if m.suffix == "ota/keys" {
         return crate::ota::signing::record_device_keys(conn, &m.user_id, &m.device_id, &m.payload);
     }
+    // Kept for the monitoring panel (devices/logs.rs). A retained line is an
+    // old one replayed, not news.
     if m.suffix == "log" {
         log::debug!("[device] {}: {}", m.device_id, m.payload);
+        if !m.retained && !m.payload.is_empty() {
+            crate::devices::logs::record(conn, &m.user_id, &m.device_id, &m.payload, now)?;
+        }
         return Ok(());
     }
     // ota/cmd and ota/state are the backend's own messages and debug is the

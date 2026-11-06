@@ -666,6 +666,12 @@ static ROUTES: &[Route] = &[
     r!("POST", "/admin/firmware", "/admin/firmware", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
     r!("GET", "/admin/firmware/{id}", "/admin/firmware/x", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
     r!("GET", "/admin/firmware/{id}/{part}", "/admin/firmware/x/firmware", Unauthed("app admins only; 404 for everyone else (tests/products.rs)")),
+    r!("GET", "/admin/monitoring", "/admin/monitoring", Unauthed("app admins only; 404 for everyone else (tests/monitoring.rs)")),
+    r!("GET", "/admin/monitoring/devices/{id}", "/admin/monitoring/devices/x", Unauthed("app admins only; 404 for everyone else (tests/monitoring.rs)")),
+    r!("GET", "/admin/monitoring/devices/{id}/logs", "/admin/monitoring/devices/x/logs", Unauthed("app admins only; 404 for everyone else (tests/monitoring.rs)")),
+    r!("POST", "/admin/monitoring/devices/{id}/logs/request", "/admin/monitoring/devices/x/logs/request", Unauthed("app admins only; 404 for everyone else (tests/monitoring.rs)")),
+    r!("POST", "/admin/monitoring/devices/{id}/restart", "/admin/monitoring/devices/x/restart", Unauthed("app admins only; 404 for everyone else (tests/monitoring.rs)")),
+    r!("POST", "/admin/monitoring/devices/{id}/update", "/admin/monitoring/devices/x/update", Unauthed("app admins only; 404 for everyone else (tests/monitoring.rs)")),
     r!(
         "POST",
         "/invites/{token}/signup",

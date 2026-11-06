@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react';
 import NextLink from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import useSWR from 'swr';
-import { Blocks, Cpu, Download, Factory, House, Settings, Sparkles, Timer, Users, type LucideIcon } from 'lucide-react';
+import { Activity, Blocks, Cpu, Download, Factory, House, Settings, Sparkles, Timer, Users, type LucideIcon } from 'lucide-react';
 import NexoraLogo from '@/components/NexoraLogo';
 import { listTemplates, useGetUser } from '@/lib/api';
 import { isNative } from '@/lib/mobileSession';
@@ -76,9 +76,10 @@ export default function NavBar({ hideDownload = false, extraLinks = [] }: {
   const links = [
     ...(hideDownload ? allLinks.filter(l => l.href !== '/download') : allLinks),
     ...extraLinks,
-    // Nexora's own admins: making the units we sell. Flashing needs Chrome's
-    // Web Serial, so the website only.
+    // Nexora's own admins: making the units we sell (flashing needs Chrome's
+    // Web Serial, so the website only) and watching them in customers' homes.
     ...(user?.app_admin && !isNative() ? [{ href: '/admin/factory', label: 'Factory', icon: Factory }] : []),
+    ...(user?.app_admin ? [{ href: '/admin/monitoring', label: 'Monitoring', icon: Activity }] : []),
   ].filter(l => pageAllowed(user, l.href));
   // A room's page belongs to Home, where rooms are managed.
   const isActive = (href: string) => pathname.startsWith(href) || (href === '/dashboard' && pathname.startsWith('/rooms'));
