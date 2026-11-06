@@ -190,8 +190,8 @@ pub fn write_batch(
     batch: &[Incoming],
     charted: &mut ChartedTopics,
 ) -> QueryResult<Vec<(String, String)>> {
-    conn.immediate_transaction(|conn| {
-        let now = chrono::Utc::now().naive_utc();
+    let now = chrono::Utc::now().naive_utc();
+    let online = conn.immediate_transaction(|conn| {
         let mut online = Vec::new();
         let mut seen = HashSet::new();
         for m in batch {
@@ -211,8 +211,19 @@ pub fn write_batch(
                 log::error!("[ingest] {device_id} last-seen: {e}");
             }
         }
-        Ok(online)
-    })
+        Ok::<_, diesel::result::Error>(online)
+    })?;
+    // After the commit, so a batch that's retried doesn't log its lines twice.
+    record_logs(batch, now);
+    Ok(online)
+}
+
+/// Keeps what devices published on `log` (devices::logs). A retained line is
+/// an old one replayed, not news.
+fn record_logs(batch: &[Incoming], now: chrono::NaiveDateTime) {
+    for m in batch.iter().filter(|m| m.suffix == "log" && !m.retained && !m.payload.is_empty()) {
+        crate::devices::logs::record(&m.user_id, &m.device_id, &m.payload, now);
+    }
 }
 
 fn write_one(
@@ -241,12 +252,9 @@ fn write_one(
     if m.suffix == "ota/keys" {
         return crate::ota::signing::record_device_keys(conn, &m.user_id, &m.device_id, &m.payload);
     }
+    // Kept for the monitoring panel by write_batch, once the batch commits.
     if m.suffix == "log" {
         log::debug!("[device] {}: {}", m.device_id, m.payload);
-        // A retained line is an old one replayed, not news.
-        if !m.retained && !m.payload.is_empty() {
-            crate::devices::logs::record(&m.user_id, &m.device_id, &m.payload, now);
-        }
         return Ok(());
     }
     // ota/cmd and ota/state are the backend's own messages and debug is the

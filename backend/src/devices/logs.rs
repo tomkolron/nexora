@@ -9,12 +9,15 @@ use std::sync::Mutex;
 use chrono::NaiveDateTime;
 use serde::Serialize;
 
-/// Lines kept per device.
+/// Lines kept per device, and at most this many bytes of them, so the whole
+/// buffer stays under MAX_DEVICES × MAX_BYTES (80 MB) however chatty devices are.
 pub const LINES_PER_DEVICE: usize = 200;
+pub const MAX_BYTES: usize = 16 * 1024;
 /// Longer lines are cut to this many characters.
-const MAX_LINE: usize = 2000;
-/// Devices kept; past this the one that logged least recently is dropped.
-const MAX_DEVICES: usize = 10_000;
+const MAX_LINE: usize = 1000;
+/// Devices kept; past this the one that logged least recently is dropped (a
+/// linear scan, only once the map is full: microseconds at this size).
+const MAX_DEVICES: usize = 5_000;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct LogLine {
@@ -24,6 +27,7 @@ pub struct LogLine {
 
 struct Buffer {
     lines: VecDeque<LogLine>,
+    bytes: usize,
     last: NaiveDateTime,
 }
 
@@ -45,11 +49,14 @@ pub fn record(home_id: &str, device_id: &str, text: &str, at: NaiveDateTime) {
             map.remove(&oldest);
         }
     }
-    let buf = map.entry(k).or_insert_with(|| Buffer { lines: VecDeque::new(), last: at });
-    if buf.lines.len() >= LINES_PER_DEVICE {
-        buf.lines.pop_front();
-    }
+    let buf = map.entry(k).or_insert_with(|| Buffer { lines: VecDeque::new(), bytes: 0, last: at });
+    buf.bytes += text.len();
     buf.lines.push_back(LogLine { at, text });
+    while buf.lines.len() > LINES_PER_DEVICE || (buf.bytes > MAX_BYTES && buf.lines.len() > 1) {
+        if let Some(old) = buf.lines.pop_front() {
+            buf.bytes -= old.text.len();
+        }
+    }
     buf.last = at;
 }
 
@@ -63,9 +70,19 @@ pub fn lines(home_id: &str, device_id: &str) -> Vec<LogLine> {
         .unwrap_or_default()
 }
 
+/// Called from inside the delete's transaction: if it rolls back, the device
+/// just starts with an empty log, which is all a restart would do anyway.
 pub fn forget(home_id: &str, device_id: &str) {
     if let Some(m) = LOGS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         m.remove(&key(home_id, device_id));
+    }
+}
+
+/// Every device of a home that's being deleted.
+pub fn forget_home(home_id: &str) {
+    let prefix = format!("{home_id}/");
+    if let Some(m) = LOGS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.retain(|k, _| !k.starts_with(&prefix));
     }
 }
 
@@ -85,5 +102,22 @@ mod tests {
         assert!(lines("other", "d-test").is_empty());
         forget("h-test", "d-test");
         assert!(lines("h-test", "d-test").is_empty());
+    }
+
+    #[test]
+    fn a_chatty_device_is_held_to_its_byte_budget() {
+        let at = chrono::Utc::now().naive_utc();
+        let long = "x".repeat(900);
+        for _ in 0..100 {
+            record("h-bytes", "d", &long, at);
+        }
+        let l = lines("h-bytes", "d");
+        assert!(l.iter().map(|l| l.text.len()).sum::<usize>() <= MAX_BYTES);
+        assert_eq!(l.len(), MAX_BYTES / 900);
+        record("h-bytes", "d2", "kept", at);
+        record("h-other", "d", "kept", at);
+        forget_home("h-bytes");
+        assert!(lines("h-bytes", "d").is_empty() && lines("h-bytes", "d2").is_empty());
+        assert_eq!(lines("h-other", "d").len(), 1);
     }
 }

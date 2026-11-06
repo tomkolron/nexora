@@ -106,3 +106,77 @@ async fn admins_read_logs_and_act_on_any_device() {
     assert_eq!(admin_status, owner_status, "admin: {admin_body} owner: {owner_body}");
     assert_eq!(admin_body.get("error").is_some(), owner_body.get("error").is_some());
 }
+
+#[actix_web::test]
+async fn a_dismissed_alert_counts_the_same_everywhere() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let a = ctx.user("alice");
+    let (_, dev) = send(&app, "POST", "/devices", As::Bearer(&a), Some(&json!({"name": "Porch"}))).await;
+    let porch = dev["id"].as_str().unwrap().to_string();
+    publish(&ctx, &a, &porch, "status", "online");
+    publish(&ctx, &a, &porch, "health", r#"{"rssi":-88,"uptime":7200,"heap":150000,"min_heap":120000,"reset":"power-on"}"#);
+    let (_, h) = send(&app, "GET", "/home-health", As::Bearer(&a), None).await;
+    let issue = h["issues"][0]["id"].as_str().unwrap().to_string();
+    let dismiss = format!("/home-health/issues/{issue}/dismiss");
+    assert_eq!(send(&app, "POST", &dismiss, As::Bearer(&a), None).await.0, 204);
+
+    // The user hid it, but the problem is still there: the summary, the
+    // device's row and the alert list all still count it.
+    let (_, o) = send(&app, "GET", "/admin/monitoring", As::Bearer(&ctx.app_admin()), None).await;
+    assert_eq!(o["summary"]["alerts"]["critical"], 1, "{o}");
+    assert_eq!(o["devices"][0]["open_alerts"]["critical"], 1);
+    assert!(o["alerts"][0]["dismissed_at"].is_string());
+}
+
+#[actix_web::test]
+async fn a_devices_page_is_its_own_data_only() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let a = ctx.user("alice");
+    let b = ctx.user("bob");
+    let (_, dev) = send(&app, "POST", "/devices", As::Bearer(&a), Some(&json!({"name": "Porch"}))).await;
+    let porch = dev["id"].as_str().unwrap().to_string();
+    let (_, dev) = send(&app, "POST", "/devices", As::Bearer(&b), Some(&json!({"name": "Kettle"}))).await;
+    let kettle = dev["id"].as_str().unwrap().to_string();
+    publish(&ctx, &a, &porch, "status", "online");
+    publish(&ctx, &a, &porch, "fw", "1.6.0");
+    publish(&ctx, &b, &kettle, "status", "online");
+    publish(&ctx, &b, &kettle, "fw", "1.5.0");
+    publish(&ctx, &b, &kettle, "health", r#"{"rssi":-88,"uptime":7200,"heap":150000,"min_heap":120000,"reset":"power-on"}"#);
+    send(&app, "GET", "/home-health", As::Bearer(&b), None).await;
+
+    let admin = ctx.app_admin();
+    let (_, d) = send(&app, "GET", &format!("/admin/monitoring/devices/{porch}"), As::Bearer(&admin), None).await;
+    assert_eq!(d["device"]["owner_email"], "alice@example.com", "{d}");
+    assert_eq!(d["device"]["version"], "1.6.0");
+    assert_eq!(d["device"]["open_alerts"]["critical"], 0);
+    assert_eq!(d["alerts"], json!([]));
+    let (_, d) = send(&app, "GET", &format!("/admin/monitoring/devices/{kettle}"), As::Bearer(&admin), None).await;
+    assert_eq!(d["device"]["owner_email"], "bob@example.com");
+    assert_eq!(d["device"]["version"], "1.5.0");
+    assert_eq!(d["device"]["open_alerts"]["critical"], 1);
+}
+
+#[actix_web::test]
+async fn replayed_log_lines_are_skipped_and_a_deleted_devices_log_goes() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let a = ctx.user("alice");
+    let (_, dev) = send(&app, "POST", "/devices", As::Bearer(&a), Some(&json!({"name": "Porch"}))).await;
+    let porch = dev["id"].as_str().unwrap().to_string();
+    let mut old = Incoming::parse(&format!("home/{}/devices/{porch}/log", a.id), b"retained boot line").unwrap();
+    old.retained = true;
+    write_batch(&mut ctx.conn(), &[old], &mut ChartedTopics::default()).unwrap();
+    publish(&ctx, &a, &porch, "log", "fresh line");
+
+    let admin = ctx.app_admin();
+    let logs = format!("/admin/monitoring/devices/{porch}/logs");
+    let (_, l) = send(&app, "GET", &logs, As::Bearer(&admin), None).await;
+    assert_eq!(l["lines"].as_array().unwrap().len(), 1, "{l}");
+    assert_eq!(l["lines"][0]["text"], "fresh line");
+
+    assert_eq!(send(&app, "DELETE", &format!("/devices/{porch}"), As::Bearer(&a), None).await.0, 204);
+    assert!(nexora::devices::logs::lines(&a.id, &porch).is_empty());
+    assert_eq!(send(&app, "GET", &logs, As::Bearer(&admin), None).await.0, 404);
+}

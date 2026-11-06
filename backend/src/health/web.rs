@@ -98,11 +98,17 @@ pub async fn restart_device_api(
     {
         return HttpResponse::NotFound().json(json!({"error": "device not found"}));
     }
-    let topic = format!("home/{}/devices/{}/restart", home.home_id, device_id);
+    send_to_device(mqtt.get_ref(), &home.home_id, &device_id, "restart").await
+}
+
+/// Sends a one-off request (`restart`, `debug`, …) to a device and answers
+/// for the API. Also the monitoring panel's.
+pub async fn send_to_device(mqtt: &AsyncClient, home_id: &str, device_id: &str, suffix: &str) -> HttpResponse {
+    let topic = format!("home/{home_id}/devices/{device_id}/{suffix}");
     match mqtt.publish(topic, QoS::AtLeastOnce, false, "1").await {
         Ok(()) => HttpResponse::Ok().json(json!({"ok": true})),
         Err(e) => {
-            log::error!("[health] restart publish for device={device_id}: {e}");
+            log::error!("[health] {suffix} publish for device={device_id}: {e}");
             HttpResponse::ServiceUnavailable()
                 .json(json!({"error": "could not reach the device broker"}))
         }

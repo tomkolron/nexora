@@ -227,6 +227,7 @@ fn wipe_home(conn: &mut SqliteConnection, home_id: &str) -> QueryResult<Vec<Stri
             .into_iter()
             .map(|r| r.id)
             .collect();
+    crate::devices::logs::forget_home(home_id);
 
     const DEVICES_OF: &str = "(SELECT id FROM managed_devices WHERE user_id = ?)";
     // Children before parents: the foreign keys without ON DELETE would

@@ -11,44 +11,18 @@ import { apiErrorMessage } from '@nexora/ui/lib/apiError';
 import { confirmAction } from '@nexora/ui/components/ConfirmDialog';
 import { Button, Choice, Note, Sheet, TextInput } from '@nexora/ui/components/AutomationUI';
 import { SEVERITY_COLOR, SEVERITY_LABEL, type Severity, formatUptime, parseUtc, timeAgo } from '@nexora/ui/lib/health';
+import * as M from '@nexora/ui/lib/monitoring';
 import { FONT, T } from '@nexora/ui/tokens';
 
-type Severities = { critical: number; warning: number; info: number };
-type Status = 'online' | 'offline' | 'unknown';
-type Device = {
-  id: string; name: string; home_id: string; owner_name: string; owner_email: string;
-  model: string | null; serial: string | null; created_at: string;
-  status: Status; status_changed_at: string | null; last_seen_at: string | null;
-  uptime_s: number | null; rssi: number | null; free_heap: number | null; min_free_heap: number | null;
-  reset_reason: string | null;
-  version: string | null; target_version: string | null; ota_status: string | null; ota_error: string | null;
-  open_alerts: Severities;
-};
-type Alert = {
-  id: string; home_id: string; owner_name: string; owner_email: string;
-  subject_kind: string; subject_id: string; subject_name: string | null;
-  code: string; severity: Severity; title: string; detail: string;
-  first_seen_at: string; last_seen_at: string; resolved_at: string | null; dismissed_at: string | null;
-};
-type Overview = {
-  summary: {
-    homes: number; devices: number; online: number; offline: number; unknown: number;
-    alerts: Severities; versions: { version: string | null; devices: number }[]; newest_version: string | null;
-  };
-  devices: Device[];
-  alerts: Alert[];
-};
-type Detail = {
-  device: Device;
-  events: { kind: 'connect' | 'disconnect' | 'reboot'; detail: string | null; created_at: string }[];
-  alerts: Alert[];
-  updates: { version: string; phase: string; detail: string | null; created_at: string }[];
-};
+type Severities = M.Severities;
+type Status = M.DeviceStatus;
+type Device = M.MonitoredDevice;
+type Overview = M.MonitoringOverview;
+type Detail = M.MonitoredDeviceDetail;
 
 const REFRESH_MS = 30_000;
 /** How often an open device sheet re-reads the device's log. */
 const LOG_POLL_MS = 3_000;
-const DAY = 86_400_000;
 const STRIP_DAYS = 7;
 
 const STATUS: Record<Status, { label: string; color: string }> = {
@@ -67,7 +41,6 @@ const mono: React.CSSProperties = { fontFamily: FONT.mono, fontSize: 12 };
 
 const when = (ts: string) => new Date(parseUtc(ts)).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const kb = (b: number | null) => (b === null ? '—' : `${Math.round(b / 1024)} KB`);
-const worst = (s: Severities): Severity | null => (s.critical ? 'critical' : s.warning ? 'warning' : s.info ? 'info' : null);
 
 function Dot({ color }: { color: string }) {
   return <span style={{ width: 8, height: 8, borderRadius: 999, background: color, display: 'inline-block', flexShrink: 0 }} />;
@@ -118,33 +91,12 @@ function VersionCell({ d, newest }: { d: Device; newest: string | null }) {
 
 /** Online/offline over the last week, from the connect/disconnect log. */
 function UptimeStrip({ detail }: { detail: Detail }) {
-  const now = Date.now();
-  const start = now - STRIP_DAYS * DAY;
-  const changes = detail.events
-    .filter(e => e.kind !== 'reboot')
-    .map(e => ({ at: parseUtc(e.created_at), up: e.kind === 'connect' }))
-    .sort((a, b) => a.at - b.at);
-  const before = changes.filter(c => c.at <= start).pop();
-  const inWindow = changes.filter(c => c.at > start);
-  const added = parseUtc(detail.device.created_at);
-  // Before the first change we know of: the opposite of it, or nothing known.
-  let state: boolean | null = before ? before.up : inWindow.length ? !inWindow[0].up : detail.device.status === 'online' ? true : null;
-  let t = start;
-  const segs: { from: number; to: number; up: boolean | null }[] = [];
-  for (const c of inWindow) {
-    segs.push({ from: t, to: c.at, up: t < added ? null : state });
-    t = c.at;
-    state = c.up;
-  }
-  segs.push({ from: t, to: now, up: detail.device.status === 'unknown' ? null : detail.device.status === 'online' });
-  const known = segs.filter(s => s.up !== null).reduce((n, s) => n + (s.to - Math.max(s.from, added)), 0);
-  const up = segs.filter(s => s.up).reduce((n, s) => n + (s.to - Math.max(s.from, added)), 0);
-  const reboots = detail.events.filter(e => e.kind === 'reboot' && parseUtc(e.created_at) > start);
+  const { start, end: now, segments: segs, onlineShare, reboots } = M.uptimeTimeline(detail, Date.now(), STRIP_DAYS);
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: T.muted }}>
         <span>Last {STRIP_DAYS} days</span>
-        <span>{known > 0 ? `${((up / known) * 100).toFixed(1)}% online` : 'no data'}</span>
+        <span>{onlineShare === null ? 'no data' : `${(onlineShare * 100).toFixed(1)}% online`}</span>
       </div>
       <div style={{ position: 'relative', height: 22, borderRadius: 6, overflow: 'hidden', background: T.surface2, display: 'flex' }}>
         {segs.map((s, i) => (
@@ -156,8 +108,8 @@ function UptimeStrip({ detail }: { detail: Detail }) {
         ))}
         {reboots.map((r, i) => (
           <div
-            key={`r${i}`} title={`Reboot${r.detail ? ` (${r.detail})` : ''}: ${when(r.created_at)}`}
-            style={{ position: 'absolute', top: 0, bottom: 0, width: 2, background: T.warn, left: `${((parseUtc(r.created_at) - start) / (now - start)) * 100}%` }}
+            key={`r${i}`} title={`Reboot${r.detail ? ` (${r.detail})` : ''}: ${new Date(r.at).toLocaleString()}`}
+            style={{ position: 'absolute', top: 0, bottom: 0, width: 2, background: T.warn, left: `${((r.at - start) / (now - start)) * 100}%` }}
           />
         ))}
       </div>
@@ -240,16 +192,24 @@ function DeviceSheet({ id, newest, onClose, onChanged }: {
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState<'update' | 'restart' | null>(null);
   const [done, setDone] = useState<Done | null>(null);
+  // The device shown now: answers and timers for one opened earlier are dropped.
+  const current = useRef(id);
+  const followUp = useRef<ReturnType<typeof setTimeout>>();
   const reload = useCallback(() => {
     if (!id) return;
-    api.get<Detail>(`/admin/monitoring/devices/${id}`).then(r => setDetail(r.data)).catch(() => setFailed(true));
+    api.get<Detail>(`/admin/monitoring/devices/${id}`)
+      .then(r => { if (current.current === id) setDetail(r.data); })
+      .catch(() => { if (current.current === id) setFailed(true); });
   }, [id]);
   useEffect(() => {
+    current.current = id;
     setDetail(null);
     setFailed(false);
     setDone(null);
+    setBusy(null);
     reload();
-  }, [reload]);
+    return () => clearTimeout(followUp.current);
+  }, [id, reload]);
   const d = detail?.device;
 
   const act = async (kind: 'update' | 'restart') => {
@@ -266,8 +226,10 @@ function DeviceSheet({ id, newest, onClose, onChanged }: {
     if (!ok) return;
     setBusy(kind);
     setDone(null);
+    const still = () => current.current === d.id;
     try {
       const r = await api.post<{ settingsOnly?: boolean }>(`/admin/monitoring/devices/${d.id}/${kind}`);
+      if (!still()) return;
       setDone({
         tone: 'info',
         text: kind === 'restart'
@@ -278,11 +240,14 @@ function DeviceSheet({ id, newest, onClose, onChanged }: {
               ? 'Firmware update sent. Its progress shows under Updates.'
               : 'Update queued. It installs the next time the device comes online.',
       });
-      setTimeout(() => { reload(); onChanged(); }, 4000);
+      // Its status and Updates a moment later, once the device has reacted.
+      clearTimeout(followUp.current);
+      followUp.current = setTimeout(() => { reload(); onChanged(); }, 4000);
     } catch (e) {
+      if (!still()) return;
       setDone({ tone: 'error', text: apiErrorMessage(e, kind === 'update' ? 'Couldn’t send the update.' : 'Couldn’t reach the device.') });
     } finally {
-      setBusy(null);
+      if (still()) setBusy(null);
     }
   };
   return (
@@ -327,7 +292,7 @@ function DeviceSheet({ id, newest, onClose, onChanged }: {
           <UptimeStrip detail={detail} />
 
           <SectionTitle>Alerts</SectionTitle>
-          {detail.alerts.length === 0 ? <span style={{ fontSize: 13, color: T.faint }}>None in the last 30 days.</span> : (
+          {detail.alerts.length === 0 ? <span style={{ fontSize: 13, color: T.faint }}>No alerts.</span> : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {detail.alerts.map(a => (
                 <div key={a.id} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', fontSize: 13, opacity: a.resolved_at ? 0.6 : 1 }}>
@@ -377,11 +342,14 @@ function DeviceSheet({ id, newest, onClose, onChanged }: {
 }
 
 type Tab = 'devices' | 'alerts';
-type StatusFilter = 'all' | Status | 'alerts' | 'behind';
+type StatusFilter = M.DeviceFilter;
 
 export default function MonitoringPanel() {
   const [data, setData] = useState<Overview | null>(null);
+  /** 404: this account isn't an app admin. */
   const [missing, setMissing] = useState(false);
+  /** The last refresh failed (the server restarting, no network): what's shown is older. */
+  const [stale, setStale] = useState(false);
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState<Tab>('devices');
   const [filter, setFilter] = useState<StatusFilter>('all');
@@ -394,7 +362,11 @@ export default function MonitoringPanel() {
     setLoading(true);
     api.get<Overview>('/admin/monitoring')
       .then(r => setData(r.data))
-      .catch(() => setMissing(true))
+      .then(() => setStale(false))
+      .catch(e => {
+        if ((e as { response?: { status?: number } })?.response?.status === 404) setMissing(true);
+        else setStale(true);
+      })
       .finally(() => setLoading(false));
   }, []);
   useEffect(() => {
@@ -404,33 +376,19 @@ export default function MonitoringPanel() {
   }, [load]);
 
   const newest = data?.summary.newest_version ?? null;
-  const q = query.trim().toLowerCase();
-  const matches = (...fields: (string | null)[]) => !q || fields.some(f => f?.toLowerCase().includes(q));
-  const devices = useMemo(() => (data?.devices ?? []).filter(d => {
-    if (filter === 'alerts' && !worst(d.open_alerts)) return false;
-    if (filter === 'behind' && (!d.version || d.version === newest)) return false;
-    if ((filter === 'online' || filter === 'offline' || filter === 'unknown') && d.status !== filter) return false;
-    if (owner && d.home_id !== owner) return false;
-    return matches(d.name, d.owner_name, d.owner_email, d.version, d.model, d.serial, d.id);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [data, filter, q, newest, owner]);
-  const alerts = useMemo(
-    () => (data?.alerts ?? []).filter(a => (!owner || a.home_id === owner) && matches(a.title, a.owner_name, a.owner_email, a.subject_name, a.code)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [data, q, owner],
+  const devices = useMemo(
+    () => M.filterDevices(data?.devices ?? [], { filter, query, owner, newest }),
+    [data, filter, query, owner, newest],
   );
-  const owners = useMemo(() => {
-    const m = new Map<string, { email: string; name: string; devices: number }>();
-    for (const d of data?.devices ?? []) {
-      const o = m.get(d.home_id) ?? { email: d.owner_email, name: d.owner_name, devices: 0 };
-      o.devices += 1;
-      m.set(d.home_id, o);
-    }
-    return Array.from(m.entries()).sort((a, b) => a[1].email.localeCompare(b[1].email));
-  }, [data]);
+  const alerts = useMemo(() => M.filterAlerts(data?.alerts ?? [], { query, owner }), [data, query, owner]);
+  const owners = useMemo(() => M.ownerOptions(data?.devices ?? []), [data]);
 
   if (missing) return <Note tone="error">The monitoring panel is for Nexora&apos;s admins.</Note>;
-  if (!data) return <div style={{ color: T.faint }}>Loading…</div>;
+  if (!data) {
+    return stale
+      ? <Note tone="error">Couldn&apos;t reach the server. Trying again every 30 seconds.</Note>
+      : <div style={{ color: T.faint }}>Loading…</div>;
+  }
   const s = data.summary;
   const maxVersion = Math.max(1, ...s.versions.map(v => v.devices));
 
@@ -447,6 +405,8 @@ export default function MonitoringPanel() {
           <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}><RefreshCw size={14} />{loading ? 'Refreshing…' : 'Refresh'}</span>
         </Button>
       </div>
+
+      {stale && <Note tone="warn">The last refresh failed, so this may be out of date. Trying again every 30 seconds.</Note>}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
         <Stat label="Devices" value={s.devices} sub={`in ${s.homes} ${s.homes === 1 ? 'home' : 'homes'}`} />
@@ -500,7 +460,7 @@ export default function MonitoringPanel() {
             }}
           >
             <option value="">All owners ({owners.length})</option>
-            {owners.map(([home, o]) => <option key={home} value={home}>{o.email} · {o.devices} {o.devices === 1 ? 'device' : 'devices'}</option>)}
+            {owners.map(o => <option key={o.home_id} value={o.home_id}>{o.email} · {o.devices} {o.devices === 1 ? 'device' : 'devices'}</option>)}
           </select>
           <div style={{ flex: '1 1 200px', maxWidth: 280 }}>
             <TextInput placeholder="Search device, owner, email, version…" value={query} onChange={e => setQuery(e.target.value)} />

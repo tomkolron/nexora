@@ -16,13 +16,14 @@ use actix_web::{HttpRequest, HttpResponse, web};
 use chrono::NaiveDateTime;
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
-use rumqttc::{AsyncClient, QoS};
+use rumqttc::AsyncClient;
 use serde::Serialize;
 use serde_json::json;
 
 use crate::admin::require_app_admin;
 use crate::db::{DbPool, db_conn};
 use crate::health::models::{DeviceHealth, HealthIssue};
+use crate::health::web::send_to_device;
 use crate::schema::{device_events, device_firmware, device_health, device_units, health_issues, managed_devices, ota_events, users};
 
 /// Connection events shown for one device (the table keeps up to 1000).
@@ -151,13 +152,21 @@ pub struct DeviceDetail {
     pub updates: Vec<OtaRow>,
 }
 
-/// Orders "1.10.2" after "1.9.0": numeric parts compared as numbers, the rest
-/// as text.
-fn version_key(v: &str) -> Vec<(u64, String)> {
-    v.trim_start_matches('v')
-        .split(['.', '-', '+'])
-        .map(|p| (p.parse::<u64>().unwrap_or(0), p.to_string()))
-        .collect()
+/// Orders versions like semver: "1.10.2" after "1.9.0" (numeric parts as
+/// numbers), and a release after its pre-releases ("1.10.0" after
+/// "1.10.0-rc1"). Build metadata ("+abc") is ignored.
+fn version_key(v: &str) -> (Vec<u64>, bool, String) {
+    let v = v.trim_start_matches('v');
+    let v = v.split('+').next().unwrap_or(v);
+    let (core, pre) = match v.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (v, None),
+    };
+    let mut nums: Vec<u64> = core.split('.').map(|p| p.parse().unwrap_or(0)).collect();
+    while nums.last() == Some(&0) && nums.len() > 1 {
+        nums.pop();
+    }
+    (nums, pre.is_none(), pre.unwrap_or_default().to_string())
 }
 
 fn severity_rank(s: &str) -> u8 {
@@ -173,9 +182,13 @@ struct Owner {
     email: String,
 }
 
-fn owners(conn: &mut SqliteConnection) -> QueryResult<HashMap<String, Owner>> {
-    Ok(users::table
-        .select((users::id, users::name, users::email))
+/// Every account by id, or just `only`'s.
+fn owners(conn: &mut SqliteConnection, only: Option<&str>) -> QueryResult<HashMap<String, Owner>> {
+    let mut q = users::table.select((users::id, users::name, users::email)).into_boxed();
+    if let Some(id) = only {
+        q = q.filter(users::id.eq(id.to_string()));
+    }
+    Ok(q
         .load::<(String, String, String)>(conn)?
         .into_iter()
         .map(|(id, name, email)| (id, Owner { name, email }))
@@ -184,8 +197,13 @@ fn owners(conn: &mut SqliteConnection) -> QueryResult<HashMap<String, Owner>> {
 
 type Firmware = (Option<String>, Option<String>, String, Option<String>);
 
-/// Every device row, optionally just one.
-fn device_rows(conn: &mut SqliteConnection, only: Option<&str>) -> QueryResult<Vec<DeviceRow>> {
+/// Every device row, or just `only`'s: then every query reads that device's
+/// rows alone.
+fn device_rows(
+    conn: &mut SqliteConnection,
+    owners: &HashMap<String, Owner>,
+    only: Option<&str>,
+) -> QueryResult<Vec<DeviceRow>> {
     let mut q = managed_devices::table
         .select((managed_devices::id, managed_devices::user_id, managed_devices::name, managed_devices::created_at))
         .into_boxed();
@@ -194,7 +212,6 @@ fn device_rows(conn: &mut SqliteConnection, only: Option<&str>) -> QueryResult<V
     }
     let devices = q.load::<(String, String, String, NaiveDateTime)>(conn)?;
 
-    let owners = owners(conn)?;
     let mut hq = device_health::table.select(DeviceHealth::as_select()).into_boxed();
     if let Some(id) = only {
         hq = hq.filter(device_health::device_id.eq(id.to_string()));
@@ -204,7 +221,18 @@ fn device_rows(conn: &mut SqliteConnection, only: Option<&str>) -> QueryResult<V
         .into_iter()
         .map(|h| ((h.user_id.clone(), h.device_id.clone()), h))
         .collect();
-    let firmware: HashMap<String, Firmware> = device_firmware::table
+    let mut fq = device_firmware::table.into_boxed();
+    let mut uq = device_units::table.filter(device_units::device_id.is_not_null()).into_boxed();
+    let mut iq = health_issues::table
+        .filter(health_issues::subject_kind.eq("device"))
+        .filter(health_issues::resolved_at.is_null())
+        .into_boxed();
+    if let Some(id) = only {
+        fq = fq.filter(device_firmware::device_id.eq(id.to_string()));
+        uq = uq.filter(device_units::device_id.eq(id.to_string()));
+        iq = iq.filter(health_issues::subject_id.eq(id.to_string()));
+    }
+    let firmware: HashMap<String, Firmware> = fq
         .select((
             device_firmware::device_id,
             device_firmware::current_version,
@@ -216,17 +244,14 @@ fn device_rows(conn: &mut SqliteConnection, only: Option<&str>) -> QueryResult<V
         .into_iter()
         .map(|(id, cur, tgt, st, err)| (id, (cur, tgt, st, err)))
         .collect();
-    let units: HashMap<String, (String, String)> = device_units::table
-        .filter(device_units::device_id.is_not_null())
+    let units: HashMap<String, (String, String)> = uq
         .select((device_units::device_id, device_units::model, device_units::serial))
         .load::<(Option<String>, String, String)>(conn)?
         .into_iter()
         .filter_map(|(d, m, s)| Some((d?, (m, s))))
         .collect();
     let mut open: HashMap<String, Severities> = HashMap::new();
-    for (subject, severity) in health_issues::table
-        .filter(health_issues::subject_kind.eq("device"))
-        .filter(health_issues::resolved_at.is_null())
+    for (subject, severity) in iq
         .select((health_issues::subject_id, health_issues::severity))
         .load::<(String, String)>(conn)?
     {
@@ -272,13 +297,8 @@ fn device_rows(conn: &mut SqliteConnection, only: Option<&str>) -> QueryResult<V
     Ok(rows)
 }
 
-fn alert_rows(
-    conn: &mut SqliteConnection,
-    issues: Vec<HealthIssue>,
-    names: &HashMap<String, String>,
-) -> QueryResult<Vec<AlertRow>> {
-    let owners = owners(conn)?;
-    Ok(issues
+fn alert_rows(issues: Vec<HealthIssue>, owners: &HashMap<String, Owner>, names: &HashMap<String, String>) -> Vec<AlertRow> {
+    issues
         .into_iter()
         .map(|i| {
             let owner = owners.get(&i.user_id);
@@ -300,11 +320,12 @@ fn alert_rows(
                 dismissed_at: i.dismissed_at,
             }
         })
-        .collect())
+        .collect()
 }
 
 pub fn overview(conn: &mut SqliteConnection) -> QueryResult<Overview> {
-    let devices = device_rows(conn, None)?;
+    let owners = owners(conn, None)?;
+    let devices = device_rows(conn, &owners, None)?;
     let names: HashMap<String, String> = devices.iter().map(|d| (d.id.clone(), d.name.clone())).collect();
     let mut issues: Vec<HealthIssue> = health_issues::table
         .filter(health_issues::resolved_at.is_null())
@@ -315,7 +336,7 @@ pub fn overview(conn: &mut SqliteConnection) -> QueryResult<Overview> {
             .cmp(&severity_rank(&b.severity))
             .then(b.first_seen_at.cmp(&a.first_seen_at))
     });
-    let alerts = alert_rows(conn, issues, &names)?;
+    let alerts = alert_rows(issues, &owners, &names);
 
     let mut by_version: HashMap<Option<String>, usize> = HashMap::new();
     let mut severities = Severities::default();
@@ -330,7 +351,9 @@ pub fn overview(conn: &mut SqliteConnection) -> QueryResult<Overview> {
             _ => unknown += 1,
         }
     }
-    for a in alerts.iter().filter(|a| a.dismissed_at.is_none()) {
+    // Dismissed ones too, like each device's count and the Alerts tab: the
+    // user hid it, but the problem is still there.
+    for a in &alerts {
         severities.add(&a.severity);
     }
     let mut versions: Vec<VersionCount> =
@@ -360,7 +383,16 @@ pub fn overview(conn: &mut SqliteConnection) -> QueryResult<Overview> {
 }
 
 pub fn device_detail(conn: &mut SqliteConnection, device_id: &str) -> QueryResult<Option<DeviceDetail>> {
-    let Some(device) = device_rows(conn, Some(device_id))?.into_iter().next() else {
+    let Some(home) = managed_devices::table
+        .find(device_id)
+        .select(managed_devices::user_id)
+        .first::<String>(conn)
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let owners = owners(conn, Some(&home))?;
+    let Some(device) = device_rows(conn, &owners, Some(device_id))?.into_iter().next() else {
         return Ok(None);
     };
     let events = device_events::table
@@ -382,7 +414,7 @@ pub fn device_detail(conn: &mut SqliteConnection, device_id: &str) -> QueryResul
         .select(HealthIssue::as_select())
         .load(conn)?;
     let names = HashMap::from([(device.id.clone(), device.name.clone())]);
-    let alerts = alert_rows(conn, issues, &names)?;
+    let alerts = alert_rows(issues, &owners, &names);
     let updates = ota_events::table
         .filter(ota_events::device_id.eq(device_id))
         .order(ota_events::created_at.desc())
@@ -465,17 +497,6 @@ pub async fn logs_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Path
     }
 }
 
-async fn publish(mqtt: &AsyncClient, home: &str, device_id: &str, suffix: &str) -> HttpResponse {
-    let topic = format!("home/{home}/devices/{device_id}/{suffix}");
-    match mqtt.publish(topic, QoS::AtLeastOnce, false, "1").await {
-        Ok(()) => HttpResponse::Ok().json(json!({"ok": true})),
-        Err(e) => {
-            log::error!("[monitoring] {suffix} publish for device={device_id}: {e}");
-            HttpResponse::ServiceUnavailable().json(json!({"error": "could not reach the device broker"}))
-        }
-    }
-}
-
 /// `POST /admin/monitoring/devices/{id}/logs/request`: asks the device for its
 /// system info (firmware, uptime, heap, Wi-Fi, last reset), which it answers on
 /// its log.
@@ -486,7 +507,7 @@ pub async fn request_logs_api(
     path: web::Path<String>,
 ) -> HttpResponse {
     match admin_and_home(&pool, &req, &path) {
-        Ok((_, home)) => publish(&mqtt, &home, &path, "debug").await,
+        Ok((_, home)) => send_to_device(&mqtt, &home, &path, "debug").await,
         Err(r) => r,
     }
 }
@@ -502,7 +523,7 @@ pub async fn restart_api(
     match admin_and_home(&pool, &req, &path) {
         Ok((admin, home)) => {
             log::info!("[monitoring] {admin} restarted device={} home={home}", path.as_str());
-            publish(&mqtt, &home, &path, "restart").await
+            send_to_device(&mqtt, &home, &path, "restart").await
         }
         Err(r) => r,
     }
@@ -536,5 +557,10 @@ mod tests {
     fn versions_order_numerically() {
         assert!(version_key("1.10.0") > version_key("1.9.3"));
         assert!(version_key("v2.0.0") > version_key("1.99.0"));
+        assert!(version_key("1.10.0") > version_key("1.10.0-rc1"));
+        assert!(version_key("1.10.0-rc2") > version_key("1.10.0-rc1"));
+        assert!(version_key("1.10.0-rc1") > version_key("1.9.9"));
+        assert_eq!(version_key("1.10.0+abc"), version_key("1.10.0"));
+        assert_eq!(version_key("1.10"), version_key("1.10.0"));
     }
 }
