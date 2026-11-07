@@ -219,15 +219,33 @@ diesel::joinable!(managed_devices -> users (user_id));
 diesel::joinable!(template_components -> templates (template_id));
 diesel::joinable!(templates -> users (user_id));
 diesel::joinable!(sync_tombstones -> users (user_id));
+diesel::joinable!(sensor_readings -> sensor_series (series_id));
+diesel::joinable!(sensor_rollups -> sensor_series (series_id));
 
 diesel::table! {
     sensor_readings (id) {
         id -> Integer,
+        series_id -> Integer,
+        recorded_at -> BigInt,
+        value -> Double,
+    }
+}
+
+diesel::table! {
+    sensor_rollups (series_id, bucket) {
+        series_id -> Integer,
+        bucket -> BigInt,
+        value -> Double,
+        samples -> Integer,
+    }
+}
+
+diesel::table! {
+    sensor_series (id) {
+        id -> Integer,
         user_id -> Text,
         device_id -> Text,
         topic -> Text,
-        value -> Double,
-        recorded_at -> Timestamp,
     }
 }
 
@@ -508,6 +526,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     retired_device_logins,
     rollout_devices,
     sensor_readings,
+    sensor_rollups,
+    sensor_series,
     sync_tombstones,
     template_components,
     templates,

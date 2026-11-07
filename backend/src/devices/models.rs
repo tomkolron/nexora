@@ -20,8 +20,9 @@ pub struct UpsertDeviceState {
     pub updated_at: NaiveDateTime,
 }
 
-#[derive(Queryable, Selectable, Serialize, Debug)]
-#[diesel(table_name = crate::schema::sensor_readings)]
+/// One point of a sensor chart, as the API returns it. Points older than the
+/// raw window are 5-minute means (id 0, at the middle of their bucket).
+#[derive(Serialize, Debug)]
 pub struct SensorReading {
     pub id: i32,
     pub user_id: String,
@@ -29,13 +30,4 @@ pub struct SensorReading {
     pub topic: String,
     pub value: f64,
     pub recorded_at: NaiveDateTime,
-}
-
-#[derive(Insertable)]
-#[diesel(table_name = crate::schema::sensor_readings)]
-pub struct NewSensorReading {
-    pub user_id: String,
-    pub device_id: String,
-    pub topic: String,
-    pub value: f64,
 }

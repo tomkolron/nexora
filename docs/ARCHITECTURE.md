@@ -207,7 +207,7 @@ The backend subscribes to `home/#` and processes every incoming message:
 | `home/{uid}/devices/{did}/pong` | Ignored (frontend liveness); refreshes last-seen |
 | `home/{uid}/devices/{did}/status`, `/health` | Connection events + vitals in `device_health` / `device_events` |
 | `home/{uid}/devices/{did}/bridge/*` | Ignored (bridge traffic) |
-| Everything else | Upsert to `device_states`; if numeric, also insert to `sensor_readings` |
+| Everything else | Upsert to `device_states`; if numeric and charted, also insert to `sensor_readings` |
 
 ---
 
@@ -339,7 +339,7 @@ users
   |             |-- 1:N --> firmware_builds
   |
   |-- 1:N --> device_states (composite PK: user_id + device_id)
-  |-- 1:N --> sensor_readings (time-series, auto-pruned)
+  |-- 1:N --> sensor_series --> sensor_readings (raw, 24 h) + sensor_rollups (5-min means, 7 days)
 ```
 
 ### Tables
@@ -352,7 +352,9 @@ users
 | `managed_devices` | ESP32 devices | id, user_id, template_id (nullable), name |
 | `device_units` | Units we sold, registered at the factory | serial (chip MAC) PK, model, code_hash (sha256 of the setup code), home_id/device_id once added (cleared by decommissioning) |
 | `device_states` | Last-known device state | (user_id, device_id) PK, state |
-| `sensor_readings` | Time-series sensor data | device_id, topic, value, recorded_at |
+| `sensor_series` | One per (home, device, topic) with history | id, user_id, device_id, topic (unique) |
+| `sensor_readings` | Raw sensor readings, last 24 h | series_id, recorded_at (unix s), value; index (series_id, recorded_at) |
+| `sensor_rollups` | 5-minute means of older readings, kept 7 days | (series_id, bucket) PK, value, samples |
 | `commands` | Scene definitions | id, user_id, actions (JSON), show_on_home |
 | `firmware_builds` | Build artifacts + status | id, device_id, version, status, artifact_path |
 | `device_firmware` | Per-device OTA state | device_id PK, current/target version, ota_status, progress |

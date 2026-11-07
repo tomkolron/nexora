@@ -242,7 +242,9 @@ fn wipe_home(conn: &mut SqliteConnection, home_id: &str) -> QueryResult<Vec<Stri
         "DELETE FROM device_events WHERE user_id = ?".into(),
         "DELETE FROM device_logs WHERE home_id = ?".into(),
         "DELETE FROM health_issues WHERE user_id = ?".into(),
-        "DELETE FROM sensor_readings WHERE user_id = ?".into(),
+        "DELETE FROM sensor_readings WHERE series_id IN (SELECT id FROM sensor_series WHERE user_id = ?)".into(),
+        "DELETE FROM sensor_rollups WHERE series_id IN (SELECT id FROM sensor_series WHERE user_id = ?)".into(),
+        "DELETE FROM sensor_series WHERE user_id = ?".into(),
         "DELETE FROM device_logins WHERE home_id = ?".into(),
         "DELETE FROM device_migrations WHERE home_id = ?".into(),
         // A unit we sold is free for its next owner, as when decommissioned.

@@ -23,8 +23,6 @@ use crate::schema::{template_components, templates};
 const QUEUE_CAPACITY: usize = 10_000;
 /// Most messages written in one transaction.
 const MAX_BATCH: usize = 500;
-/// History kept per (device, topic).
-pub const READINGS_PER_TOPIC: i64 = 5000;
 /// Tries per batch before it is dropped (waits 0.25 s, 0.5 s, 1 s, 2 s between).
 const WRITE_ATTEMPTS: u32 = 5;
 const PRUNE_EVERY: Duration = Duration::from_secs(600);
@@ -145,7 +143,7 @@ fn run_writer(rx: Receiver<Incoming>, mqtt: AsyncClient) {
         }
 
         if last_prune.elapsed() >= PRUNE_EVERY {
-            match prune_readings(&mut conn, READINGS_PER_TOPIC) {
+            match prune_readings(&mut conn, chrono::Utc::now().timestamp()) {
                 Ok(n) if n > 0 => log::info!("[ingest] pruned {n} old sensor readings"),
                 Ok(_) => {}
                 Err(e) => log::error!("[ingest] prune failed: {e}"),
@@ -336,26 +334,62 @@ fn load_charted(conn: &mut SqliteConnection) -> QueryResult<HashSet<(String, Str
         .collect())
 }
 
-/// Keeps the newest `keep` readings per (user, device, topic).
-pub fn prune_readings(conn: &mut SqliteConnection, keep: i64) -> QueryResult<usize> {
-    diesel::sql_query(
-        "DELETE FROM sensor_readings WHERE id IN (
-           SELECT id FROM (
-             SELECT id, ROW_NUMBER() OVER (
-               PARTITION BY user_id, device_id, topic ORDER BY recorded_at DESC, id DESC
-             ) AS rn
-             FROM sensor_readings
-           ) WHERE rn > ?
-         )",
-    )
-    .bind::<diesel::sql_types::BigInt, _>(keep)
-    .execute(conn)
+/// Rolls raw readings older than the raw window into 5-minute means, and
+/// drops means older than the chart's longest range. `now` is unix seconds.
+///
+/// Every statement walks the (series, time) index once per series and touches
+/// only what is due, so its cost follows the 10 minutes written since the last
+/// run, not the size of the history. Returns the rows removed.
+pub fn prune_readings(conn: &mut SqliteConnection, now: i64) -> QueryResult<usize> {
+    use super::db::{BUCKET_S, HISTORY_S, RAW_WINDOW_S};
+    use diesel::sql_types::BigInt;
+    // On a bucket boundary, so a bucket is never split between raw and mean.
+    let raw_cutoff = (now - RAW_WINDOW_S).div_euclid(BUCKET_S) * BUCKET_S;
+    let mean_cutoff = now - HISTORY_S;
+    conn.immediate_transaction(|conn| {
+        diesel::sql_query(
+            "INSERT INTO sensor_rollups (series_id, bucket, value, samples)
+             SELECT s.id, r.recorded_at / 300 * 300, AVG(r.value), COUNT(*)
+             FROM sensor_series s CROSS JOIN sensor_readings r
+               ON r.series_id = s.id AND r.recorded_at < ?
+             WHERE true
+             GROUP BY s.id, r.recorded_at / 300
+             ON CONFLICT (series_id, bucket) DO UPDATE SET
+               value = (value * samples + excluded.value * excluded.samples)
+                       / (samples + excluded.samples),
+               samples = samples + excluded.samples",
+        )
+        .bind::<BigInt, _>(raw_cutoff)
+        .execute(conn)?;
+        let raw = diesel::sql_query(
+            "DELETE FROM sensor_readings WHERE id IN (
+               SELECT r.id FROM sensor_series s CROSS JOIN sensor_readings r
+                 ON r.series_id = s.id AND r.recorded_at < ?)",
+        )
+        .bind::<BigInt, _>(raw_cutoff)
+        .execute(conn)?;
+        let means = diesel::sql_query(
+            "DELETE FROM sensor_rollups WHERE (series_id, bucket) IN (
+               SELECT m.series_id, m.bucket FROM sensor_series s CROSS JOIN sensor_rollups m
+                 ON m.series_id = s.id AND m.bucket < ?)",
+        )
+        .bind::<BigInt, _>(mean_cutoff)
+        .execute(conn)?;
+        // A series whose device stopped reporting a week ago.
+        diesel::sql_query(
+            "DELETE FROM sensor_series WHERE
+               NOT EXISTS (SELECT 1 FROM sensor_readings r WHERE r.series_id = sensor_series.id)
+               AND NOT EXISTS (SELECT 1 FROM sensor_rollups m WHERE m.series_id = sensor_series.id)",
+        )
+        .execute(conn)?;
+        Ok(raw + means)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::{device_states, sensor_readings};
+    use crate::schema::{device_states, sensor_readings, sensor_rollups, sensor_series};
     use diesel::connection::SimpleConnection;
     use diesel_migrations::MigrationHarness;
 
@@ -384,9 +418,40 @@ mod tests {
 
     fn readings(conn: &mut SqliteConnection, topic: &str) -> i64 {
         sensor_readings::table
-            .filter(sensor_readings::topic.eq(topic))
+            .inner_join(sensor_series::table)
+            .filter(sensor_series::topic.eq(topic))
             .count()
             .get_result(conn)
+            .unwrap()
+    }
+
+    /// A raw temp reading of `device` at unix second `t`.
+    fn raw(conn: &mut SqliteConnection, device: &str, t: i64, value: f64) {
+        conn.batch_execute(&format!(
+            "INSERT OR IGNORE INTO sensor_series (user_id, device_id, topic) VALUES ('u1', '{device}', 'temp');
+             INSERT INTO sensor_readings (series_id, recorded_at, value)
+               SELECT id, {t}, {value} FROM sensor_series WHERE device_id = '{device}';"
+        ))
+        .unwrap();
+    }
+
+    fn means(conn: &mut SqliteConnection, device: &str) -> Vec<(i64, f64, i32)> {
+        sensor_rollups::table
+            .inner_join(sensor_series::table)
+            .filter(sensor_series::device_id.eq(device))
+            .order(sensor_rollups::bucket.asc())
+            .select((sensor_rollups::bucket, sensor_rollups::value, sensor_rollups::samples))
+            .load(conn)
+            .unwrap()
+    }
+
+    fn raw_times(conn: &mut SqliteConnection, device: &str) -> Vec<i64> {
+        sensor_readings::table
+            .inner_join(sensor_series::table)
+            .filter(sensor_series::device_id.eq(device))
+            .order(sensor_readings::recorded_at.asc())
+            .select(sensor_readings::recorded_at)
+            .load(conn)
             .unwrap()
     }
 
@@ -460,42 +525,134 @@ mod tests {
         assert_eq!(readings(&mut conn, "temp"), 2);
     }
 
+    /// A Monday at midnight UTC, on a bucket boundary.
+    const NOW: i64 = 1_793_664_000;
+    const DAY: i64 = 24 * 3600;
+
     #[test]
-    fn prune_keeps_the_newest_readings_per_topic() {
+    fn cleanup_averages_readings_past_a_day_and_drops_them_past_a_week() {
         let mut conn = test_conn();
-        for i in 0..10 {
-            conn.batch_execute(&format!(
-                "INSERT INTO sensor_readings (user_id, device_id, topic, value, recorded_at)
-                 VALUES ('u1', 'd1', 'temp', {i}, '2026-01-01 00:00:{i:02}'),
-                        ('u1', 'd2', 'temp', {i}, '2026-01-01 00:00:{i:02}');"
-            ))
-            .unwrap();
+        // d1: three readings in one 5-minute bucket two days ago, two in the
+        // next, one an hour ago. d2: a reading eight days ago.
+        let old = NOW - 2 * DAY;
+        for (t, v) in [(old, 10.0), (old + 60, 20.0), (old + 299, 30.0), (old + 300, 1.0), (old + 310, 3.0)] {
+            raw(&mut conn, "d1", t, v);
         }
-        let removed = prune_readings(&mut conn, 3).unwrap();
-        assert_eq!(removed, 14);
-        let kept: Vec<f64> = sensor_readings::table
-            .filter(sensor_readings::device_id.eq("d1"))
-            .order(sensor_readings::value.asc())
-            .select(sensor_readings::value)
-            .load(&mut conn)
-            .unwrap();
-        assert_eq!(kept, vec![7.0, 8.0, 9.0]);
+        raw(&mut conn, "d1", NOW - 3600, 5.0);
+        raw(&mut conn, "d2", NOW - 8 * DAY, 7.0);
+
+        let removed = prune_readings(&mut conn, NOW).unwrap();
+        assert_eq!(raw_times(&mut conn, "d1"), vec![NOW - 3600], "the last day stays raw");
+        assert_eq!(means(&mut conn, "d1"), vec![(old, 20.0, 3), (old + 300, 2.0, 2)]);
+        // d2's reading became a mean, which is past the week and goes too —
+        // and with it the series.
+        assert!(means(&mut conn, "d2").is_empty());
+        let series: i64 = sensor_series::table.count().get_result(&mut conn).unwrap();
+        assert_eq!(series, 1);
+        assert_eq!(removed, 6 + 1);
+
+        // Nothing more is due: a second run changes nothing.
+        assert_eq!(prune_readings(&mut conn, NOW).unwrap(), 0);
+        assert_eq!(means(&mut conn, "d1").len(), 2);
+    }
+
+    #[test]
+    fn a_bucket_rolled_up_twice_keeps_one_weighted_mean() {
+        let mut conn = test_conn();
+        let old = NOW - 2 * DAY;
+        raw(&mut conn, "d1", old, 10.0);
+        prune_readings(&mut conn, NOW).unwrap();
+        // A late reading for the same bucket (a clock that was behind).
+        raw(&mut conn, "d1", old + 10, 20.0);
+        raw(&mut conn, "d1", old + 20, 30.0);
+        prune_readings(&mut conn, NOW).unwrap();
+        assert_eq!(means(&mut conn, "d1"), vec![(old, 20.0, 3)]);
+    }
+
+    #[test]
+    fn the_raw_window_ends_on_a_bucket_boundary() {
+        let mut conn = test_conn();
+        // 90 s past a boundary: everything in the bucket that holds now−24h stays raw.
+        let now = NOW + 90;
+        raw(&mut conn, "d1", NOW - DAY, 1.0);
+        raw(&mut conn, "d1", NOW - DAY - 1, 2.0);
+        prune_readings(&mut conn, now).unwrap();
+        assert_eq!(raw_times(&mut conn, "d1"), vec![NOW - DAY]);
+        assert_eq!(means(&mut conn, "d1"), vec![(NOW - DAY - 300, 2.0, 1)]);
     }
 
     #[test]
     fn a_capped_history_query_returns_the_newest_readings_in_order() {
         let mut conn = test_conn();
+        let now = chrono::Utc::now().timestamp();
         for i in 0..10 {
-            conn.batch_execute(&format!(
-                "INSERT INTO sensor_readings (user_id, device_id, topic, value, recorded_at)
-                 VALUES ('u1', 'd1', 'temp', {i}, '2026-01-01 00:00:{i:02}');"
-            ))
-            .unwrap();
+            raw(&mut conn, "d1", now - 100 + i, i as f64);
         }
         let rows = crate::devices::db::get_sensor_readings(&mut conn, "u1", "d1", "temp", None, 3)
             .unwrap();
         let values: Vec<f64> = rows.iter().map(|r| r.value).collect();
         assert_eq!(values, vec![7.0, 8.0, 9.0]);
+        assert!(rows.iter().all(|r| (r.user_id.as_str(), r.device_id.as_str(), r.topic.as_str()) == ("u1", "d1", "temp")));
+        assert_eq!(rows[2].recorded_at.and_utc().timestamp(), now - 91);
+    }
+
+    #[test]
+    fn a_week_of_history_comes_back_as_five_minute_means_oldest_first() {
+        let mut conn = test_conn();
+        let now = chrono::Utc::now().timestamp();
+        let at = |t: i64| chrono::DateTime::from_timestamp(t, 0).unwrap().naive_utc();
+        // Three days ago (a mean once cleaned up) and half an hour ago.
+        let old = (now - 3 * DAY) / 300 * 300;
+        raw(&mut conn, "d1", old, 10.0);
+        raw(&mut conn, "d1", old + 100, 20.0);
+        let recent = (now - 1800) / 300 * 300;
+        raw(&mut conn, "d1", recent + 10, 1.0);
+        raw(&mut conn, "d1", recent + 20, 3.0);
+        prune_readings(&mut conn, now).unwrap();
+
+        let week = crate::devices::db::get_sensor_readings(&mut conn, "u1", "d1", "temp", Some(at(now - 7 * DAY)), 5000)
+            .unwrap();
+        let points: Vec<(i64, f64)> = week.iter().map(|r| (r.recorded_at.and_utc().timestamp(), r.value)).collect();
+        assert_eq!(points, vec![(old + 150, 15.0), (recent + 150, 2.0)]);
+
+        // The last hour is raw.
+        let hour = crate::devices::db::get_sensor_readings(&mut conn, "u1", "d1", "temp", Some(at(now - 3600)), 5000)
+            .unwrap();
+        let values: Vec<f64> = hour.iter().map(|r| r.value).collect();
+        assert_eq!(values, vec![1.0, 3.0]);
+        // A topic with no history at all.
+        assert!(crate::devices::db::get_sensor_readings(&mut conn, "u1", "d9", "temp", None, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_migration_keeps_existing_history() {
+        use diesel::migration::MigrationSource;
+        let mut conn = SqliteConnection::establish(":memory:").unwrap();
+        let migrations = MigrationSource::<diesel::sqlite::Sqlite>::migrations(&crate::db::MIGRATIONS).unwrap();
+        let (before, after): (Vec<_>, Vec<_>) =
+            migrations.into_iter().partition(|m| m.name().to_string().as_str() < "2026-11-07-000002");
+        conn.applied_migrations().unwrap(); // creates the migrations table
+        for m in &before {
+            conn.run_migration(m.as_ref()).unwrap();
+        }
+        conn.batch_execute(
+            "INSERT INTO sensor_readings (user_id, device_id, topic, value, recorded_at) VALUES
+               ('u1', 'd1', 'temp', 21.5, '2026-11-06 10:00:00'),
+               ('u1', 'd1', 'temp', 22.0, '2026-11-06 10:00:15'),
+               ('u1', 'd1', 'hum',  40.0, '2026-11-06 10:00:15'),
+               ('u2', 'd1', 'temp', 18.0, '2026-11-06 10:00:20');",
+        )
+        .unwrap();
+        for m in &after {
+            conn.run_migration(m.as_ref()).unwrap();
+        }
+        let series: i64 = sensor_series::table.count().get_result(&mut conn).unwrap();
+        assert_eq!(series, 3);
+        let rows = crate::devices::db::get_sensor_readings(&mut conn, "u1", "d1", "temp", None, 10).unwrap();
+        let got: Vec<(String, f64)> = rows.iter().map(|r| (r.recorded_at.to_string(), r.value)).collect();
+        assert_eq!(got, vec![("2026-11-06 10:00:00".into(), 21.5), ("2026-11-06 10:00:15".into(), 22.0)]);
+        assert_eq!(rows[0].id, 1, "readings keep their ids");
+        assert_eq!(serde_json::to_value(&rows[0]).unwrap()["recorded_at"], "2026-11-06T10:00:00");
     }
 
     #[test]
