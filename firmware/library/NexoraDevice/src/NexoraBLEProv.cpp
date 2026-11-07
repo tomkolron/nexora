@@ -25,7 +25,8 @@ public:
 };
 
 // Static BLE state — survives across begin()/poll()/stop() calls.
-// Allocated on first begin(); never freed (BLE stack owns it after init).
+// Allocated on first begin() and kept: it's small, and NimBLE only points at
+// these callbacks, it never frees them (stop() tears the stack down around it).
 struct ProvState {
     ProvCB ssid, pass, cmit, did, musr, mpas, brkr, mprt, lank;
     NimBLECharacteristic* dpp = nullptr;
@@ -62,8 +63,10 @@ static void startBle(const String& name) {
     // Reset commit flag in case we're re-entering after a failed attempt.
     s_state->cmit.value = "";
 
-    // Started before (stopped once MQTT connected, now needed again): the
-    // service is still there, so advertise it rather than build a second one.
+    // stop() deinits NimBLE with clearAll, which deletes the server, its
+    // service and the advertising object; s_server is null again then, so a
+    // second begin() (Wi-Fi or MQTT down again) builds all of it afresh.
+    // Only if that deinit failed is the old service still here: advertise it.
     if (s_server != nullptr) {
         NimBLEDevice::startAdvertising();
         s_running = true;
@@ -272,11 +275,26 @@ bool NexoraBLEProv::poll() {
     return commitAndSave();
 }
 
+// Shut the BLE stack down, not just advertising: NimBLE's host task, its
+// buffers and the controller's runtime memory go back to the heap for MQTT
+// and TLS. The controller's memory is NOT released for good
+// (esp_bt_controller_mem_release): the failsafe has to be able to start BLE
+// again without a reboot when Wi-Fi or MQTT goes down later.
 void NexoraBLEProv::stop() {
     if (!s_running) return;
-    NimBLEDevice::stopAdvertising();
-    s_running = false;
-    Serial.println("[prov] BLE fallback stopped (MQTT connected)");
+    s_running = false; // first, so onDisconnect doesn't re-advertise mid-teardown
+    const uint32_t before = ESP.getFreeHeap();
+    if (!NimBLEDevice::deinit(true)) {
+        // Host didn't stop: leave it initialised, just quiet.
+        NimBLEDevice::stopAdvertising();
+        Serial.println("[prov] BLE fallback stopped (MQTT connected), BLE deinit failed");
+        return;
+    }
+    s_server = nullptr;   // deleted by deinit(true)
+    s_inited = false;
+    s_state->dpp = nullptr;
+    Serial.printf("[prov] BLE fallback stopped (MQTT connected), BLE off: free heap %u -> %u bytes\n",
+                  (unsigned)before, (unsigned)ESP.getFreeHeap());
 }
 
 #else // NEXORA_HAS_BLE not defined

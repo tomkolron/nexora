@@ -88,7 +88,8 @@ public:
     // and credentials are saved to NVS — caller must then call ESP.restart().
     bool poll();
 
-    // Stop advertising (call once MQTT connects successfully).
+    // Shut BLE down and give its heap back (call once MQTT connects
+    // successfully). begin() can start it again afterwards.
     void stop();
 
 private:
