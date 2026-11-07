@@ -56,7 +56,10 @@ diesel::table! {
         home_id -> Text,
         state -> Text,
         detail -> Nullable<Text>,
-        sent_at -> Timestamp,
+        since -> Timestamp,
+        attempts -> Integer,
+        errors -> Integer,
+        last_sent_at -> Nullable<Timestamp>,
         updated_at -> Timestamp,
     }
 }

@@ -47,6 +47,35 @@ fn pair(name: &str, state: &str) -> (String, String) {
     (name.to_string(), state.to_string())
 }
 
+const HOUR: i64 = 60;
+
+fn set_firmware(ctx: &Ctx, device: &str, status: &str) {
+    use diesel::prelude::*;
+    use nexora::schema::device_firmware;
+    diesel::update(device_firmware::table.find(device))
+        .set((device_firmware::ota_status.eq(status), device_firmware::target_version.eq(RELEASE_VERSION)))
+        .execute(&mut ctx.conn())
+        .unwrap();
+}
+
+/// The test fakes the rollout's clock, not the update path's: make the last
+/// send look as old as the fake clock says, so a retry isn't refused as an
+/// update still in progress (5 real minutes, ota::state).
+fn age_last_send(ctx: &Ctx, device: &str) {
+    use diesel::prelude::*;
+    use nexora::schema::device_firmware;
+    let long_ago = chrono::Utc::now().naive_utc() - chrono::Duration::hours(1);
+    diesel::update(device_firmware::table.find(device))
+        .set(device_firmware::last_ota_at.eq(Some(long_ago)))
+        .execute(&mut ctx.conn())
+        .unwrap();
+}
+
+async fn detail<S: Svc<B>, B: actix_web::body::MessageBody>(ctx: &Ctx, app: &S, id: &str, name: &str) -> Value {
+    let (_, d) = send(app, "GET", &format!("/admin/rollouts/{id}/devices"), As::Bearer(&ctx.app_admin()), None).await;
+    d.as_array().unwrap().iter().find(|r| r["device_name"] == name).unwrap().clone()
+}
+
 #[actix_web::test]
 async fn a_rollout_goes_to_the_listed_accounts_then_widens() {
     let ctx = Ctx::new();
@@ -54,7 +83,7 @@ async fn a_rollout_goes_to_the_listed_accounts_then_widens() {
     let (ann, bob) = (ctx.user("ann"), ctx.user("bob"));
     let lamp = new_device(&app, &ann, "Lamp").await;
     let fan = new_device(&app, &bob, "Fan").await;
-    let kettle = new_device(&app, &bob, "Kettle").await;
+    new_device(&app, &bob, "Kettle").await;
     publish(&ctx, &ann, &lamp, "status", "online");
     publish(&ctx, &ann, &lamp, "fw", "2026.1001.000000+old");
     let admin = ctx.app_admin();
@@ -74,35 +103,94 @@ async fn a_rollout_goes_to_the_listed_accounts_then_widens() {
     // Ann's lamp is online: sent now. Bob's devices aren't in it.
     run(&ctx, 0).await;
     assert_eq!(states(&ctx, &app, &id).await, [pair("Lamp", "sent")]);
-
-    // It installs the release and says so: updated.
     publish(&ctx, &ann, &lamp, "fw", RELEASE_VERSION);
     run(&ctx, 1).await;
     assert_eq!(states(&ctx, &app, &id).await, [pair("Lamp", "updated")]);
 
-    // Everyone: Bob's offline devices get it when they next connect.
+    // Everyone: Bob's offline devices wait for their chance.
     let (s, r) = send(&app, "PUT", &format!("/admin/rollouts/{id}"), As::Bearer(&admin), Some(&json!({"percent": 100}))).await;
     assert_eq!(s, 200, "{r}");
     assert_eq!(r["reach"], json!({"homes": 2, "devices": 3, "on_release": 1}));
     run(&ctx, 2).await;
-    assert_eq!(states(&ctx, &app, &id).await, [pair("Fan", "queued"), pair("Kettle", "queued"), pair("Lamp", "updated")]);
-    let r = rollout(&ctx, &app).await;
-    assert_eq!(r["counts"]["queued"], 2);
-    assert_eq!(r["status"], "active", "still waiting on Bob's devices");
+    assert_eq!(states(&ctx, &app, &id).await, [pair("Fan", "waiting"), pair("Kettle", "waiting"), pair("Lamp", "updated")]);
 
-    for d in [&fan, &kettle] {
-        publish(&ctx, &bob, d, "fw", RELEASE_VERSION);
-    }
-    run(&ctx, 3).await;
+    // The fan comes online a day later: sent then.
+    publish(&ctx, &bob, &fan, "status", "online");
+    run(&ctx, 24 * HOUR).await;
+    assert_eq!(detail(&ctx, &app, &id, "Fan").await["state"], "sent");
+    publish(&ctx, &bob, &fan, "fw", RELEASE_VERSION);
+    run(&ctx, 24 * HOUR + 1).await;
+
+    // The kettle never shows up in its 72 hours: expired, and that's the end.
+    run(&ctx, 2 + 72 * HOUR + 1).await;
+    assert_eq!(states(&ctx, &app, &id).await, [pair("Fan", "updated"), pair("Kettle", "expired"), pair("Lamp", "updated")]);
     let r = rollout(&ctx, &app).await;
-    assert_eq!(r["counts"]["updated"], 3, "{r}");
+    assert_eq!(r["counts"]["updated"], 2, "{r}");
+    assert_eq!(r["counts"]["expired"], 1);
     assert_eq!(r["status"], "done");
-    let (_, l) = send(&app, "GET", "/admin/rollouts", As::Bearer(&admin), None).await;
-    assert_eq!(l["fleet"], json!({"devices": 3, "on_release": 3}));
 }
 
 #[actix_web::test]
-async fn it_pauses_itself_after_too_many_failures_and_can_be_resumed() {
+async fn a_failed_try_is_retried_after_a_wait() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let ann = ctx.user("ann");
+    let lamp = new_device(&app, &ann, "Lamp").await;
+    publish(&ctx, &ann, &lamp, "status", "online");
+    let (_, r) = send(&app, "POST", "/admin/rollouts", As::Bearer(&ctx.app_admin()), Some(&json!({"home_ids": [ann.id], "max_failures": 10}))).await;
+    let id = r["id"].as_str().unwrap().to_string();
+
+    run(&ctx, 0).await;
+    publish(&ctx, &ann, &lamp, "ota/status", &json!({"phase": "failed", "version": RELEASE_VERSION, "detail": "sha mismatch"}).to_string());
+    run(&ctx, 1).await;
+    let d = detail(&ctx, &app, &id, "Lamp").await;
+    assert_eq!(d["state"], "waiting", "{d}");
+    assert_eq!(d["detail"], "try 1 of 5: sha mismatch");
+    age_last_send(&ctx, &lamp);
+    run(&ctx, 10).await;
+    assert_eq!(detail(&ctx, &app, &id, "Lamp").await["state"], "waiting", "not before 15 minutes");
+    run(&ctx, 17).await;
+    let d = detail(&ctx, &app, &id, "Lamp").await;
+    assert_eq!((d["state"].as_str(), d["attempts"].as_i64()), (Some("sent"), Some(2)), "{d}");
+    publish(&ctx, &ann, &lamp, "fw", RELEASE_VERSION);
+    run(&ctx, 18).await;
+    assert_eq!(detail(&ctx, &app, &id, "Lamp").await["state"], "updated");
+}
+
+#[actix_web::test]
+async fn a_device_that_never_answers_is_tried_five_times_then_failed() {
+    let ctx = Ctx::new();
+    let app = app!(ctx);
+    let ann = ctx.user("ann");
+    let lamp = new_device(&app, &ann, "Lamp").await;
+    publish(&ctx, &ann, &lamp, "status", "online");
+    let (_, r) = send(&app, "POST", "/admin/rollouts", As::Bearer(&ctx.app_admin()), Some(&json!({"home_ids": [ann.id], "max_failures": 1}))).await;
+    let id = r["id"].as_str().unwrap().to_string();
+    // Sent, 30 minutes of silence, 15 minutes' wait: five times over.
+    for t in [0, 20, 31, 47, 78, 94, 125, 141, 172, 188] {
+        age_last_send(&ctx, &lamp);
+        run(&ctx, t).await;
+    }
+    let d = detail(&ctx, &app, &id, "Lamp").await;
+    assert_eq!((d["state"].as_str(), d["attempts"].as_i64()), (Some("sent"), Some(5)), "{d}");
+    // Silence while retrying isn't a failure the rollout pauses for.
+    assert_eq!(rollout(&ctx, &app).await["status"], "active");
+    run(&ctx, 219).await;
+    let d = detail(&ctx, &app, &id, "Lamp").await;
+    assert_eq!(d["state"], "failed");
+    assert_eq!(d["detail"], "no answer within 30 minutes (after 5 tries)");
+    // Given up on, it counts.
+    run(&ctx, 220).await;
+    assert_eq!(rollout(&ctx, &app).await["status"], "paused");
+
+    // It installs the release after all: counted as updated.
+    publish(&ctx, &ann, &lamp, "fw", RELEASE_VERSION);
+    run(&ctx, 221).await;
+    assert_eq!(detail(&ctx, &app, &id, "Lamp").await["state"], "updated");
+}
+
+#[actix_web::test]
+async fn a_rollback_is_final_and_pauses_at_the_limit() {
     let ctx = Ctx::new();
     let app = app!(ctx);
     let ann = ctx.user("ann");
@@ -110,44 +198,45 @@ async fn it_pauses_itself_after_too_many_failures_and_can_be_resumed() {
     let fan = new_device(&app, &ann, "Fan").await;
     publish(&ctx, &ann, &lamp, "status", "online");
     let admin = ctx.app_admin();
-    let (_, r) = send(&app, "POST", "/admin/rollouts", As::Bearer(&admin), Some(&json!({"home_ids": [ann.id], "max_failures": 1, "per_minute": 1}))).await;
+    let (_, r) = send(&app, "POST", "/admin/rollouts", As::Bearer(&admin), Some(&json!({"home_ids": [ann.id], "max_failures": 1}))).await;
     let id = r["id"].as_str().unwrap().to_string();
 
-    // One a minute: the online lamp first.
     run(&ctx, 0).await;
-    assert_eq!(states(&ctx, &app, &id).await, [pair("Lamp", "sent")]);
-    publish(&ctx, &ann, &lamp, "ota/status", &json!({"phase": "failed", "version": RELEASE_VERSION, "detail": "sha mismatch"}).to_string());
+    set_firmware(&ctx, &lamp, "rolled_back");
     run(&ctx, 1).await;
+    assert_eq!(detail(&ctx, &app, &id, "Lamp").await["state"], "failed", "not retried");
+    run(&ctx, 2).await;
     let r = rollout(&ctx, &app).await;
     assert_eq!(r["status"], "paused", "{r}");
     assert!(r["status_reason"].as_str().unwrap().contains("1 devices failed"));
-    assert_eq!(states(&ctx, &app, &id).await, [pair("Lamp", "failed")], "nothing more sent while paused");
-    let (_, d) = send(&app, "GET", &format!("/admin/rollouts/{id}/devices"), As::Bearer(&admin), None).await;
-    assert_eq!(d[0]["detail"], "sha mismatch");
 
-    // Resumed with a higher limit, it carries on.
+    // Paused, the fan's 72 hours don't run out; resuming gives it fresh ones.
+    run(&ctx, 80 * HOUR).await;
+    assert_eq!(detail(&ctx, &app, &id, "Fan").await["state"], "waiting");
     let (s, r) = send(&app, "PUT", &format!("/admin/rollouts/{id}"), As::Bearer(&admin), Some(&json!({"status": "active", "max_failures": 5}))).await;
     assert_eq!(s, 200, "{r}");
     assert_eq!(r["status_reason"], Value::Null);
-    run(&ctx, 2).await;
-    assert_eq!(states(&ctx, &app, &id).await, [pair("Fan", "queued"), pair("Lamp", "failed")]);
+    let d = detail(&ctx, &app, &id, "Fan").await;
+    let since = chrono::NaiveDateTime::parse_from_str(d["since"].as_str().unwrap(), "%Y-%m-%dT%H:%M:%S%.f").unwrap();
+    assert!(chrono::Utc::now().naive_utc() - since < chrono::Duration::minutes(1), "{d}");
     let _ = fan;
 }
 
 #[actix_web::test]
-async fn a_device_that_never_answers_counts_as_failed() {
+async fn a_reported_failure_counts_toward_the_limit_while_it_is_retried() {
     let ctx = Ctx::new();
     let app = app!(ctx);
     let ann = ctx.user("ann");
     let lamp = new_device(&app, &ann, "Lamp").await;
     publish(&ctx, &ann, &lamp, "status", "online");
-    let (_, r) = send(&app, "POST", "/admin/rollouts", As::Bearer(&ctx.app_admin()), Some(&json!({"home_ids": [ann.id]}))).await;
+    let (_, r) = send(&app, "POST", "/admin/rollouts", As::Bearer(&ctx.app_admin()), Some(&json!({"home_ids": [ann.id], "max_failures": 1}))).await;
     let id = r["id"].as_str().unwrap().to_string();
     run(&ctx, 0).await;
-    run(&ctx, 20).await;
-    assert_eq!(states(&ctx, &app, &id).await, [pair("Lamp", "sent")], "still within the 30 minutes");
-    run(&ctx, 31).await;
-    assert_eq!(states(&ctx, &app, &id).await, [pair("Lamp", "failed")]);
+    set_firmware(&ctx, &lamp, "failed");
+    run(&ctx, 1).await;
+    assert_eq!(detail(&ctx, &app, &id, "Lamp").await["state"], "waiting", "a retry is due");
+    run(&ctx, 2).await;
+    assert_eq!(rollout(&ctx, &app).await["status"], "paused", "but a bad release stops early");
 }
 
 #[actix_web::test]
@@ -162,6 +251,7 @@ async fn devices_on_the_release_and_unsupported_boards_are_left_alone() {
     assert_eq!(s, 200);
     let (_, r) = send(&app, "POST", "/admin/rollouts", As::Bearer(&ctx.app_admin()), Some(&json!({"percent": 100}))).await;
     let id = r["id"].as_str().unwrap().to_string();
+    // Skipped at once, though it's offline: no waiting out 72 hours.
     run(&ctx, 0).await;
     assert_eq!(states(&ctx, &app, &id).await, [pair("Odd", "skipped")]);
     let r = rollout(&ctx, &app).await;

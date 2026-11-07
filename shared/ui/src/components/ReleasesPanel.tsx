@@ -2,8 +2,9 @@
 // The releases panel (app admins only, see backend/src/ota/rollouts.rs): roll
 // the server's firmware release out to customers' devices in stages. Pick
 // accounts and/or a percentage of the rest; a worker on the server sends it to
-// a few devices a minute (online ones at once, offline ones when they next
-// connect) and pauses itself if too many fail.
+// a few devices a minute. Each device has 72 hours to get it: it's sent
+// whenever it's online in that time and retried after a failure. The rollout
+// pauses itself if too many devices fail.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshCw, X } from 'lucide-react';
@@ -29,10 +30,11 @@ const PART: Record<R.Part['key'], { label: string; color: string }> = {
   updated: { label: 'updated', color: T.online },
   already: { label: 'already on it', color: `color-mix(in srgb, ${T.online} 45%, ${T.surface2})` },
   sent: { label: 'installing', color: T.accent },
-  queued: { label: 'waiting to connect', color: T.reconnecting },
+  waiting: { label: 'waiting to come online or retry', color: T.reconnecting },
   failed: { label: 'failed', color: T.danger },
+  expired: { label: 'not online in 72 h', color: T.muted2 },
   skipped: { label: 'skipped', color: T.faint },
-  waiting: { label: 'not sent yet', color: T.surface2 },
+  unreached: { label: 'not reached yet', color: T.surface2 },
 };
 
 const STATUS: Record<R.RolloutStatus, { label: string; color: string }> = {
@@ -43,10 +45,10 @@ const STATUS: Record<R.RolloutStatus, { label: string; color: string }> = {
 };
 
 const STATE_COLOR: Record<R.RolloutDeviceState, string> = {
-  updated: T.online, sent: T.accent, queued: T.reconnecting, failed: T.danger, skipped: T.faint,
+  updated: T.online, sent: T.accent, waiting: T.reconnecting, failed: T.danger, expired: T.muted2, skipped: T.faint,
 };
 const STATE_LABEL: Record<R.RolloutDeviceState, string> = {
-  updated: 'Updated', sent: 'Installing', queued: 'Waiting to connect', failed: 'Failed', skipped: 'Skipped',
+  updated: 'Updated', sent: 'Installing', waiting: 'Waiting', failed: 'Failed', expired: 'Not online in 72 h', skipped: 'Skipped',
 };
 
 const when = (ts: string) => new Date(parseUtc(ts)).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -73,7 +75,7 @@ function ProgressBar({ rollout }: { rollout: R.Rollout }) {
       <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 12, color: T.muted }}>
         {parts.filter(p => p.count > 0).map(p => (
           <span key={p.key} style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
-            <span style={{ width: 8, height: 8, borderRadius: 999, background: PART[p.key].color, border: p.key === 'waiting' ? `1px solid ${T.borderStrong}` : undefined }} />
+            <span style={{ width: 8, height: 8, borderRadius: 999, background: PART[p.key].color, border: p.key === 'unreached' ? `1px solid ${T.borderStrong}` : undefined }} />
             {p.count} {PART[p.key].label}
           </span>
         ))}
@@ -239,7 +241,8 @@ function StartRollout({ version, owners, onStarted }: { version: string; owners:
       <div>
         <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600, color: T.text }}>Start a rollout</h2>
         <p style={{ margin: '4px 0 0', fontSize: 13, color: T.muted }}>
-          Start small: a few accounts you trust, or a few percent. You can widen it, pause it or cancel it at any time.
+          Start small: a few accounts you trust, or a few percent. Each device has 72 hours to get it: it&apos;s sent
+          whenever it&apos;s online then, and retried up to 5 times if it fails. You can widen, pause or cancel it at any time.
         </p>
       </div>
       <TargetFields t={t} set={setT} owners={owners} disabled={busy} />
@@ -262,8 +265,8 @@ function RolloutDevices({ id, refreshKey }: { id: string; refreshKey: number }) 
   if (!rows.length) return <span style={{ fontSize: 13, color: T.faint }}>Nothing sent yet.</span>;
   return (
     <div style={{ overflowX: 'auto', maxHeight: 360, overflowY: 'auto', border: `1px solid ${T.hairline}`, borderRadius: 10 }}>
-      <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 620 }}>
-        <thead><tr>{['Device', 'Account', 'State', 'Since'].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
+      <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 760 }}>
+        <thead><tr>{['Device', 'Account', 'State', 'Tries', 'Window ends', 'Changed'].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
         <tbody>
           {rows.map(d => (
             <tr key={d.device_id}>
@@ -272,6 +275,10 @@ function RolloutDevices({ id, refreshKey }: { id: string; refreshKey: number }) 
               <td style={td}>
                 <Chip color={STATE_COLOR[d.state]}>{STATE_LABEL[d.state]}</Chip>
                 {d.detail && <div style={{ color: T.faint, fontSize: 12, marginTop: 4 }}>{d.detail}</div>}
+              </td>
+              <td style={{ ...td, whiteSpace: 'nowrap' }}>{d.attempts ? `${d.attempts} of 5` : '—'}</td>
+              <td style={{ ...td, whiteSpace: 'nowrap', color: T.muted }}>
+                {d.state === 'waiting' || d.state === 'sent' ? when(d.until) : '—'}
               </td>
               <td style={{ ...td, whiteSpace: 'nowrap' }} title={when(d.updated_at)}>{timeAgo(d.updated_at)}</td>
             </tr>
@@ -311,7 +318,7 @@ function OpenRollout({ rollout, owners, onChanged, refreshKey }: {
   const cancel = async () => {
     const ok = await confirmAction({
       title: 'Cancel this rollout?', confirmLabel: 'Cancel rollout',
-      message: 'Nothing more is sent. Devices already updated keep the release, and ones waiting to connect still install it when they do.',
+      message: 'Nothing more is sent, and no more retries. Devices already updated keep the release.',
     });
     if (ok) put({ status: 'cancelled' });
   };
@@ -375,8 +382,8 @@ function PastRollouts({ rollouts }: { rollouts: R.Rollout[] }) {
   return (
     <section style={{ ...card, padding: 0, overflowX: 'auto' }}>
       <h2 style={{ margin: 0, padding: '14px 18px 6px', fontSize: 15, fontWeight: 600, color: T.text }}>Earlier rollouts</h2>
-      <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 640 }}>
-        <thead><tr>{['Release', 'Status', 'Updated', 'Failed', 'Started'].map(h => <th key={h} style={{ ...th, paddingLeft: 18 }}>{h}</th>)}</tr></thead>
+      <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 720 }}>
+        <thead><tr>{['Release', 'Status', 'Updated', 'Failed', 'Not online', 'Started'].map(h => <th key={h} style={{ ...th, paddingLeft: 18 }}>{h}</th>)}</tr></thead>
         <tbody>
           {rollouts.map(r => (
             <tr key={r.id}>
@@ -387,6 +394,7 @@ function PastRollouts({ rollouts }: { rollouts: R.Rollout[] }) {
               </td>
               <td style={{ ...td, paddingLeft: 18 }}>{r.counts.updated}</td>
               <td style={{ ...td, paddingLeft: 18, color: r.counts.failed ? T.danger : T.text2 }}>{r.counts.failed}</td>
+              <td style={{ ...td, paddingLeft: 18 }}>{r.counts.expired}</td>
               <td style={{ ...td, paddingLeft: 18, whiteSpace: 'nowrap' }} title={when(r.created_at)}>{timeAgo(r.created_at)} · {r.created_by}</td>
             </tr>
           ))}

@@ -406,6 +406,21 @@ pub async fn update_device(
     deliver_generic(conn, mqtt, home_id, device_id, &board_id, &cfg, image, deploy).await
 }
 
+/// Why `update_device` couldn't update this device whatever its state: its
+/// board has no image in the release, or the server's broker rules the
+/// generic image out. None: it can be updated.
+pub fn unsupported(conn: &mut diesel::SqliteConnection, device_id: &str) -> Option<UpdateError> {
+    if !generic_fits_server() {
+        return Some(UpdateError::WrongBroker);
+    }
+    let board_id = device_board(conn, device_id);
+    if super::release::for_board(&board_id).is_some() {
+        return None;
+    }
+    let label = boards::resolve(Some(&board_id)).label.clone();
+    Some(UpdateError::Unsupported { board: board_id, label })
+}
+
 /// Whether this server's devices can run the generic image. It trusts only
 /// our pinned roots for TLS (firmware/sketch/nexora_roots.h), like the units we
 /// sell, so a server whose device broker is some other one keeps compiling.

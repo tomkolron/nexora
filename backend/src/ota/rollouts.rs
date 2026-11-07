@@ -7,14 +7,21 @@
 //! home: raising 10 % to 50 % keeps the first 10 % and adds to them, and every
 //! device in a home gets the release together.
 //!
-//! A worker (`start`) runs `tick` every minute. For each active rollout it
-//! settles what it sent (updated, failed, no answer), pauses it once
-//! `max_failures` devices have failed, and sends the release to up to
-//! `per_minute` more devices, online ones first. Each send is the owner's
-//! Update (ota::web::update_device): online devices get it at once, offline
-//! ones when they next connect (ota::auto). A device running the release
-//! already is left alone. When the server is deployed with a newer release,
-//! the rollout of the old one ends.
+//! Each targeted device gets WINDOW (72 hours) from when the rollout first
+//! targets it: at the start, or later, if it's added to a targeted account or
+//! the rollout is widened. Whenever it's online in that time, it's sent the
+//! release (the owner's Update, ota::web::update_device). A try that fails or
+//! goes unanswered for ATTEMPT_TIMEOUT is retried after RETRY_AFTER, up to
+//! MAX_ATTEMPTS; a rollback is final (the release didn't boot there). Out of
+//! time, a device never online is `expired`, one tried is `failed`; either
+//! still counts as updated if it installs the release later.
+//!
+//! A worker (`start`) runs `tick` every minute: it settles each device, pauses
+//! the rollout once `max_failures` devices have reported a failure or rolled
+//! back (being offline doesn't count), reaches newly targeted devices, and
+//! sends to up to `per_minute` due devices that are online. A device running
+//! the release already is left alone. When the server is deployed with a
+//! newer release, the rollout of the old one ends.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration as StdDuration;
@@ -34,19 +41,27 @@ use crate::db::{DbPool, db_conn};
 use crate::schema::{device_firmware, device_health, firmware_rollouts, managed_devices, rollout_devices, users};
 
 const TICK: StdDuration = StdDuration::from_secs(60);
+/// How long a device has, from when the rollout first targets it, to get the
+/// release: it's sent whenever it's online in that time.
+pub const WINDOW: Duration = Duration::hours(72);
 /// A device sent the release that hasn't installed it or reported a failure
-/// after this long counts as failed.
-pub const NO_ANSWER_AFTER: Duration = Duration::minutes(30);
+/// after this long is tried again.
+pub const ATTEMPT_TIMEOUT: Duration = Duration::minutes(30);
+/// The wait after a try that didn't take, before the next.
+pub const RETRY_AFTER: Duration = Duration::minutes(15);
+/// Tries per device before it's given up on.
+pub const MAX_ATTEMPTS: i32 = 5;
 
 pub const ACTIVE: &str = "active";
 pub const PAUSED: &str = "paused";
 pub const DONE: &str = "done";
 pub const CANCELLED: &str = "cancelled";
 
+pub const WAITING: &str = "waiting";
 pub const SENT: &str = "sent";
-pub const QUEUED: &str = "queued";
 pub const UPDATED: &str = "updated";
 pub const FAILED: &str = "failed";
+pub const EXPIRED: &str = "expired";
 pub const SKIPPED: &str = "skipped";
 
 pub const DEFAULT_PER_MINUTE: i32 = 20;
@@ -164,18 +179,64 @@ fn set_device(conn: &mut SqliteConnection, rollout: &str, device: &str, state: &
     Ok(())
 }
 
-/// Moves what was sent on: installed, failed (reported, rolled back, or no
-/// answer within NO_ANSWER_AFTER), or still on its way.
+/// One send that didn't take: try again later, or give up after
+/// MAX_ATTEMPTS. `reported` (the device said it failed) counts toward the
+/// rollout's failure limit; silence doesn't.
+fn attempt_failed(
+    conn: &mut SqliteConnection,
+    rollout: &str,
+    device: &str,
+    attempts: i32,
+    reported: bool,
+    why: &str,
+    now: NaiveDateTime,
+) -> QueryResult<()> {
+    let (state, detail) = if attempts >= MAX_ATTEMPTS {
+        (FAILED, format!("{why} (after {attempts} tries)"))
+    } else {
+        (WAITING, format!("try {attempts} of {MAX_ATTEMPTS}: {why}"))
+    };
+    diesel::update(rollout_devices::table.find((rollout, device)))
+        .set((
+            rollout_devices::state.eq(state),
+            rollout_devices::detail.eq(detail),
+            rollout_devices::errors.eq(rollout_devices::errors + i32::from(reported)),
+            rollout_devices::updated_at.eq(now),
+        ))
+        .execute(conn)?;
+    Ok(())
+}
+
+#[derive(Queryable)]
+struct Row {
+    device_id: String,
+    state: String,
+    since: NaiveDateTime,
+    attempts: i32,
+    last_sent_at: Option<NaiveDateTime>,
+}
+
+/// Moves each device on: installed (also late, after it was given up on),
+/// failed and retried, rolled back (final), or out of its WINDOW.
 fn settle(conn: &mut SqliteConnection, r: &Rollout, now: NaiveDateTime) -> QueryResult<()> {
-    let pending = rollout_devices::table
+    // A paused rollout's devices don't run out of time (resuming gives the
+    // waiting ones a fresh WINDOW).
+    let expire = r.status == ACTIVE;
+    let rows: Vec<Row> = rollout_devices::table
         .filter(rollout_devices::rollout_id.eq(&r.id))
-        .filter(rollout_devices::state.eq_any([SENT, QUEUED]))
-        .select((rollout_devices::device_id, rollout_devices::state, rollout_devices::sent_at))
-        .load::<(String, String, NaiveDateTime)>(conn)?;
-    if pending.is_empty() {
+        .filter(rollout_devices::state.eq_any([WAITING, SENT, FAILED, EXPIRED]))
+        .select((
+            rollout_devices::device_id,
+            rollout_devices::state,
+            rollout_devices::since,
+            rollout_devices::attempts,
+            rollout_devices::last_sent_at,
+        ))
+        .load(conn)?;
+    if rows.is_empty() {
         return Ok(());
     }
-    let ids: Vec<&str> = pending.iter().map(|p| p.0.as_str()).collect();
+    let ids: Vec<&str> = rows.iter().map(|p| p.device_id.as_str()).collect();
     let fw: HashMap<String, (Option<String>, Option<String>, String, Option<String>)> = device_firmware::table
         .filter(device_firmware::device_id.eq_any(&ids))
         .select((
@@ -189,18 +250,47 @@ fn settle(conn: &mut SqliteConnection, r: &Rollout, now: NaiveDateTime) -> Query
         .into_iter()
         .map(|(d, c, t, s, e)| (d, (c, t, s, e)))
         .collect();
-    for (device, state, sent_at) in pending {
-        let f = fw.get(&device);
+    for row in rows {
+        let f = fw.get(&row.device_id);
         if f.and_then(|f| f.0.as_deref()) == Some(r.version.as_str()) {
-            set_device(conn, &r.id, &device, UPDATED, None, now)?;
-        } else if let Some((_, Some(target), status, error)) = f
-            && *target == r.version
-            && (status == "failed" || status == super::auto::ROLLED_BACK)
-        {
-            let detail = error.clone().unwrap_or_else(|| status.clone());
-            set_device(conn, &r.id, &device, FAILED, Some(&detail), now)?;
-        } else if state == SENT && now - sent_at > NO_ANSWER_AFTER {
-            set_device(conn, &r.id, &device, FAILED, Some("no answer within 30 minutes"), now)?;
+            set_device(conn, &r.id, &row.device_id, UPDATED, None, now)?;
+            continue;
+        }
+        if row.state == SENT {
+            let ours = f.is_some_and(|f| f.1.as_deref() == Some(r.version.as_str()));
+            match f.map(|f| f.2.as_str()) {
+                // It didn't start, and the bootloader went back: the release
+                // itself is the problem on this device. Not retried.
+                Some(super::auto::ROLLED_BACK) if ours => {
+                    let why = f.and_then(|f| f.3.clone()).unwrap_or_else(|| "rolled back".into());
+                    diesel::update(rollout_devices::table.find((&r.id, &row.device_id)))
+                        .set((
+                            rollout_devices::state.eq(FAILED),
+                            rollout_devices::detail.eq(why),
+                            rollout_devices::errors.eq(rollout_devices::errors + 1),
+                            rollout_devices::updated_at.eq(now),
+                        ))
+                        .execute(conn)?;
+                    continue;
+                }
+                Some("failed") if ours => {
+                    let why = f.and_then(|f| f.3.clone()).unwrap_or_else(|| "the update failed".into());
+                    attempt_failed(conn, &r.id, &row.device_id, row.attempts, true, &why, now)?;
+                    continue;
+                }
+                _ => {}
+            }
+            if row.last_sent_at.is_some_and(|t| now - t > ATTEMPT_TIMEOUT) {
+                attempt_failed(conn, &r.id, &row.device_id, row.attempts, false, "no answer within 30 minutes", now)?;
+                continue;
+            }
+        }
+        if expire && row.state == WAITING && now - row.since > WINDOW {
+            if row.attempts == 0 {
+                set_device(conn, &r.id, &row.device_id, EXPIRED, Some("not online in its 72 hours"), now)?;
+            } else {
+                set_device(conn, &r.id, &row.device_id, FAILED, Some("not updated within 72 hours"), now)?;
+            }
         }
     }
     Ok(())
@@ -214,61 +304,105 @@ fn count_state(conn: &mut SqliteConnection, rollout: &str, states: &[&str]) -> Q
         .get_result(conn)
 }
 
-/// The devices to send to next, online ones first: targeted, not sent to by
-/// this rollout yet, and not running the release.
-fn candidates(conn: &mut SqliteConnection, r: &Rollout, f: &Fleet) -> QueryResult<Vec<(String, String, bool)>> {
-    let done: HashSet<String> = rollout_devices::table
+/// Devices that reported a failure or rolled back (even if a retry is still
+/// to come), or that were given up on after trying: what the failure limit
+/// counts. Devices that were just offline don't.
+fn failures(conn: &mut SqliteConnection, rollout: &str) -> QueryResult<i64> {
+    rollout_devices::table
+        .filter(rollout_devices::rollout_id.eq(rollout))
+        .filter(rollout_devices::state.ne(UPDATED))
+        .filter(rollout_devices::errors.gt(0).or(rollout_devices::state.eq(FAILED)))
+        .count()
+        .get_result(conn)
+}
+
+/// Starts the 72 hours of every targeted device the rollout hasn't reached
+/// yet: new since it started, offline then, or in an account it was widened
+/// to. Devices already on the release aren't added.
+fn reach_new(conn: &mut SqliteConnection, r: &Rollout, f: &Fleet, now: NaiveDateTime) -> QueryResult<usize> {
+    let known: HashSet<String> = rollout_devices::table
         .filter(rollout_devices::rollout_id.eq(&r.id))
         .select(rollout_devices::device_id)
         .load::<String>(conn)?
         .into_iter()
         .collect();
     let listed = r.listed();
-    let mut next: Vec<(String, String, bool)> = f
-        .devices
-        .iter()
-        .filter(|(d, h)| {
-            targets(&r.version, r.percent, &listed, h)
-                && !done.contains(d)
-                && f.versions.get(d).map(String::as_str) != Some(r.version.as_str())
-        })
-        .map(|(d, h)| (d.clone(), h.clone(), f.online.contains(d)))
-        .collect();
-    // Stable: online first, then in the order devices were added.
-    next.sort_by_key(|c| !c.2);
-    Ok(next)
-}
-
-async fn send_batch(conn: &mut SqliteConnection, mqtt: &AsyncClient, r: &Rollout, now: NaiveDateTime) -> QueryResult<()> {
-    let f = fleet(conn)?;
-    let mut sent = 0;
-    for (device, home, online) in candidates(conn, r, &f)? {
-        if sent >= r.per_minute {
-            break;
+    let mut added = 0;
+    for (device, home) in &f.devices {
+        if known.contains(device)
+            || !targets(&r.version, r.percent, &listed, home)
+            || f.versions.get(device).map(String::as_str) == Some(r.version.as_str())
+        {
+            continue;
         }
-        let (state, detail) = match update_device(conn, mqtt, &home, &device, online).await {
-            Ok(d) if d.settings_only => (UPDATED, None),
-            Ok(d) if d.deployed => (SENT, None),
-            Ok(_) => (QUEUED, None),
-            // Already updating (the owner pressed Update): try again next tick.
-            Err(UpdateError::Busy(_)) => continue,
-            // Deleted since the list was read.
-            Err(UpdateError::NotFound) => continue,
-            Err(e @ UpdateError::Unsupported { .. }) => (SKIPPED, Some(e.to_string())),
-            Err(e) => (FAILED, Some(e.to_string())),
+        let (state, detail) = match super::web::unsupported(conn, device) {
+            Some(e) => (SKIPPED, Some(e.to_string())),
+            None => (WAITING, None),
         };
         diesel::insert_into(rollout_devices::table)
             .values((
                 rollout_devices::rollout_id.eq(&r.id),
-                rollout_devices::device_id.eq(&device),
-                rollout_devices::home_id.eq(&home),
+                rollout_devices::device_id.eq(device),
+                rollout_devices::home_id.eq(home),
                 rollout_devices::state.eq(state),
-                rollout_devices::detail.eq(detail.as_deref()),
-                rollout_devices::sent_at.eq(now),
+                rollout_devices::detail.eq(detail),
+                rollout_devices::since.eq(now),
                 rollout_devices::updated_at.eq(now),
             ))
             .execute(conn)?;
-        sent += 1;
+        added += 1;
+    }
+    Ok(added)
+}
+
+/// Sends the release to up to `per_minute` waiting devices that are online
+/// and due (never tried, or RETRY_AFTER since their last try failed).
+async fn send_batch(conn: &mut SqliteConnection, mqtt: &AsyncClient, r: &Rollout, f: &Fleet, now: NaiveDateTime) -> QueryResult<()> {
+    let mut due: Vec<(String, String, i32, NaiveDateTime)> = rollout_devices::table
+        .filter(rollout_devices::rollout_id.eq(&r.id))
+        .filter(rollout_devices::state.eq(WAITING))
+        // Never tried, or RETRY_AFTER since the try failed (when the row
+        // last changed: attempt_failed).
+        .filter(rollout_devices::last_sent_at.is_null().or(rollout_devices::updated_at.le(now - RETRY_AFTER)))
+        .select((rollout_devices::device_id, rollout_devices::home_id, rollout_devices::attempts, rollout_devices::since))
+        .load::<(String, String, i32, NaiveDateTime)>(conn)?
+        .into_iter()
+        .filter(|d| f.online.contains(&d.0))
+        .collect();
+    // Retries before first tries, so a flaky device isn't left behind; then
+    // the longest-waiting first.
+    due.sort_by_key(|d| (std::cmp::Reverse(d.2), d.3));
+    let mut sent = 0;
+    for (device, home, attempts, _) in due.into_iter().take(r.per_minute.max(0) as usize) {
+        let attempts = attempts + 1;
+        match update_device(conn, mqtt, &home, &device, true).await {
+            Ok(d) if d.settings_only => set_device(conn, &r.id, &device, UPDATED, None, now)?,
+            Ok(_) => {
+                diesel::update(rollout_devices::table.find((&r.id, &device)))
+                    .set((
+                        rollout_devices::state.eq(SENT),
+                        rollout_devices::attempts.eq(attempts),
+                        rollout_devices::last_sent_at.eq(Some(now)),
+                        rollout_devices::updated_at.eq(now),
+                    ))
+                    .execute(conn)?;
+                sent += 1;
+            }
+            // Already updating (the owner pressed Update): next minute.
+            Err(UpdateError::Busy(_)) => {}
+            Err(UpdateError::NotFound) => set_device(conn, &r.id, &device, SKIPPED, Some("device deleted"), now)?,
+            Err(e @ (UpdateError::Unsupported { .. } | UpdateError::WrongBroker)) => {
+                set_device(conn, &r.id, &device, SKIPPED, Some(&e.to_string()), now)?
+            }
+            // The server couldn't send it (settings, database): a try that
+            // failed on our side, not the device's.
+            Err(e) => {
+                diesel::update(rollout_devices::table.find((&r.id, &device)))
+                    .set((rollout_devices::attempts.eq(attempts), rollout_devices::last_sent_at.eq(Some(now))))
+                    .execute(conn)?;
+                attempt_failed(conn, &r.id, &device, attempts, false, &e.to_string(), now)?;
+            }
+        }
     }
     if sent > 0 {
         log::info!("[rollout] {} v{}: sent to {sent} devices", r.id, r.version);
@@ -297,19 +431,20 @@ pub async fn tick(conn: &mut SqliteConnection, mqtt: &AsyncClient, release: Opti
         if r.status != ACTIVE {
             continue;
         }
-        let failed = count_state(conn, &r.id, &[FAILED])?;
+        let failed = failures(conn, &r.id)?;
         if failed >= i64::from(r.max_failures) {
             let reason = format!("paused automatically: {failed} devices failed to update");
             log::warn!("[rollout] {} v{} {reason}", r.id, r.version);
             set_status(conn, &r.id, PAUSED, Some(&reason), now)?;
             continue;
         }
-        send_batch(conn, mqtt, &r, now).await?;
-        if r.percent == 100 && count_state(conn, &r.id, &[SENT, QUEUED])? == 0 {
-            let f = fleet(conn)?;
-            if candidates(conn, &r, &f)?.is_empty() {
-                set_status(conn, &r.id, DONE, Some("every device has been sent the release"), now)?;
-            }
+        let f = fleet(conn)?;
+        reach_new(conn, &r, &f, now)?;
+        send_batch(conn, mqtt, &r, &f, now).await?;
+        // Everyone reached and settled: finished. A partial rollout stays
+        // open, to widen.
+        if r.percent == 100 && count_state(conn, &r.id, &[WAITING, SENT])? == 0 {
+            set_status(conn, &r.id, DONE, Some("every device has had its chance"), now)?;
         }
     }
     Ok(())
@@ -344,10 +479,11 @@ pub fn start(pool: DbPool, mqtt: AsyncClient) {
 
 #[derive(Serialize, Default, Debug)]
 pub struct Counts {
+    pub waiting: i64,
     pub sent: i64,
-    pub queued: i64,
     pub updated: i64,
     pub failed: i64,
+    pub expired: i64,
     pub skipped: i64,
 }
 
@@ -397,10 +533,11 @@ fn view(conn: &mut SqliteConnection, r: Rollout, f: &Fleet) -> QueryResult<Rollo
         .load::<(String, i64)>(conn)?
     {
         match state.as_str() {
+            WAITING => counts.waiting = n,
             SENT => counts.sent = n,
-            QUEUED => counts.queued = n,
             UPDATED => counts.updated = n,
             FAILED => counts.failed = n,
+            EXPIRED => counts.expired = n,
             _ => counts.skipped = n,
         }
     }
@@ -649,6 +786,19 @@ pub async fn update_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Pa
     // A status the admin set clears the reason the worker gave.
     let reason = if body.status.is_some() { None } else { r.status_reason.clone() };
     let now = Utc::now().naive_utc();
+    if r.status == PAUSED && status == ACTIVE {
+        // Resuming: the devices still waiting get a fresh WINDOW from now.
+        let fresh = diesel::update(
+            rollout_devices::table
+                .filter(rollout_devices::rollout_id.eq(&r.id))
+                .filter(rollout_devices::state.eq(WAITING)),
+        )
+        .set(rollout_devices::since.eq(now))
+        .execute(conn);
+        if let Err(e) = fresh {
+            return internal(e);
+        }
+    }
     let updated = diesel::update(firmware_rollouts::table.find(&r.id))
         .set((
             firmware_rollouts::percent.eq(percent),
@@ -672,6 +822,11 @@ pub async fn update_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::Pa
     one(conn, &r.id, StatusCode::OK)
 }
 
+type DeviceRow = (
+    String, Option<String>, String, Option<String>, String, Option<String>,
+    NaiveDateTime, i32, Option<NaiveDateTime>, NaiveDateTime,
+);
+
 #[derive(Serialize)]
 pub struct DeviceView {
     pub device_id: String,
@@ -680,7 +835,11 @@ pub struct DeviceView {
     pub owner_email: Option<String>,
     pub state: String,
     pub detail: Option<String>,
-    pub sent_at: NaiveDateTime,
+    /// When its WINDOW started and ends.
+    pub since: NaiveDateTime,
+    pub until: NaiveDateTime,
+    pub attempts: i32,
+    pub last_sent_at: Option<NaiveDateTime>,
     pub updated_at: NaiveDateTime,
 }
 
@@ -705,22 +864,25 @@ pub async fn devices_api(pool: web::Data<DbPool>, req: HttpRequest, path: web::P
                 users::email.nullable(),
                 rollout_devices::state,
                 rollout_devices::detail,
-                rollout_devices::sent_at,
+                rollout_devices::since,
+                rollout_devices::attempts,
+                rollout_devices::last_sent_at,
                 rollout_devices::updated_at,
             ))
-            .load::<(String, Option<String>, String, Option<String>, String, Option<String>, NaiveDateTime, NaiveDateTime)>(conn)?;
+            .load::<DeviceRow>(conn)?;
         let mut v: Vec<DeviceView> = rows
             .into_iter()
-            .map(|(device_id, device_name, home_id, owner_email, state, detail, sent_at, updated_at)| DeviceView {
-                device_id, device_name, home_id, owner_email, state, detail, sent_at, updated_at,
+            .map(|(device_id, device_name, home_id, owner_email, state, detail, since, attempts, last_sent_at, updated_at)| DeviceView {
+                device_id, device_name, home_id, owner_email, state, detail, since, until: since + WINDOW, attempts, last_sent_at, updated_at,
             })
             .collect();
         let rank = |s: &str| match s {
             FAILED => 0,
             SENT => 1,
-            QUEUED => 2,
-            SKIPPED => 3,
-            _ => 4,
+            WAITING => 2,
+            EXPIRED => 3,
+            SKIPPED => 4,
+            _ => 5,
         };
         v.sort_by(|a, b| rank(&a.state).cmp(&rank(&b.state)).then(b.updated_at.cmp(&a.updated_at)));
         Ok(Some(v))

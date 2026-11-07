@@ -2,7 +2,7 @@
 // for the releases panel (components/ReleasesPanel.tsx).
 
 export type RolloutStatus = 'active' | 'paused' | 'done' | 'cancelled';
-export type RolloutDeviceState = 'sent' | 'queued' | 'updated' | 'failed' | 'skipped';
+export type RolloutDeviceState = 'waiting' | 'sent' | 'updated' | 'failed' | 'expired' | 'skipped';
 
 export type Reach = { homes: number; devices: number; on_release: number };
 export type RolloutCounts = Record<RolloutDeviceState, number>;
@@ -36,19 +36,28 @@ export type RolloutDevice = {
   owner_email: string | null;
   state: RolloutDeviceState;
   detail: string | null;
-  sent_at: string;
+  /** Its 72 hours to get the release: from when the rollout reached it. */
+  since: string;
+  until: string;
+  /** Times it's been sent the release (retried after a failure, up to 5). */
+  attempts: number;
+  last_sent_at: string | null;
   updated_at: string;
 };
 
 export const isOpen = (r: Rollout) => r.status === 'active' || r.status === 'paused';
 
-export type Part = { key: 'updated' | 'already' | 'sent' | 'queued' | 'failed' | 'skipped' | 'waiting'; count: number };
+export type Part = {
+  key: 'updated' | 'already' | 'sent' | 'waiting' | 'failed' | 'expired' | 'skipped' | 'unreached';
+  count: number;
+};
 
 /**
  * The devices a rollout reaches, split for its progress bar: installed by
- * it, already on the release before it got to them, on their way, waiting to
- * connect, failed, skipped, and not sent yet. Adds up to `reach.devices`
- * (devices that have left the reach, e.g. after narrowing it, are dropped).
+ * it, already on the release before it got to them, installing now, waiting
+ * (to come online, or for a retry), failed, out of time, skipped, and not
+ * reached yet (the worker picks them up within a minute). Adds up to
+ * `reach.devices` (devices that left the reach, after narrowing it, drop out).
  */
 export function progressParts(r: Rollout): Part[] {
   const c = r.counts;
@@ -58,8 +67,9 @@ export function progressParts(r: Rollout): Part[] {
     { key: 'updated', count: c.updated },
     { key: 'already', count: already },
     { key: 'sent', count: c.sent },
-    { key: 'queued', count: c.queued },
+    { key: 'waiting', count: c.waiting },
     { key: 'failed', count: c.failed },
+    { key: 'expired', count: c.expired },
     { key: 'skipped', count: c.skipped },
   ];
   // Keep within the total, in this order, so the bar never overflows.
@@ -68,7 +78,7 @@ export function progressParts(r: Rollout): Part[] {
     p.count = Math.min(p.count, left);
     left -= p.count;
   }
-  parts.push({ key: 'waiting', count: left });
+  parts.push({ key: 'unreached', count: left });
   return parts;
 }
 
