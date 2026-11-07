@@ -1,4 +1,5 @@
 pub mod account;
+pub mod admin;
 pub mod db;
 pub mod delete;
 pub mod email_codes;

@@ -7,12 +7,13 @@ import { useEffect, useState } from 'react';
 import NextLink from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import useSWR from 'swr';
-import { Activity, Blocks, Cpu, Download, Factory, House, Settings, Sparkles, Timer, Rocket, Users, type LucideIcon } from 'lucide-react';
+import { Blocks, ChevronDown, Cpu, Download, House, Settings, ShieldCheck, Sparkles, Timer, Users, type LucideIcon } from 'lucide-react';
 import NexoraLogo from '@/components/NexoraLogo';
 import { listTemplates, useGetUser } from '@/lib/api';
 import { isNative } from '@/lib/mobileSession';
 import { signOut } from '../lib/auth';
 import { pageAllowed } from '../lib/home';
+import { adminGroupOpen, adminLinks, isAdminPath, rememberAdminGroup } from '../lib/adminNav';
 import { FONT, T } from '../tokens';
 
 export const SIDEBAR_WIDTH = 244;
@@ -58,6 +59,24 @@ export function Avatar({ name, picture, size = 34 }: { name?: string; picture?: 
   );
 }
 
+function SideLink({ link, active }: { link: NavLink; active: boolean }) {
+  const Icon = link.icon ?? Settings;
+  return (
+    <NextLink
+      href={link.href}
+      aria-current={active ? 'page' : undefined}
+      style={{
+        display: 'flex', alignItems: 'center', gap: 12, padding: '9px 10px', borderRadius: 10,
+        textDecoration: 'none', fontSize: 14, fontWeight: active ? 600 : 500,
+        color: active ? T.text : T.muted, background: active ? T.surfaceActive : 'transparent',
+      }}
+    >
+      <Icon size={18} strokeWidth={1.75} color={active ? T.accent : T.muted2} aria-hidden />
+      {link.label}
+    </NextLink>
+  );
+}
+
 export default function NavBar({ hideDownload = false, extraLinks = [] }: {
   hideDownload?: boolean;
   /** Consumer-specific pages, appended after the shared ones. */
@@ -76,14 +95,13 @@ export default function NavBar({ hideDownload = false, extraLinks = [] }: {
   const links = [
     ...(hideDownload ? allLinks.filter(l => l.href !== '/download') : allLinks),
     ...extraLinks,
-    // Nexora's own admins: making the units we sell (flashing needs Chrome's
-    // Web Serial, so the website only) and watching them in customers' homes.
-    ...(user?.app_admin && !isNative() ? [{ href: '/admin/factory', label: 'Factory', icon: Factory }] : []),
-    ...(user?.app_admin ? [
-      { href: '/admin/monitoring', label: 'Monitoring', icon: Activity },
-      { href: '/admin/releases', label: 'Releases', icon: Rocket },
-    ] : []),
   ].filter(l => pageAllowed(user, l.href));
+  // Nexora's own admin pages, grouped under "Admin" (open on an admin page).
+  const admin = adminLinks(user?.app_admin, isNative());
+  const onAdminPage = isAdminPath(pathname);
+  const [adminOpen, setAdminOpen] = useState(false);
+  useEffect(() => { setAdminOpen(onAdminPage || adminGroupOpen()); }, [onAdminPage]);
+  const toggleAdmin = () => setAdminOpen(o => { rememberAdminGroup(!o); return !o; });
   // A room's page belongs to Home, where rooms are managed.
   const isActive = (href: string) => pathname.startsWith(href) || (href === '/dashboard' && pathname.startsWith('/rooms'));
   const firstName = user?.name?.split(' ')[0] ?? '';
@@ -119,24 +137,29 @@ export default function NavBar({ hideDownload = false, extraLinks = [] }: {
         </div>
 
         <nav style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          {links.map(l => {
-            const active = isActive(l.href);
-            const Icon = l.icon ?? Settings;
-            return (
-              <NextLink
-                key={l.href} href={l.href}
-                aria-current={active ? 'page' : undefined}
+          {links.map(l => <SideLink key={l.href} link={l} active={isActive(l.href)} />)}
+          {admin.length > 0 && (
+            <>
+              <button
+                type="button" onClick={toggleAdmin} aria-expanded={adminOpen}
                 style={{
+                  all: 'unset', boxSizing: 'border-box', cursor: 'pointer',
                   display: 'flex', alignItems: 'center', gap: 12, padding: '9px 10px', borderRadius: 10,
-                  textDecoration: 'none', fontSize: 14, fontWeight: active ? 600 : 500,
-                  color: active ? T.text : T.muted, background: active ? T.surfaceActive : 'transparent',
+                  fontSize: 14, fontWeight: onAdminPage && !adminOpen ? 600 : 500,
+                  color: onAdminPage && !adminOpen ? T.text : T.muted,
                 }}
               >
-                <Icon size={18} strokeWidth={1.75} color={active ? T.accent : T.muted2} aria-hidden />
-                {l.label}
-              </NextLink>
-            );
-          })}
+                <ShieldCheck size={18} strokeWidth={1.75} color={onAdminPage ? T.accent : T.muted2} aria-hidden />
+                <span style={{ flex: 1 }}>Admin</span>
+                <ChevronDown size={16} color={T.muted2} aria-hidden style={{ transform: adminOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s ease' }} />
+              </button>
+              {adminOpen && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginLeft: 19, paddingLeft: 9, borderLeft: `1px solid ${T.hairline}` }}>
+                  {admin.map(l => <SideLink key={l.href} link={l} active={pathname.startsWith(l.href)} />)}
+                </div>
+              )}
+            </>
+          )}
         </nav>
 
         <div style={{

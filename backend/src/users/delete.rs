@@ -379,7 +379,16 @@ pub async fn delete_account_api(
         done.wiped.iter().map(|(h, _)| h).collect::<Vec<_>>()
     );
 
-    let mqtt = mqtt.get_ref();
+    after_delete(conn, mqtt.get_ref(), &done).await;
+    HttpResponse::Ok()
+        .cookie(clear_session_cookie())
+        .json(json!({ "ok": true }))
+}
+
+/// What follows a deletion over MQTT: handed-over homes' devices get new
+/// logins, deleted homes' devices wipe themselves, and every home touched
+/// syncs. Also the accounts panel's (crate::users::admin).
+pub async fn after_delete(conn: &mut SqliteConnection, mqtt: &AsyncClient, done: &Deleted) {
     for home_id in &done.handed_over {
         crate::homes::web::rotate_device_logins(conn, mqtt, home_id);
         crate::sync::notify::publish_sync_available(mqtt, home_id).await;
@@ -396,9 +405,6 @@ pub async fn delete_account_api(
     if let Some(home_id) = &done.left {
         crate::sync::notify::publish_sync_available(mqtt, home_id).await;
     }
-    HttpResponse::Ok()
-        .cookie(clear_session_cookie())
-        .json(json!({ "ok": true }))
 }
 
 #[cfg(test)]

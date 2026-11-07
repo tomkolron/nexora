@@ -665,32 +665,39 @@ pub async fn delete_device_api(
         return r;
     }
     let device_id = path.into_inner();
-    // Same as decommissioning first: the device wipes itself and a unit we sold
-    // can be claimed again (a deleted device was left logged in, holding its
-    // unit, with no way back to setup mode).
-    match get_managed_device(conn, &device_id, &home.home_id) {
-        Ok(Some(_)) => {
-            if let Err(e) = remove_device(conn, mqtt.get_ref(), &home.home_id, &device_id).await {
-                log::error!("{e}");
-                return HttpResponse::InternalServerError().finish();
-            }
-        }
-        Ok(None) => return HttpResponse::NotFound().finish(),
-        Err(e) => {
-            log::error!("{e}");
-            return HttpResponse::InternalServerError().finish();
-        }
-    }
-    match delete_managed_device(conn, &device_id, &home.home_id) {
-        Ok(0) => HttpResponse::NotFound().finish(),
-        Ok(_) => {
-            publish_sync_available(mqtt.get_ref(), &home.home_id).await;
-            HttpResponse::NoContent().finish()
-        }
+    match delete_device(conn, mqtt.get_ref(), &home.home_id, &device_id).await {
+        Ok(true) => HttpResponse::NoContent().finish(),
+        Ok(false) => HttpResponse::NotFound().finish(),
         Err(e) => {
             log::error!("{e}");
             HttpResponse::InternalServerError().finish()
         }
+    }
+}
+
+/// Deletes `device_id` from `home_id`, as its owner's Delete does; also the
+/// accounts panel's (crate::users::admin). Same as decommissioning first: the
+/// device wipes itself and a unit we sold can be claimed again (a deleted
+/// device was left logged in, holding its unit, with no way back to setup
+/// mode). False: no such device in that home.
+pub async fn delete_device(
+    conn: &mut diesel::SqliteConnection,
+    mqtt: &AsyncClient,
+    home_id: &str,
+    device_id: &str,
+) -> Result<bool, String> {
+    match get_managed_device(conn, device_id, home_id) {
+        Ok(Some(_)) => remove_device(conn, mqtt, home_id, device_id).await.map_err(|e| e.to_string())?,
+        Ok(None) => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    }
+    match delete_managed_device(conn, device_id, home_id) {
+        Ok(0) => Ok(false),
+        Ok(_) => {
+            publish_sync_available(mqtt, home_id).await;
+            Ok(true)
+        }
+        Err(e) => Err(e.to_string()),
     }
 }
 

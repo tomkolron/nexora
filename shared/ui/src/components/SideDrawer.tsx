@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import NextLink from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
-  Activity, Blocks, Cpu, Download, Factory, House, LogOut, Rocket, Settings, Sparkles, Timer, User, Users,
+  Blocks, ChevronDown, Cpu, Download, House, LogOut, Settings, ShieldCheck, Sparkles, Timer, User, Users,
   type LucideIcon,
 } from 'lucide-react';
 import { T } from '../tokens';
@@ -15,6 +15,7 @@ import { signOut } from '../lib/auth';
 import { useSwipeToClose } from '../lib/swipeToClose';
 import { useGetUser } from '@/lib/api';
 import { pageAllowed } from '../lib/home';
+import { adminGroupOpen, adminLinks, isAdminPath, rememberAdminGroup } from '../lib/adminNav';
 
 export type NavItem = { href: string; label: string; icon: LucideIcon };
 
@@ -48,12 +49,38 @@ export function HamburgerIcon({ color = '#938f9e' }: { color?: string }) {
   );
 }
 
+function DrawerLink({ item, active, open, onClose }: { item: NavItem; active: boolean; open: boolean; onClose: () => void }) {
+  const Icon = item.icon;
+  return (
+    <NextLink
+      href={item.href}
+      onClick={onClose}
+      tabIndex={open ? 0 : -1}
+      style={{
+        display: 'flex', alignItems: 'center', gap: 14, minHeight: 50,
+        padding: '0 6px', borderRadius: 10, textDecoration: 'none',
+        background: active ? T.surfaceActive : 'transparent',
+        color: active ? T.text : T.text2,
+      }}
+    >
+      <Icon size={18} strokeWidth={1.75} color={active ? T.accent : T.muted2} aria-hidden />
+      <span style={{ fontSize: 15, fontWeight: active ? 600 : 500 }}>{item.label}</span>
+    </NextLink>
+  );
+}
+
 export default function SideDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const pathname = usePathname();
   const router = useRouter();
   const { user } = useGetUser();
   const [loading, setLoading] = useState(false);
   const swipeRef = useSwipeToClose<HTMLDivElement>(onClose, open);
+  // Nexora's own admin pages, grouped under "Admin" (open on an admin page).
+  const admin = adminLinks(user?.app_admin, isNative());
+  const onAdminPage = isAdminPath(pathname);
+  const [adminOpen, setAdminOpen] = useState(false);
+  useEffect(() => { setAdminOpen(onAdminPage || adminGroupOpen()); }, [onAdminPage]);
+  const toggleAdmin = () => setAdminOpen(o => { rememberAdminGroup(!o); return !o; });
 
   useEffect(() => {
     if (!open) return;
@@ -105,37 +132,32 @@ export default function SideDrawer({ open, onClose }: { open: boolean; onClose: 
         <div style={{ width: 36, height: 4, borderRadius: 999, background: T.borderStrong, margin: '4px auto 12px' }} />
         <div style={{ fontSize: 13, fontWeight: 500, color: T.muted, padding: '0 4px 6px' }}>All pages</div>
         <nav style={{ display: 'flex', flexDirection: 'column' }}>
-          {[
-            ...navItems(),
-            // Nexora's own admins: the factory panel (website only, like the
-            // sidebar's) and monitoring (here too).
-            ...(user?.app_admin && !isNative() ? [{ href: '/admin/factory', label: 'Factory', icon: Factory }] : []),
-            ...(user?.app_admin ? [
-              { href: '/admin/monitoring', label: 'Monitoring', icon: Activity },
-              { href: '/admin/releases', label: 'Releases', icon: Rocket },
-            ] : []),
-          ].filter(({ href }) => pageAllowed(user, href)).map(({ href, label, icon: Icon }) => {
-            const active = pathname.startsWith(href);
-            return (
-              <NextLink
-                key={href}
-                href={href}
-                onClick={onClose}
-                tabIndex={open ? 0 : -1}
+          {navItems().filter(({ href }) => pageAllowed(user, href)).map(item => (
+            <DrawerLink key={item.href} item={item} active={pathname.startsWith(item.href)} open={open} onClose={onClose} />
+          ))}
+          {admin.length > 0 && (
+            <>
+              <button
+                type="button" onClick={toggleAdmin} aria-expanded={adminOpen} tabIndex={open ? 0 : -1}
                 style={{
-                  display: 'flex', alignItems: 'center', gap: 14, minHeight: 50,
-                  padding: '0 6px', borderRadius: 10, textDecoration: 'none',
-                  background: active ? T.surfaceActive : 'transparent',
-                  color: active ? T.text : T.text2,
+                  all: 'unset', boxSizing: 'border-box', cursor: 'pointer', width: '100%',
+                  display: 'flex', alignItems: 'center', gap: 14, minHeight: 50, padding: '0 6px', borderRadius: 10,
+                  color: T.text2,
                 }}
               >
-                <Icon size={18} strokeWidth={1.75} color={active ? T.accent : T.muted2} aria-hidden />
-                <span style={{ fontSize: 15, fontWeight: active ? 600 : 500 }}>
-                  {label}
-                </span>
-              </NextLink>
-            );
-          })}
+                <ShieldCheck size={18} strokeWidth={1.75} color={onAdminPage ? T.accent : T.muted2} aria-hidden />
+                <span style={{ flex: 1, fontSize: 15, fontWeight: 500 }}>Admin</span>
+                <ChevronDown size={18} color={T.muted2} aria-hidden style={{ transform: adminOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s ease' }} />
+              </button>
+              {adminOpen && (
+                <div style={{ display: 'flex', flexDirection: 'column', marginLeft: 14, paddingLeft: 10, borderLeft: `1px solid ${T.hairline}` }}>
+                  {admin.map(item => (
+                    <DrawerLink key={item.href} item={item} active={pathname.startsWith(item.href)} open={open} onClose={onClose} />
+                  ))}
+                </div>
+              )}
+            </>
+          )}
         </nav>
         <button
           type="button"
