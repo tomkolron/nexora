@@ -87,9 +87,12 @@ export default function DownloadPage() {
   const manifestOverride = searchParams.get('manifest');
 
   const apiPath = useMemo(() => {
-    if (!manifestOverride) return '/releases/latest';
+    // Served by the backend (backend/src/releases.rs); nginx also exposes it at
+    // /releases/latest for install.sh and installed apps.
+    const path = `${process.env.NEXT_PUBLIC_API_URL ?? ''}/releases/latest`;
+    if (!manifestOverride) return path;
     const encoded = encodeURIComponent(manifestOverride);
-    return `/releases/latest?manifest=${encoded}`;
+    return `${path}?manifest=${encoded}`;
   }, [manifestOverride]);
 
   const { data, error, isLoading, mutate } = useSWR<ManifestResponse>(

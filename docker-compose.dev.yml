@@ -70,6 +70,9 @@ services:
       # broker can never authenticate them. Phone builds override it with the
       # machine's LAN IP (localhost on a phone is the phone).
       NEXORA_MQTT_URL: ${NEXORA_MQTT_URL:-mqtt://localhost:1883}
+      # The release manifest behind /releases/latest and /releases/updater.
+      RELEASES_MANIFEST_URL: ${RELEASES_MANIFEST_URL}
+      NEXT_PUBLIC_RELEASES_MANIFEST_URL: ${NEXT_PUBLIC_RELEASES_MANIFEST_URL}
     secrets: [mqtt_password, session_secret_key, google_client_secret, resend_api_key, encryption_key, ota_signing_key]
     volumes:
       - db_data_dev:/data
@@ -96,7 +99,8 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  frontend:
+  # The static export (as in production), copied into web_root_dev, then exits.
+  web:
     build:
       context: .
       dockerfile: frontend/Dockerfile
@@ -110,15 +114,41 @@ services:
         NEXT_PUBLIC_DEVICE_MQTT_PORT: "1883"
         NEXT_PUBLIC_DEVICE_MQTT_BROKER: ${NEXORA_DEVICE_BROKER:-192.168.1.38}
         NEXT_PUBLIC_RELEASES_MANIFEST_URL: ${NEXT_PUBLIC_RELEASES_MANIFEST_URL}
-        RELEASES_MANIFEST_URL: ${RELEASES_MANIFEST_URL}
+    volumes:
+      - web_root_dev:/srv/web
+    restart: "no"
+    network_mode: none
+
+  # Serves it on :3000 the way production's nginx does (pages by name, the 404
+  # page). The app calls the backend on :8080 directly, as before.
+  frontend:
+    image: nginx:alpine
     ports:
       - "3000:3000"
+    configs:
+      - source: web_nginx
+        target: /etc/nginx/conf.d/default.conf
+    volumes:
+      - web_root_dev:/srv/web:ro
     depends_on:
-      - backend
-    environment:
-      RELEASES_MANIFEST_URL: ${RELEASES_MANIFEST_URL}
-      NEXT_PUBLIC_RELEASES_MANIFEST_URL: ${NEXT_PUBLIC_RELEASES_MANIFEST_URL}
+      web:
+        condition: service_completed_successfully
     restart: unless-stopped
+
+configs:
+  web_nginx:
+    content: |
+      server {
+        listen 3000;
+        root /srv/web;
+        absolute_redirect off;
+        location / {
+          location ~ ^(.+)/$$ { return 308 $$1$$is_args$$args; }
+          try_files $$uri $$uri.html $$uri/index.html =404;
+          error_page 404 /404.html;
+          add_header Cache-Control "no-cache" always;
+        }
+      }
 
 # Secret values come from the environment `docker compose` runs in (the
 # --env-file, or `scripts/secrets compose`, which decrypts secrets/<env>.env) and
@@ -141,3 +171,4 @@ secrets:
 
 volumes:
   db_data_dev:
+  web_root_dev:

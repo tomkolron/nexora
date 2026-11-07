@@ -22,12 +22,15 @@ services:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
       - ./certs:/etc/nginx/certs:ro
       - certbot_www:/var/www/certbot:ro
+      # The web app's files, put there by the `web` service.
+      - web_root:/srv/web:ro
     # Reload twice a day so a certificate renewed by the certbot service is
     # picked up without a restart.
     command: ["/bin/sh", "-c", "while :; do sleep 43200; nginx -s reload; done & exec nginx -g 'daemon off;'"]
     depends_on:
-      frontend:
-        condition: service_started
+      # Has copied the site in. A deploy waits for it without restarting nginx.
+      web:
+        condition: service_completed_successfully
       backend:
         condition: service_healthy
       mosquitto:
@@ -94,6 +97,10 @@ services:
       # image by CI (firmware:release); nothing is compiled here.
       NEXORA_FIRMWARE_DIR: /data/firmware
       NEXORA_FIRMWARE_BASE_URL: ${NEXORA_FIRMWARE_BASE_URL}
+      # The release manifest behind /releases/latest and /releases/updater
+      # (backend/src/releases.rs); the second is the old name, a fallback.
+      RELEASES_MANIFEST_URL: ${RELEASES_MANIFEST_URL}
+      NEXT_PUBLIC_RELEASES_MANIFEST_URL: ${NEXT_PUBLIC_RELEASES_MANIFEST_URL}
     secrets: [mqtt_password, session_secret_key, google_client_secret, resend_api_key, encryption_key, ota_signing_key]
     volumes:
       - ./data:/data
@@ -123,19 +130,15 @@ services:
     networks:
       - app-network
 
-  frontend:
-    image: ${FRONTEND_IMAGE:-registry.gitlab.com/tomkolron/nexora/frontend:production}
-    depends_on:
-      - backend
-    healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:3000/"]
-      interval: 10s
-      timeout: 3s
-      retries: 12
-      start_period: 20s
-    restart: unless-stopped
-    networks:
-      - app-network
+  # The web app is a static site (Next's export, frontend/Dockerfile). This
+  # copies it into web_root, which nginx serves, and exits; nothing keeps
+  # running. The volume keeps the last deploy's files across restarts.
+  web:
+    image: ${WEB_IMAGE:-registry.gitlab.com/tomkolron/nexora/web:production}
+    volumes:
+      - web_root:/srv/web
+    restart: "no"
+    network_mode: none
 
 # Secret values come from the environment `docker compose` runs in (the
 # --env-file, or `scripts/secrets compose`, which decrypts secrets/<env>.env) and
@@ -158,6 +161,7 @@ secrets:
 
 volumes:
   certbot_www:
+  web_root:
 
 networks:
   app-network:

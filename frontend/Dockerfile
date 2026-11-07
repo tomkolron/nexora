@@ -11,7 +11,6 @@ ARG NEXT_PUBLIC_FORCE_CONNECTED
 ARG NEXT_PUBLIC_DEVICE_MQTT_PORT
 ARG NEXT_PUBLIC_DEVICE_MQTT_BROKER
 ARG NEXT_PUBLIC_RELEASES_MANIFEST_URL
-ARG RELEASES_MANIFEST_URL
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_MQTT_URL=$NEXT_PUBLIC_MQTT_URL
 ENV NEXT_PUBLIC_GOOGLE_CLIENT_ID=$NEXT_PUBLIC_GOOGLE_CLIENT_ID
@@ -21,7 +20,6 @@ ENV NEXT_PUBLIC_FORCE_CONNECTED=$NEXT_PUBLIC_FORCE_CONNECTED
 ENV NEXT_PUBLIC_DEVICE_MQTT_PORT=$NEXT_PUBLIC_DEVICE_MQTT_PORT
 ENV NEXT_PUBLIC_DEVICE_MQTT_BROKER=$NEXT_PUBLIC_DEVICE_MQTT_BROKER
 ENV NEXT_PUBLIC_RELEASES_MANIFEST_URL=$NEXT_PUBLIC_RELEASES_MANIFEST_URL
-ENV RELEASES_MANIFEST_URL=$RELEASES_MANIFEST_URL
 
 # Copy shared/ui (dependency of frontend) and the symlink helper used by the
 # frontend's prebuild step.
@@ -38,29 +36,23 @@ RUN cd frontend && npm ci
 # does this; kept here so the layer is correct even before source is copied.)
 RUN ln -s /app/frontend/node_modules /app/shared/ui/node_modules
 
-# Copy frontend source and build
+# Copy frontend source and build. `output: 'export'` writes a static site to
+# frontend/out.
 COPY frontend/ ./frontend/
 RUN cd frontend && npm run build
 
-FROM node:24-alpine
-WORKDIR /app
+# No server: this image only carries the files. Started by compose as the `web`
+# service, it copies them into the volume nginx serves (sync-site.sh) and
+# exits, so a deploy never restarts nginx (which also carries device MQTTS).
+FROM alpine:3.20
 
-# curl is for the compose healthcheck. apk has no retry option, so retry here,
-# with a time limit per try so a stalled mirror can't hang the build.
+# apk has no retry option, so retry here, with a time limit per try so a
+# stalled mirror can't hang the build.
 RUN for i in 1 2 3 4 5; do \
-      timeout 120 apk add --no-cache curl && exit 0; \
+      timeout 120 apk add --no-cache rsync && exit 0; \
       echo "apk add failed (try $i), retrying"; sleep 10; \
     done; exit 1
 
-COPY --from=builder /app/frontend/.next/standalone ./
-COPY --from=builder /app/frontend/.next/static ./.next/static
-COPY --from=builder /app/frontend/public ./public
-
-ENV PORT=3000
-ENV HOSTNAME=0.0.0.0
-ARG NEXT_PUBLIC_RELEASES_MANIFEST_URL
-ARG RELEASES_MANIFEST_URL
-ENV NEXT_PUBLIC_RELEASES_MANIFEST_URL=$NEXT_PUBLIC_RELEASES_MANIFEST_URL
-ENV RELEASES_MANIFEST_URL=$RELEASES_MANIFEST_URL
-EXPOSE 3000
-CMD ["node", "server.js"]
+COPY --from=builder /app/frontend/out /site
+COPY frontend/sync-site.sh /usr/local/bin/sync-site
+CMD ["/usr/local/bin/sync-site", "/site", "/srv/web"]

@@ -29,7 +29,7 @@ Optional (set if overriding defaults):
 - Optional defaults for image tags in `.env.production`:
   ```env
   BACKEND_IMAGE=registry.gitlab.com/tomkolron/nexora/backend:production
-  FRONTEND_IMAGE=registry.gitlab.com/tomkolron/nexora/frontend:production
+  WEB_IMAGE=registry.gitlab.com/tomkolron/nexora/web:production
   INTEGRATION_RUNNER_IMAGE=registry.gitlab.com/tomkolron/nexora/integration-runner:production
   ```
   The deploy job overrides these per-pipeline with the commit SHA tag; keeping the `:production` defaults enables manual rollbacks.
@@ -40,10 +40,13 @@ Optional (set if overriding defaults):
 3. `deploy:production` (only when server-side files changed) waits for the builds and tests that ran (via optional `needs`), then connects to the VPS and executes:
    - `git fetch --prune origin && git reset --hard origin/main`
    - `docker login` using `$CI_REGISTRY_USER/$CI_REGISTRY_PASSWORD`
-   - `docker compose --env-file .env.production pull backend frontend integration_runner`
+   - `docker compose --env-file .env.production pull backend web integration_runner`
    - `docker compose --env-file .env.production up -d --wait --remove-orphans`
    - `docker image prune -f --filter "label=nexora.managed=true" --filter "until=168h"`
 4. Health checks confirm readiness; Compose swaps containers transparently.
+   The web app has no container of its own: the one-shot `web` service copies
+   the static export into the `web_root` volume that nginx serves, and nginx
+   waits for it (`service_completed_successfully`) without being restarted.
 
 ## Rollback Procedure
 - Locate the desired commit SHA (GitLab pipeline ID or `git rev-list`).
@@ -52,9 +55,9 @@ Optional (set if overriding defaults):
   ```sh
   cd $DEPLOY_PATH
   docker login registry.gitlab.com -u "$CI_REGISTRY_USER" --password-stdin <<<"$CI_REGISTRY_PASSWORD"
-  docker compose --env-file .env.production pull backend frontend integration_runner
+  docker compose --env-file .env.production pull backend web integration_runner
   BACKEND_IMAGE=registry.gitlab.com/tomkolron/nexora/backend:production \
-  FRONTEND_IMAGE=registry.gitlab.com/tomkolron/nexora/frontend:production \
+  WEB_IMAGE=registry.gitlab.com/tomkolron/nexora/web:production \
   INTEGRATION_RUNNER_IMAGE=registry.gitlab.com/tomkolron/nexora/integration-runner:production \
     docker compose --env-file .env.production up -d --wait --remove-orphans
   ```

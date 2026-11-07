@@ -2,7 +2,11 @@
 const path = require('path');
 
 const nextConfig = {
-  output: 'standalone',
+  // A static site: nginx serves the files (frontend/Dockerfile), the backend
+  // the API and /releases/*. No Node server in production.
+  output: 'export',
+  // next/image has no optimizer to call in an export.
+  images: { unoptimized: true },
   transpilePackages: ['@emotion/react', '@nexora/ui'],
   webpack: (config) => {
     // @nexora/ui is consumed as source (outside this app), so point its bare

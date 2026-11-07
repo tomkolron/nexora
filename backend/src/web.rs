@@ -444,5 +444,7 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         // MQTT auth (internal — called by mosquitto-go-auth)
         .route("/mqtt/auth", web::post().to(mqtt_auth_api))
         .route("/mqtt/superuser", web::post().to(mqtt_superuser_api))
-        .route("/mqtt/acl", web::post().to(mqtt_acl_api));
+        .route("/mqtt/acl", web::post().to(mqtt_acl_api))
+        // Release manifest for the download page and the desktop updater
+        .configure(crate::releases::configure);
 }

@@ -39,6 +39,9 @@ site /releases/latest   ◀─────────────────�
 site /releases/updater  ◀─────────────────┘  Tauri updater format, "In-app" path (204 = none)
 ```
 
+Both routes are served by the backend (`backend/src/releases.rs`, reading
+`RELEASES_MANIFEST_URL`); nginx forwards those two paths to it.
+
 - `downloads`: one URL per file (`android-arm64`, `linux-x86_64-deb`, …).
 - `platforms`: the Tauri updater's targets (`linux-x86_64`, `darwin-aarch64`,
   `darwin-x86_64`, `windows-x86_64`), each `{ url, signature }`. Only bundles

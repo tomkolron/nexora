@@ -16,6 +16,7 @@ pub mod monitoring;
 pub mod ota;
 pub mod products;
 pub mod rate_limit;
+pub mod releases;
 pub mod schema;
 pub mod secrets;
 pub mod sync;
