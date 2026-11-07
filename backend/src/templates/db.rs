@@ -251,6 +251,9 @@ pub fn create_managed_device(
     diesel::insert_into(managed_devices::table)
         .values(&new)
         .execute(conn)?;
+    // Nothing reports a device that never connects; the health monitor learns
+    // its "hasn't connected yet" deadline from evaluating the home.
+    crate::health::schedule::mark_changed(user_id);
     managed_devices::table.find(&new.id).first(conn)
 }
 

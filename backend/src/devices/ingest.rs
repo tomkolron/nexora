@@ -127,6 +127,7 @@ fn run_writer(rx: Receiver<Incoming>, mqtt: AsyncClient) {
 
         if !batch.is_empty() {
             let online = write_with_retry(&mut conn, &batch, &mut charted);
+            crate::health::schedule::note_batch(&batch);
             for (user_id, device_id) in online {
                 deliver_waiting_build(&mut conn, &mqtt, &user_id, &device_id);
             }

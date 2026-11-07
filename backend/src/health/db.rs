@@ -158,6 +158,7 @@ fn record_status(
         .unwrap_or_default();
     if retained {
         if prev == "unknown" {
+            super::schedule::stage(user_id);
             diesel::update(row(user_id, device_id))
                 .set((
                     device_health::status.eq(status),
@@ -171,6 +172,7 @@ fn record_status(
         // Every live "online" is a fresh MQTT session, even when the drop that
         // preceded it went unnoticed (no last will, or a reconnect inside the
         // keepalive), so it is always counted.
+        super::schedule::stage(user_id);
         diesel::update(row(user_id, device_id))
             .set((
                 device_health::status.eq(status),
@@ -179,6 +181,7 @@ fn record_status(
             .execute(conn)?;
         insert_event(conn, user_id, device_id, CONNECT, None, now)?;
     } else if prev != "offline" {
+        super::schedule::stage(user_id);
         diesel::update(row(user_id, device_id))
             .set((
                 device_health::status.eq(status),
@@ -208,12 +211,15 @@ pub fn touch_seen(
     diesel::update(row(user_id, device_id))
         .set(device_health::last_seen_at.eq(now))
         .execute(conn)?;
-    diesel::update(row(user_id, device_id).filter(device_health::status.ne("online")))
+    let came_back = diesel::update(row(user_id, device_id).filter(device_health::status.ne("online")))
         .set((
             device_health::status.eq("online"),
             device_health::status_changed_at.eq(now),
         ))
         .execute(conn)?;
+    if came_back > 0 {
+        super::schedule::stage(user_id);
+    }
     Ok(())
 }
 
@@ -261,6 +267,18 @@ pub fn record_vitals(
         diesel::update(row(user_id, device_id))
             .set(device_health::heartbeat_at.eq(now))
             .execute(conn)?;
+    }
+    // Only what can change a finding marks the home for re-evaluation: a
+    // reboot, the signal or memory crossing a threshold, the first heartbeat
+    // (which makes Restart available).
+    let low_heap = |h: Option<i32>| h.is_some_and(|h| h > 0 && h < super::rules::LOW_HEAP_BYTES);
+    let new_min_heap = v.min_free_heap.or(prev.as_ref().and_then(|p| p.min_free_heap));
+    if rebooted
+        || rssi.and_then(super::rules::weak_signal_severity) != prev_rssi.and_then(super::rules::weak_signal_severity)
+        || low_heap(new_min_heap) != low_heap(prev.as_ref().and_then(|p| p.min_free_heap))
+        || (heartbeat && prev.as_ref().is_none_or(|p| p.heartbeat_at.is_none()))
+    {
+        super::schedule::stage(user_id);
     }
     if rebooted {
         insert_event(
@@ -324,21 +342,33 @@ fn parse_hms(s: &str) -> Option<i64> {
 }
 
 /// Marks devices that went quiet as offline, as if their last will had been
-/// delivered at their last sign of life. Returns how many were marked.
+/// delivered at their last sign of life. Returns the homes they belong to (one
+/// entry per device).
 pub fn mark_quiet_offline(
     conn: &mut SqliteConnection,
     cutoff: NaiveDateTime,
     now: NaiveDateTime,
-) -> QueryResult<usize> {
-    let quiet: Vec<DeviceHealth> = device_health::table
+) -> QueryResult<Vec<String>> {
+    // By index on last_seen_at: devices last seen before the cutoff, or never
+    // seen (status set from a retained "online" alone) whose status is older.
+    let quiet: Vec<(String, String, Option<NaiveDateTime>, NaiveDateTime)> = device_health::table
         .filter(device_health::status.eq("online"))
-        .load::<DeviceHealth>(conn)?
-        .into_iter()
-        .filter(|h| h.last_seen_at.unwrap_or(h.status_changed_at) < cutoff)
-        .collect();
-    for h in &quiet {
-        let since = h.last_seen_at.unwrap_or(h.status_changed_at);
-        diesel::update(row(&h.user_id, &h.device_id))
+        .filter(
+            device_health::last_seen_at.lt(cutoff).or(device_health::last_seen_at
+                .is_null()
+                .and(device_health::status_changed_at.lt(cutoff))),
+        )
+        .select((
+            device_health::user_id,
+            device_health::device_id,
+            device_health::last_seen_at,
+            device_health::status_changed_at,
+        ))
+        .load(conn)?;
+    let mut users = Vec::with_capacity(quiet.len());
+    for (user_id, device_id, last_seen, changed) in quiet {
+        let since = last_seen.unwrap_or(changed);
+        diesel::update(row(&user_id, &device_id))
             .set((
                 device_health::status.eq("offline"),
                 device_health::status_changed_at.eq(since),
@@ -346,23 +376,47 @@ pub fn mark_quiet_offline(
             .execute(conn)?;
         insert_event(
             conn,
-            &h.user_id,
-            &h.device_id,
+            &user_id,
+            &device_id,
             DISCONNECT,
             Some("stopped responding"),
             now,
         )?;
+        users.push(user_id);
     }
-    Ok(quiet.len())
+    Ok(users)
 }
 
-/// Per device: connections since `since`.
+/// Devices to ping: not heard from since `cutoff`, or never. Only devices that
+/// still exist, and only ones that have ever shown up (a device that never
+/// sent anything, not even a retained status, has nothing listening).
+pub fn quiet_devices(
+    conn: &mut SqliteConnection,
+    cutoff: NaiveDateTime,
+) -> QueryResult<Vec<(String, String)>> {
+    use crate::schema::managed_devices;
+    device_health::table
+        .inner_join(
+            managed_devices::table.on(managed_devices::id
+                .eq(device_health::device_id)
+                .and(managed_devices::user_id.eq(device_health::user_id))),
+        )
+        .filter(
+            device_health::last_seen_at
+                .is_null()
+                .or(device_health::last_seen_at.le(cutoff)),
+        )
+        .select((device_health::user_id, device_health::device_id))
+        .load(conn)
+}
+
+/// Per device: connections since `since`, and when the oldest of them was.
 pub fn connect_counts(
     conn: &mut SqliteConnection,
     user_id: &str,
     since: NaiveDateTime,
-) -> QueryResult<HashMap<String, i64>> {
-    let rows: Vec<(String, i64)> = device_events::table
+) -> QueryResult<HashMap<String, (i64, NaiveDateTime)>> {
+    let rows: Vec<(String, i64, Option<NaiveDateTime>)> = device_events::table
         .filter(
             device_events::user_id
                 .eq(user_id)
@@ -370,18 +424,26 @@ pub fn connect_counts(
                 .and(device_events::created_at.ge(since)),
         )
         .group_by(device_events::device_id)
-        .select((device_events::device_id, diesel::dsl::count_star()))
+        .select((
+            device_events::device_id,
+            diesel::dsl::count_star(),
+            diesel::dsl::min(device_events::created_at),
+        ))
         .load(conn)?;
-    Ok(rows.into_iter().collect())
+    Ok(rows
+        .into_iter()
+        .filter_map(|(d, n, oldest)| Some((d, (n, oldest?))))
+        .collect())
 }
 
-/// Per device: reset reasons of the reboots since `since`, oldest first.
+/// Per device: reset reasons of the reboots since `since`, oldest first, and
+/// when the oldest of them was.
 pub fn reboot_reasons(
     conn: &mut SqliteConnection,
     user_id: &str,
     since: NaiveDateTime,
-) -> QueryResult<HashMap<String, Vec<String>>> {
-    let rows: Vec<(String, Option<String>)> = device_events::table
+) -> QueryResult<HashMap<String, (Vec<String>, NaiveDateTime)>> {
+    let rows: Vec<(String, Option<String>, NaiveDateTime)> = device_events::table
         .filter(
             device_events::user_id
                 .eq(user_id)
@@ -389,12 +451,17 @@ pub fn reboot_reasons(
                 .and(device_events::created_at.ge(since)),
         )
         .order((device_events::created_at.asc(), device_events::id.asc()))
-        .select((device_events::device_id, device_events::detail))
+        .select((
+            device_events::device_id,
+            device_events::detail,
+            device_events::created_at,
+        ))
         .load(conn)?;
-    let mut out: HashMap<String, Vec<String>> = HashMap::new();
-    for (device, reason) in rows {
+    let mut out: HashMap<String, (Vec<String>, NaiveDateTime)> = HashMap::new();
+    for (device, reason, at) in rows {
         out.entry(device)
-            .or_default()
+            .or_insert_with(|| (Vec::new(), at))
+            .0
             .push(reason.unwrap_or_else(|| "unknown".into()));
     }
     Ok(out)
@@ -641,7 +708,8 @@ mod tests {
         assert_eq!(events(&mut c, DISCONNECT), 1);
         assert_eq!(
             connect_counts(&mut c, "u1", t(0)).unwrap().get("d1"),
-            Some(&2)
+            Some(&(2, t(2))),
+            "count and the oldest one"
         );
 
         // A retained "offline" doesn't override what was observed live.
@@ -679,7 +747,7 @@ mod tests {
         observe(&mut c, &msg("health", &hb(12, -61, "crash"), false), t(2)).unwrap();
         assert_eq!(
             reboot_reasons(&mut c, "u1", t(0)).unwrap()["d1"],
-            vec!["crash".to_string()]
+            (vec!["crash".to_string()], t(2))
         );
     }
 
@@ -729,16 +797,44 @@ mod tests {
         let mut c = conn();
         touch_seen(&mut c, "u1", "d1", t(0)).unwrap();
         touch_seen(&mut c, "u1", "d2", t(9)).unwrap();
-        assert_eq!(mark_quiet_offline(&mut c, t(5), t(10)).unwrap(), 1);
+        assert_eq!(mark_quiet_offline(&mut c, t(5), t(10)).unwrap(), vec!["u1"]);
         let h = get(&mut c, "u1", "d1").unwrap().unwrap();
         assert_eq!((h.status.as_str(), h.status_changed_at), ("offline", t(0)));
         assert_eq!(events(&mut c, DISCONNECT), 1);
         // Already offline: not marked (or counted) again.
-        assert_eq!(mark_quiet_offline(&mut c, t(5), t(11)).unwrap(), 0);
+        assert!(mark_quiet_offline(&mut c, t(5), t(11)).unwrap().is_empty());
 
         touch_seen(&mut c, "u1", "d1", t(12)).unwrap();
         let h = get(&mut c, "u1", "d1").unwrap().unwrap();
         assert_eq!((h.status.as_str(), h.status_changed_at), ("online", t(12)));
+    }
+
+    #[test]
+    fn only_observations_that_can_change_a_finding_stage_the_home() {
+        use super::super::schedule::take_staged;
+        let mut c = conn();
+        let hb = |up: i64, rssi: i32| format!(r#"{{"rssi":{rssi},"uptime":{up},"heap":100000,"min_heap":90000}}"#);
+
+        observe(&mut c, &msg("status", "online", false), t(0)).unwrap();
+        assert!(take_staged().contains("u1"), "a connection");
+        touch_seen(&mut c, "u1", "d1", t(1)).unwrap();
+        assert!(take_staged().is_empty(), "already online");
+
+        observe(&mut c, &msg("health", &hb(4000, -60), false), t(1)).unwrap();
+        assert!(take_staged().contains("u1"), "first heartbeat: Restart becomes available");
+        observe(&mut c, &msg("health", &hb(4060, -62), false), t(2)).unwrap();
+        assert!(take_staged().is_empty(), "same signal bucket, no reboot");
+        for i in 0..6 {
+            observe(&mut c, &msg("health", &hb(4100 + i, -90), false), t(3)).unwrap();
+        }
+        assert!(take_staged().contains("u1"), "the smoothed signal went weak");
+        observe(&mut c, &msg("health", &hb(5, -90), false), t(4)).unwrap();
+        assert!(take_staged().contains("u1"), "a reboot");
+
+        mark_quiet_offline(&mut c, t(10), t(20)).unwrap();
+        take_staged();
+        touch_seen(&mut c, "u1", "d1", t(21)).unwrap();
+        assert!(take_staged().contains("u1"), "back from offline");
     }
 
     #[test]

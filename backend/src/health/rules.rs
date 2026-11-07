@@ -580,17 +580,21 @@ fn diagnose_firmware(d: &DeviceFacts) -> Option<Finding> {
     }
 }
 
+/// (code, severity, how long the status must last before it is reported).
+fn cloud_rule(status: &str) -> (&'static str, Severity, Duration) {
+    match status.split(':').next().unwrap_or("").trim() {
+        "bad_credentials" => ("ac_cloud_auth", Severity::Critical, Duration::zero()),
+        "not_ready" | "session_expired" => ("ac_cloud", Severity::Warning, CLOUD_TRANSIENT_AFTER),
+        _ => ("ac_cloud", Severity::Warning, CLOUD_ERROR_AFTER),
+    }
+}
+
 fn diagnose_cloud(d: &DeviceFacts, c: &CloudFacts, now: NaiveDateTime) -> Option<Finding> {
     if c.status == "ok" {
         return None;
     }
-    let reason = c.status.split(':').next().unwrap_or("").trim();
     let age = now - c.since;
-    let (code, severity, min_age) = match reason {
-        "bad_credentials" => ("ac_cloud_auth", Severity::Critical, Duration::zero()),
-        "not_ready" | "session_expired" => ("ac_cloud", Severity::Warning, CLOUD_TRANSIENT_AFTER),
-        _ => ("ac_cloud", Severity::Warning, CLOUD_ERROR_AFTER),
-    };
+    let (code, severity, min_age) = cloud_rule(&c.status);
     if age < min_age {
         return None;
     }
@@ -705,6 +709,64 @@ pub fn diagnose_integration_device(
     })
 }
 
+// ── Deadlines ─────────────────────────────────────────────────────────────────
+//
+// Some findings appear (or escalate) only because time passes: an outage gets
+// long enough, a sensor stays silent, a reconnect drops out of the 24 h window.
+// The monitor re-evaluates a home only when something changed or when the
+// earliest of these deadlines is reached, so each rule that compares a time
+// against `now` must be mirrored here.
+
+/// The earliest moment after `now` at which `diagnose_device` could return
+/// something different for the same facts. `window_expiry` is when the oldest
+/// connection or reboot counted in `d` leaves COUNT_WINDOW.
+pub fn device_deadline(
+    d: &DeviceFacts,
+    window_expiry: Option<NaiveDateTime>,
+    now: NaiveDateTime,
+) -> Option<NaiveDateTime> {
+    let mut times: Vec<NaiveDateTime> = Vec::new();
+    match d.status.as_str() {
+        "offline" => {
+            times.push(d.status_changed_at + OFFLINE_WARN_AFTER);
+            times.push(d.status_changed_at + OFFLINE_CRITICAL_AFTER);
+        }
+        "unknown" if d.last_seen_at.is_none() => times.push(d.created_at + NEVER_CONNECTED_AFTER),
+        "online" => {
+            for s in &d.sensors {
+                times.push(s.last_report.unwrap_or(d.status_changed_at) + SENSOR_STALE_AFTER);
+            }
+            for c in d.cloud.iter().filter(|c| c.status != "ok") {
+                times.push(c.since + cloud_rule(&c.status).2);
+            }
+        }
+        _ => {}
+    }
+    // Counts only fall as events age out, so they matter only while they
+    // currently raise something.
+    let counted = flapping_severity(d.connects_24h).is_some()
+        || d.reboots_24h.iter().any(|r| is_abnormal_reset(r));
+    if counted {
+        times.extend(window_expiry);
+    }
+    times.into_iter().filter(|t| *t > now).min()
+}
+
+/// Same for `diagnose_integration_device`. A stale device recovers when its
+/// integration refreshes it, which nothing reports, so while it is stale it is
+/// re-checked every `recheck`.
+pub fn integration_device_deadline(
+    d: &IntegrationDeviceFacts,
+    now: NaiveDateTime,
+    recheck: Duration,
+) -> Option<NaiveDateTime> {
+    if d.integration_status != "connected" {
+        return None;
+    }
+    let stale_at = d.updated_at.unwrap_or(d.integration_created_at) + INTEGRATION_DEVICE_STALE_AFTER;
+    Some(if stale_at > now { stale_at } else { now + recheck })
+}
+
 fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
@@ -760,6 +822,54 @@ mod tests {
 
     fn codes(f: &[Finding]) -> Vec<&'static str> {
         f.iter().map(|f| f.code).collect()
+    }
+
+    /// (code, severity) of each finding: what the monitor must keep current.
+    fn verdict(d: &DeviceFacts, now: NaiveDateTime) -> Vec<(&'static str, Severity)> {
+        diagnose_device(d, now).iter().map(|f| (f.code, f.severity)).collect()
+    }
+
+    #[test]
+    fn nothing_changes_before_the_deadline_and_something_does_at_it() {
+        let sensor = |at: Option<i64>| SensorFacts { label: "Temp".into(), last_report: at.map(t) };
+        let cloud = |status: &str, since: i64| CloudFacts {
+            label: "AC".into(),
+            room_id: None,
+            status: status.into(),
+            since: t(since),
+        };
+        let cases: Vec<(&str, DeviceFacts)> = vec![
+            ("healthy", device()),
+            ("just went offline", DeviceFacts { status: "offline".into(), status_changed_at: t(-1), ..device() }),
+            ("offline, warned", DeviceFacts { status: "offline".into(), status_changed_at: t(-30), ..device() }),
+            ("offline, critical", DeviceFacts { status: "offline".into(), status_changed_at: t(-300), ..device() }),
+            ("never connected", DeviceFacts { status: "unknown".into(), last_seen_at: None, created_at: t(-5), ..device() }),
+            ("sensor reported", DeviceFacts { sensors: vec![sensor(Some(-3)), sensor(Some(-9))], ..device() }),
+            ("sensor never reported", DeviceFacts { status_changed_at: t(-2), sensors: vec![sensor(None)], ..device() }),
+            ("cloud error", DeviceFacts { cloud: vec![cloud("http: 500", -4)], ..device() }),
+            ("cloud session", DeviceFacts { cloud: vec![cloud("session_expired", -4)], ..device() }),
+            ("flapping", DeviceFacts { connects_24h: FLAP_WARN_CONNECTS, ..device() }),
+            ("crashing", DeviceFacts { reboots_24h: vec!["crash".into()], ..device() }),
+        ];
+        for (name, d) in cases {
+            // For the counted cases, pretend the oldest event leaves in 40 min.
+            let expiry = Some(t(40));
+            let now_verdict = verdict(&d, t(0));
+            let deadline = device_deadline(&d, expiry, t(0));
+            let end = deadline.unwrap_or(t(3 * 24 * 60));
+            let mut m = t(0);
+            while m < end {
+                assert_eq!(verdict(&d, m), now_verdict, "{name}: changed at {m} before deadline {deadline:?}");
+                m += Duration::seconds(30);
+            }
+            if let Some(at) = deadline {
+                assert!(at > t(0), "{name}");
+                // Counts are fixed in these facts, so expiry can't be checked here.
+                if at != t(40) {
+                    assert_ne!(verdict(&d, at), now_verdict, "{name}: deadline {at} changes nothing");
+                }
+            }
+        }
     }
 
     #[test]

@@ -214,27 +214,35 @@ pub(crate) fn device_components(
         .as_deref()
         .map(|tid| list_devices_for_template(conn, tid, user_id).unwrap_or_default())
         .unwrap_or_default();
-    let default_device_id = room_devices
-        .first()
-        .map(|d| d.id.clone())
-        .unwrap_or_else(|| device.id.clone());
+    let room_ids: Vec<&str> = room_devices.iter().map(|d| d.id.as_str()).collect();
+    let default_device_id = room_ids.first().copied().unwrap_or(device.id.as_str());
     components
         .into_iter()
-        .filter(|c| {
-            let assigned = serde_json::from_str::<Value>(&c.config)
-                .ok()
-                .and_then(|cfg| {
-                    cfg.get("deviceId")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string)
-                })
-                .filter(|id| !id.is_empty() && room_devices.iter().any(|d| &d.id == id));
-            match assigned {
-                Some(id) => id == device_id,
-                None => device_id == default_device_id,
-            }
-        })
+        .filter(|c| component_belongs_to(&c.config, &room_ids, default_device_id, device_id))
         .collect()
+}
+
+/// Whether a room component with this `config` builds into `device_id`: the
+/// one its `deviceId` names, if that is one of the room's devices
+/// (`room_device_ids`), else the room's default device.
+pub(crate) fn component_belongs_to(
+    config: &str,
+    room_device_ids: &[&str],
+    default_device_id: &str,
+    device_id: &str,
+) -> bool {
+    let assigned = serde_json::from_str::<Value>(config)
+        .ok()
+        .and_then(|cfg| {
+            cfg.get("deviceId")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .filter(|id| !id.is_empty() && room_device_ids.contains(&id.as_str()));
+    match assigned {
+        Some(id) => id == device_id,
+        None => device_id == default_device_id,
+    }
 }
 
 /// Build the config JSON the generator consumes for this device (empty WiFi →

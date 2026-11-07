@@ -10,6 +10,7 @@
 pub mod db;
 pub mod models;
 pub mod rules;
+pub mod schedule;
 pub mod web;
 
 pub use web::{dismiss_issue_api, health_overview_api, restart_device_api};
@@ -23,9 +24,10 @@ use diesel::sqlite::SqliteConnection;
 use rumqttc::{AsyncClient, QoS};
 
 use crate::db::DbPool;
-use crate::integrations::db::list_all_integration_devices_for_user;
-use crate::schema::{device_states, integrations, managed_devices};
-use crate::templates::db::{list_managed_devices, list_templates};
+use crate::schema::{
+    device_firmware, device_states, integration_devices, integrations, managed_devices,
+    template_components, templates,
+};
 use models::{HealthDeviceRow, HealthIssueView, HealthOverview, HealthSummary};
 use rules::{
     CloudFacts, DeviceFacts, Finding, FirmwareFacts, IntegrationDeviceFacts, IntegrationFacts,
@@ -43,6 +45,39 @@ const SENSOR_TYPES: [&str; 2] = ["gauge", "sensor"];
 
 // ── Evaluation ────────────────────────────────────────────────────────────────
 
+/// A device as the evaluation needs it.
+struct Device {
+    id: String,
+    room_id: Option<String>,
+    name: String,
+    created_at: NaiveDateTime,
+}
+
+/// A sensor / gauge / AC component of one of the home's rooms.
+struct Component {
+    room_id: String,
+    component_type: String,
+    label: String,
+    topic_suffix: String,
+    config: String,
+}
+
+/// device_firmware, as far as the rules read it.
+struct Firmware {
+    current_version: Option<String>,
+    target_version: Option<String>,
+    ota_status: String,
+    last_error: Option<String>,
+}
+
+#[derive(QueryableByName)]
+struct LatestBuild {
+    #[diesel(sql_type = diesel::sql_types::Text)]
+    device_id: String,
+    #[diesel(sql_type = diesel::sql_types::Text)]
+    version: String,
+}
+
 /// Everything known about `user_id`'s home: every device with its vitals, and
 /// the issues found in it. Records the issues (opening, refreshing and
 /// resolving them), so this is also what the monitor runs.
@@ -51,39 +86,67 @@ pub fn evaluate(
     user_id: &str,
     now: NaiveDateTime,
 ) -> QueryResult<HealthOverview> {
-    let since = now - rules::COUNT_WINDOW;
-    let devices = list_managed_devices(conn, user_id)?;
-    let rooms: HashMap<String, String> = list_templates(conn, user_id)?
-        .into_iter()
-        .map(|t| (t.id, t.name))
-        .collect();
-    let health: HashMap<String, models::DeviceHealth> = db::list_for_user(conn, user_id)?
-        .into_iter()
-        .map(|h| (h.device_id.clone(), h))
-        .collect();
-    let connects = db::connect_counts(conn, user_id, since)?;
-    let reboots = db::reboot_reasons(conn, user_id, since)?;
-    // key ("{device}/{suffix}") → (state, updated_at)
-    let states: HashMap<String, (String, NaiveDateTime)> = device_states::table
-        .filter(device_states::user_id.eq(user_id))
-        .select((
-            device_states::device_id,
-            device_states::state,
-            device_states::updated_at,
-        ))
-        .load::<(String, String, NaiveDateTime)>(conn)?
-        .into_iter()
-        .map(|(k, s, t)| (k, (s, t)))
-        .collect();
+    evaluate_with_deadline(conn, user_id, now).map(|(o, _)| o)
+}
 
+/// `evaluate`, plus the earliest moment a time-based rule could change its
+/// result with nothing new reported (see `rules::device_deadline`).
+///
+/// A fixed number of queries per home, whatever its size: each table is read
+/// once for the whole home, by index, and only the columns the rules use.
+fn evaluate_with_deadline(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    now: NaiveDateTime,
+) -> QueryResult<(HealthOverview, Option<NaiveDateTime>)> {
+    let since = now - rules::COUNT_WINDOW;
+    let mut deadlines: Vec<NaiveDateTime> = Vec::new();
+    let devices: Vec<Device> = managed_devices::table
+        .filter(managed_devices::user_id.eq(user_id))
+        .order(managed_devices::created_at.asc())
+        .select((
+            managed_devices::id,
+            managed_devices::template_id,
+            managed_devices::name,
+            managed_devices::created_at,
+        ))
+        .load::<(String, Option<String>, String, NaiveDateTime)>(conn)?
+        .into_iter()
+        .map(|(id, room_id, name, created_at)| Device { id, room_id, name, created_at })
+        .collect();
+    let rooms: HashMap<String, String> = templates::table
+        .filter(templates::user_id.eq(user_id))
+        .select((templates::id, templates::name))
+        .load::<(String, String)>(conn)?
+        .into_iter()
+        .collect();
+    let (health, connects, reboots, states, firmware, latest_builds, components) =
+        if devices.is_empty() {
+            Default::default()
+        } else {
+            device_inputs(conn, user_id, since)?
+        };
     let mut findings: Vec<Finding> = Vec::new();
     let mut rows: Vec<HealthDeviceRow> = Vec::new();
 
     for d in &devices {
         let h = health.get(&d.id);
-        let fw = crate::ota::db::get_device_firmware(conn, &d.id)?;
-        let latest_build = crate::ota::db::latest_success_build(conn, &d.id)?.map(|b| b.version);
-        let components = crate::ota::web::device_components(conn, d, &d.id, user_id);
+        let fw = firmware.get(&d.id);
+        let latest_build = latest_builds.get(&d.id).cloned();
+        // Devices are oldest first, so a room's first is its default target.
+        let room_devices: Vec<&str> = devices
+            .iter()
+            .filter(|o| o.room_id.is_some() && o.room_id == d.room_id)
+            .map(|o| o.id.as_str())
+            .collect();
+        let default_device = room_devices.first().copied().unwrap_or(d.id.as_str());
+        let components: Vec<&Component> = components
+            .iter()
+            .filter(|c| d.room_id.as_deref() == Some(c.room_id.as_str()))
+            .filter(|c| {
+                crate::ota::web::component_belongs_to(&c.config, &room_devices, default_device, &d.id)
+            })
+            .collect();
 
         let sensors = components
             .iter()
@@ -102,7 +165,7 @@ pub fn evaluate(
                 let (status, since) = states.get(&format!("{}/{}/cloud", d.id, c.topic_suffix))?;
                 Some(CloudFacts {
                     label: c.label.clone(),
-                    room_id: d.template_id.clone(),
+                    room_id: d.room_id.clone(),
                     status: status.clone(),
                     since: *since,
                 })
@@ -119,26 +182,37 @@ pub fn evaluate(
             rssi: h.and_then(|h| h.rssi),
             min_free_heap: h.and_then(|h| h.min_free_heap),
             has_heartbeat: h.is_some_and(|h| h.heartbeat_at.is_some()),
-            connects_24h: connects.get(&d.id).copied().unwrap_or(0),
-            reboots_24h: reboots.get(&d.id).cloned().unwrap_or_default(),
+            connects_24h: connects.get(&d.id).map_or(0, |(n, _)| *n),
+            reboots_24h: reboots.get(&d.id).map(|(r, _)| r.clone()).unwrap_or_default(),
             firmware: FirmwareFacts {
-                current_version: fw.as_ref().and_then(|f| f.current_version.clone()),
-                ota_status: fw.as_ref().map_or("idle".into(), |f| f.ota_status.clone()),
-                target_version: fw.as_ref().and_then(|f| f.target_version.clone()),
-                last_error: fw.as_ref().and_then(|f| f.last_error.clone()),
+                current_version: fw.and_then(|f| f.current_version.clone()),
+                ota_status: fw.map_or("idle".into(), |f| f.ota_status.clone()),
+                target_version: fw.and_then(|f| f.target_version.clone()),
+                last_error: fw.and_then(|f| f.last_error.clone()),
                 latest_build,
             },
             sensors,
             cloud,
         };
         findings.extend(rules::diagnose_device(&facts, now));
+        // The oldest counted event of either kind leaves the window first.
+        let window_expiry = [
+            connects.get(&d.id).map(|(_, t)| *t),
+            reboots.get(&d.id).map(|(_, t)| *t),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        // Counted while `created_at >= now - COUNT_WINDOW`: gone just after.
+        .map(|t| t + rules::COUNT_WINDOW + chrono::Duration::seconds(1));
+        deadlines.extend(rules::device_deadline(&facts, window_expiry, now));
 
         rows.push(HealthDeviceRow {
             id: d.id.clone(),
             kind: "esp32",
             name: d.name.clone(),
-            room_id: d.template_id.clone(),
-            room_name: d.template_id.as_ref().and_then(|id| rooms.get(id).cloned()),
+            room_id: d.room_id.clone(),
+            room_name: d.room_id.as_ref().and_then(|id| rooms.get(id).cloned()),
             integration_id: None,
             integration_name: None,
             status: facts.status.clone(),
@@ -175,7 +249,31 @@ pub fn evaluate(
             error: error.clone(),
         }));
     }
-    for d in list_all_integration_devices_for_user(conn, user_id)? {
+    let int_devices: Vec<IntegrationDeviceRow> = if ints.is_empty() {
+        Vec::new()
+    } else {
+        integration_devices::table
+            .filter(integration_devices::integration_id.eq_any(ints.iter().map(|i| &i.0)))
+            .order(integration_devices::name.asc())
+            .select((
+                integration_devices::id,
+                integration_devices::integration_id,
+                integration_devices::name,
+                integration_devices::room_id,
+                integration_devices::updated_at,
+            ))
+            .load::<(String, String, String, Option<String>, Option<NaiveDateTime>)>(conn)?
+            .into_iter()
+            .map(|(id, integration_id, name, room_id, updated_at)| IntegrationDeviceRow {
+                id,
+                integration_id,
+                name,
+                room_id,
+                updated_at,
+            })
+            .collect()
+    };
+    for d in int_devices {
         let Some((int_id, int_name, int_status, _, int_created)) =
             int_by_id.get(d.integration_id.as_str()).copied()
         else {
@@ -190,6 +288,11 @@ pub fn evaluate(
             integration_created_at: *int_created,
         };
         let finding = rules::diagnose_integration_device(&facts, now);
+        deadlines.extend(rules::integration_device_deadline(
+            &facts,
+            now,
+            schedule::STALE_RECHECK,
+        ));
         let status = match int_status.as_str() {
             "error" => "error",
             _ if finding.is_some() => "offline",
@@ -220,6 +323,7 @@ pub fn evaluate(
 
     rules::sort_findings(&mut findings);
     let stored = db::sync_issues(conn, user_id, &findings, now)?;
+    schedule::watch_readings(user_id, findings.iter().any(|f| f.code == "sensor_stale"));
     // Dismissed issues stay recorded (so they stay dismissed) but are not
     // shown, counted, or allowed to colour their device.
     let findings: Vec<(Finding, (String, NaiveDateTime))> = findings
@@ -260,45 +364,163 @@ pub fn evaluate(
         .into_iter()
         .map(|(f, (id, first_seen))| HealthIssueView::new(id, first_seen, f))
         .collect();
-    Ok(HealthOverview {
+    let overview = HealthOverview {
         generated_at: now,
         summary,
         devices: rows,
         issues,
-    })
+    };
+    Ok((overview, deadlines.into_iter().min()))
+}
+
+struct IntegrationDeviceRow {
+    id: String,
+    integration_id: String,
+    name: String,
+    room_id: Option<String>,
+    updated_at: Option<NaiveDateTime>,
+}
+
+type DeviceInputs = (
+    HashMap<String, models::DeviceHealth>,
+    HashMap<String, (i64, NaiveDateTime)>,
+    HashMap<String, (Vec<String>, NaiveDateTime)>,
+    HashMap<String, (String, NaiveDateTime)>,
+    HashMap<String, Firmware>,
+    HashMap<String, String>,
+    Vec<Component>,
+);
+
+/// What the rules need about a home's devices, one query per table.
+fn device_inputs(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    since: NaiveDateTime,
+) -> QueryResult<DeviceInputs> {
+    let health = db::list_for_user(conn, user_id)?
+        .into_iter()
+        .map(|h| (h.device_id.clone(), h))
+        .collect();
+    let connects = db::connect_counts(conn, user_id, since)?;
+    let reboots = db::reboot_reasons(conn, user_id, since)?;
+    // key ("{device}/{suffix}") → (state, updated_at)
+    let states = device_states::table
+        .filter(device_states::user_id.eq(user_id))
+        .select((
+            device_states::device_id,
+            device_states::state,
+            device_states::updated_at,
+        ))
+        .load::<(String, String, NaiveDateTime)>(conn)?
+        .into_iter()
+        .map(|(k, s, t)| (k, (s, t)))
+        .collect();
+    let firmware = device_firmware::table
+        .inner_join(managed_devices::table)
+        .filter(managed_devices::user_id.eq(user_id))
+        .select((
+            device_firmware::device_id,
+            device_firmware::current_version,
+            device_firmware::target_version,
+            device_firmware::ota_status,
+            device_firmware::last_error,
+        ))
+        .load::<(String, Option<String>, Option<String>, String, Option<String>)>(conn)?
+        .into_iter()
+        .map(|(id, current_version, target_version, ota_status, last_error)| {
+            (id, Firmware { current_version, target_version, ota_status, last_error })
+        })
+        .collect();
+    // The newest successful build per device (SQLite takes `version` from the
+    // row that holds the MAX).
+    let latest_builds = diesel::sql_query(
+        "SELECT device_id, version, MAX(created_at) AS created_at
+           FROM firmware_builds
+          WHERE status = 'success'
+            AND device_id IN (SELECT id FROM managed_devices WHERE user_id = ?)
+          GROUP BY device_id",
+    )
+    .bind::<diesel::sql_types::Text, _>(user_id)
+    .load::<LatestBuild>(conn)?
+    .into_iter()
+    .map(|b| (b.device_id, b.version))
+    .collect();
+    let mut types: Vec<&str> = SENSOR_TYPES.to_vec();
+    types.push("ac");
+    let components = template_components::table
+        .inner_join(templates::table)
+        .filter(templates::user_id.eq(user_id))
+        .filter(template_components::component_type.eq_any(types))
+        .order(template_components::created_at.asc())
+        .select((
+            template_components::template_id,
+            template_components::component_type,
+            template_components::label,
+            template_components::topic_suffix,
+            template_components::config,
+        ))
+        .load::<(String, String, String, String, String)>(conn)?
+        .into_iter()
+        .map(|(room_id, component_type, label, topic_suffix, config)| Component {
+            room_id,
+            component_type,
+            label,
+            topic_suffix,
+            config,
+        })
+        .collect();
+    Ok((health, connects, reboots, states, firmware, latest_builds, components))
 }
 
 // ── Monitor ───────────────────────────────────────────────────────────────────
 
-/// One monitor pass. `detect_offline` is false until the monitor has been up
-/// long enough for every live device to have answered a ping — otherwise a
-/// backend restart would mark the whole house offline. Returns the devices to
-/// ping.
+/// One monitor pass. Evaluates the homes in `changed` (from
+/// `schedule::take_changed`), the ones with a device that just went quiet, and
+/// the ones whose next time-based change is due; the first pass evaluates
+/// every home to learn those deadlines. `detect_offline` is false until the
+/// monitor has been up long enough for every live device to have answered a
+/// ping — otherwise a backend restart would mark the whole house offline.
+/// Returns the devices to ping.
 pub fn run_cycle(
     conn: &mut SqliteConnection,
     now: NaiveDateTime,
     detect_offline: bool,
     prune: bool,
+    sched: &mut schedule::Schedule,
+    mut changed: HashSet<String>,
 ) -> QueryResult<Vec<(String, String)>> {
     if detect_offline {
-        let n = db::mark_quiet_offline(conn, now - rules::OFFLINE_AFTER, now)?;
-        if n > 0 {
-            log::info!("[health] {n} device(s) stopped responding");
+        let quiet = db::mark_quiet_offline(conn, now - rules::OFFLINE_AFTER, now)?;
+        if !quiet.is_empty() {
+            log::info!("[health] {} device(s) stopped responding", quiet.len());
         }
+        changed.extend(quiet);
     }
+    if !sched.seeded {
+        changed.extend(
+            managed_devices::table
+                .select(managed_devices::user_id)
+                .distinct()
+                .load::<String>(conn)?,
+        );
+        changed.extend(
+            integrations::table
+                .select(integrations::user_id)
+                .distinct()
+                .load::<String>(conn)?,
+        );
+        sched.seeded = true;
+    }
+    changed.extend(sched.due(now).cloned());
 
-    let device_owners: Vec<(String, String)> = managed_devices::table
-        .select((managed_devices::user_id, managed_devices::id))
-        .load(conn)?;
-    let mut users: HashSet<String> = device_owners.iter().map(|(u, _)| u.clone()).collect();
-    users.extend(
-        integrations::table
-            .select(integrations::user_id)
-            .load::<String>(conn)?,
-    );
-    for user_id in &users {
-        if let Err(e) = evaluate(conn, user_id, now) {
-            log::error!("[health] evaluating user={user_id}: {e}");
+    for user_id in &changed {
+        match evaluate_with_deadline(conn, user_id, now) {
+            Ok((_, deadline)) => sched.set(user_id, now, deadline),
+            Err(e) => {
+                log::error!("[health] evaluating user={user_id}: {e}");
+                // Try again on the next pass.
+                sched.set(user_id, now, Some(now));
+            }
         }
     }
 
@@ -310,27 +532,7 @@ pub fn run_cycle(
         }
     }
 
-    // Quiet devices: never seen, or not since PING_AFTER.
-    let seen: HashMap<(String, String), Option<NaiveDateTime>> =
-        crate::schema::device_health::table
-            .select((
-                crate::schema::device_health::user_id,
-                crate::schema::device_health::device_id,
-                crate::schema::device_health::last_seen_at,
-            ))
-            .load::<(String, String, Option<NaiveDateTime>)>(conn)?
-            .into_iter()
-            .map(|(u, d, t)| ((u, d), t))
-            .collect();
-    Ok(device_owners
-        .into_iter()
-        .filter(|key| {
-            seen.get(key)
-                .copied()
-                .flatten()
-                .is_none_or(|t| now - t >= PING_AFTER)
-        })
-        .collect())
+    db::quiet_devices(conn, now - PING_AFTER)
 }
 
 pub fn start(pool: DbPool, mqtt: AsyncClient) {
@@ -342,11 +544,15 @@ pub fn start(pool: DbPool, mqtt: AsyncClient) {
                 .to_std()
                 .unwrap_or(StdDuration::from_secs(180));
             let mut last_prune: Option<Instant> = None;
+            let mut sched = schedule::Schedule::default();
+            let mut carried: HashSet<String> = HashSet::new();
             loop {
                 let prune = last_prune.is_none_or(|t| t.elapsed() >= PRUNE_EVERY);
+                carried.extend(schedule::take_changed());
                 if let Ok(mut conn) = pool.get() {
                     let now = Utc::now().naive_utc();
-                    match run_cycle(&mut conn, now, started.elapsed() >= grace, prune) {
+                    let changed = std::mem::take(&mut carried);
+                    match run_cycle(&mut conn, now, started.elapsed() >= grace, prune, &mut sched, changed) {
                         Ok(quiet) => {
                             for (user_id, device_id) in quiet {
                                 let topic = format!("home/{user_id}/devices/{device_id}/ping");
@@ -356,7 +562,11 @@ pub fn start(pool: DbPool, mqtt: AsyncClient) {
                                 }
                             }
                         }
-                        Err(e) => log::error!("[health] monitor cycle failed: {e}"),
+                        Err(e) => {
+                            log::error!("[health] monitor cycle failed: {e}");
+                            // What it was handed is lost: start over from every home.
+                            sched.seeded = false;
+                        }
                     }
                     if prune {
                         last_prune = Some(Instant::now());
@@ -464,34 +674,217 @@ mod tests {
         assert_eq!(db::summary(&mut c, "u1").unwrap(), o.summary);
     }
 
+    /// One monitor pass, handed the homes in `changed`. Returns the pinged
+    /// device ids, sorted.
+    fn cycle(
+        c: &mut SqliteConnection,
+        sched: &mut schedule::Schedule,
+        now: NaiveDateTime,
+        detect_offline: bool,
+        changed: &[&str],
+    ) -> Vec<String> {
+        let changed = changed.iter().map(|u| u.to_string()).collect();
+        let mut quiet: Vec<String> = run_cycle(c, now, detect_offline, false, sched, changed)
+            .unwrap()
+            .into_iter()
+            .map(|(_, d)| d)
+            .collect();
+        quiet.sort();
+        quiet
+    }
+
+    fn open_issue(c: &mut SqliteConnection, subject: &str, code: &str) -> Option<String> {
+        use crate::schema::health_issues;
+        health_issues::table
+            .filter(health_issues::subject_id.eq(subject))
+            .filter(health_issues::code.eq(code))
+            .filter(health_issues::resolved_at.is_null())
+            .select(health_issues::severity)
+            .first(c)
+            .optional()
+            .unwrap()
+    }
+
+    /// Counts the statements run on `c` while `f` runs, and returns them.
+    fn queries<R>(c: &mut SqliteConnection, f: impl FnOnce(&mut SqliteConnection) -> R) -> (R, Vec<String>) {
+        use diesel::connection::InstrumentationEvent;
+        use std::sync::{Arc, Mutex};
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        c.set_instrumentation(move |e: InstrumentationEvent<'_>| {
+            if let InstrumentationEvent::StartQuery { query, .. } = e {
+                sink.lock().unwrap().push(query.to_string());
+            }
+        });
+        let r = f(c);
+        c.set_instrumentation(|_: InstrumentationEvent<'_>| {});
+        let out = seen.lock().unwrap().clone();
+        (r, out)
+    }
+
     #[test]
     fn the_monitor_pings_quiet_devices_and_waits_out_its_grace_period() {
         let mut c = setup();
+        let mut s = schedule::Schedule::default();
         db::touch_seen(&mut c, "u1", "d1", t(0)).unwrap();
+        // d9 never sent anything at all: there is nothing listening to ping.
+        c.batch_execute("INSERT INTO device_health (user_id, device_id) VALUES ('u1', 'd2')")
+            .unwrap();
 
-        let quiet = run_cycle(&mut c, t(1), false, false).unwrap();
-        let mut quiet: Vec<&str> = quiet.iter().map(|(_, d)| d.as_str()).collect();
-        quiet.sort();
-        assert_eq!(quiet, vec!["d2", "d9"], "d1 was just heard from");
-        assert_eq!(
-            db::get(&mut c, "u1", "d1").unwrap().unwrap().status,
-            "online"
-        );
+        assert_eq!(cycle(&mut c, &mut s, t(1), false, &[]), vec!["d2"], "d1 was just heard from");
+        assert_eq!(db::get(&mut c, "u1", "d1").unwrap().unwrap().status, "online");
 
         // Still in the grace period: a long silence isn't acted on yet.
-        run_cycle(&mut c, t(10), false, false).unwrap();
-        assert_eq!(
-            db::get(&mut c, "u1", "d1").unwrap().unwrap().status,
-            "online"
-        );
+        assert_eq!(cycle(&mut c, &mut s, t(10), false, &[]), vec!["d1", "d2"]);
+        assert_eq!(db::get(&mut c, "u1", "d1").unwrap().unwrap().status, "online");
 
-        run_cycle(&mut c, t(10), true, true).unwrap();
-        assert_eq!(
-            db::get(&mut c, "u1", "d1").unwrap().unwrap().status,
-            "offline"
-        );
+        // Nothing reported: the sweep alone brings u1 up for evaluation.
+        cycle(&mut c, &mut s, t(10), true, &[]);
+        assert_eq!(db::get(&mut c, "u1", "d1").unwrap().unwrap().status, "offline");
         // Offline since its last sign of life → already a warning at t+10.
-        let s = db::summary(&mut c, "u1").unwrap();
-        assert_eq!((s.critical, s.warning), (1, 1));
+        let sm = db::summary(&mut c, "u1").unwrap();
+        assert_eq!((sm.critical, sm.warning), (1, 1));
+    }
+
+    #[test]
+    fn an_outage_escalates_on_time_with_nothing_reported() {
+        let mut c = setup();
+        let mut s = schedule::Schedule::default();
+        db::touch_seen(&mut c, "u1", "d1", t(0)).unwrap();
+        cycle(&mut c, &mut s, t(1), true, &[]);
+        // Its last will arrives; ingest reports the home once.
+        db::observe(
+            &mut c,
+            &crate::devices::ingest::Incoming::parse("home/u1/devices/d1/status", b"offline").unwrap(),
+            t(2),
+        )
+        .unwrap();
+        cycle(&mut c, &mut s, t(2), true, &["u1"]);
+        assert_eq!(open_issue(&mut c, "d1", "offline"), None, "a short drop is routine");
+        assert_eq!(s.next_due("u1"), Some(t(12)), "due when it turns into a warning");
+
+        let mut warned_at = None;
+        let mut critical_at = None;
+        for m in 3..=125 {
+            cycle(&mut c, &mut s, t(m), true, &[]);
+            match open_issue(&mut c, "d1", "offline").as_deref() {
+                Some("warning") if warned_at.is_none() => warned_at = Some(m),
+                Some("critical") if critical_at.is_none() => critical_at = Some(m),
+                _ => {}
+            }
+        }
+        assert_eq!(warned_at, Some(12), "offline for OFFLINE_WARN_AFTER");
+        assert_eq!(critical_at, Some(122), "offline for OFFLINE_CRITICAL_AFTER");
+    }
+
+    #[test]
+    fn a_silent_sensor_is_reported_on_time_and_a_reading_clears_it() {
+        let mut c = setup();
+        let mut s = schedule::Schedule::default();
+        db::touch_seen(&mut c, "u1", "d1", t(0)).unwrap();
+        crate::devices::db::upsert_device_state(&mut c, "u1", "d1/temp", "21").unwrap();
+        c.batch_execute(&format!("UPDATE device_states SET updated_at = '{}'", t(0)))
+            .unwrap();
+        cycle(&mut c, &mut s, t(1), false, &[]);
+        assert_eq!(open_issue(&mut c, "d1", "sensor_stale"), None);
+        assert_eq!(s.next_due("u1"), Some(t(15)));
+
+        // The device keeps answering pings (last seen moves on, which is no
+        // change for the rules), but the sensor stays silent.
+        for m in 2..=15 {
+            db::touch_seen(&mut c, "u1", "d1", t(m)).unwrap();
+            cycle(&mut c, &mut s, t(m), true, &[]);
+            let want = if m < 15 { None } else { Some("warning".to_string()) };
+            assert_eq!(open_issue(&mut c, "d1", "sensor_stale"), want, "at t+{m}");
+        }
+
+        // A reading now matters to the rules, so ingest reports it.
+        crate::devices::db::upsert_device_state(&mut c, "u1", "d1/temp", "22").unwrap();
+        c.batch_execute(&format!("UPDATE device_states SET updated_at = '{}'", t(16)))
+            .unwrap();
+        cycle(&mut c, &mut s, t(16), true, &["u1"]);
+        assert_eq!(open_issue(&mut c, "d1", "sensor_stale"), None);
+    }
+
+    #[test]
+    fn reconnects_age_out_of_the_window_without_a_report() {
+        let mut c = setup();
+        let mut s = schedule::Schedule::default();
+        // No sensor, so the reconnects are d1's only deadline.
+        c.batch_execute("DELETE FROM template_components").unwrap();
+        db::touch_seen(&mut c, "u1", "d1", t(0)).unwrap();
+        for i in 0..rules::FLAP_WARN_CONNECTS {
+            db::insert_event(&mut c, "u1", "d1", db::CONNECT, None, t(-1380 + i)).unwrap();
+        }
+        cycle(&mut c, &mut s, t(1), false, &[]);
+        assert_eq!(open_issue(&mut c, "d1", "flapping").as_deref(), Some("warning"));
+        // The first reconnect is counted until t+60 and gone right after.
+        let expiry = t(60) + chrono::Duration::seconds(1);
+        assert_eq!(s.next_due("u1"), Some(expiry));
+        for m in 2..=60 {
+            db::touch_seen(&mut c, "u1", "d1", t(m)).unwrap();
+            cycle(&mut c, &mut s, t(m), true, &[]);
+        }
+        assert!(open_issue(&mut c, "d1", "flapping").is_some());
+        db::touch_seen(&mut c, "u1", "d1", expiry).unwrap();
+        cycle(&mut c, &mut s, expiry, true, &[]);
+        assert_eq!(open_issue(&mut c, "d1", "flapping"), None);
+    }
+
+    #[test]
+    fn an_idle_home_costs_two_queries_and_a_busy_one_a_fixed_number() {
+        let mut c = setup();
+        let mut s = schedule::Schedule::default();
+        db::touch_seen(&mut c, "u1", "d1", t(0)).unwrap();
+        db::touch_seen(&mut c, "u2", "d9", t(0)).unwrap();
+        cycle(&mut c, &mut s, t(1), true, &[]);
+
+        // Nothing changed and nothing is due: the offline sweep and the ping
+        // list, both by index.
+        let (_, idle) = queries(&mut c, |c| cycle(c, &mut s, t(2), true, &[]));
+        assert_eq!(idle.len(), 2, "{idle:#?}");
+
+        // u1 reported something: its home is read once, whatever its size.
+        let (_, busy) = queries(&mut c, |c| cycle(c, &mut s, t(2), true, &["u1"]));
+        let per_home = busy.len() - idle.len();
+        c.batch_execute(
+            "INSERT INTO managed_devices (id, user_id, template_id, name, created_at, updated_at)
+               VALUES ('d3', 'u1', 'r1', 'Second board', '2026-01-02 00:00:00', '2026-01-02 00:00:00'),
+                      ('d4', 'u1', NULL, 'Third', '2026-01-02 00:00:00', '2026-01-02 00:00:00');",
+        )
+        .unwrap();
+        let (_, bigger) = queries(&mut c, |c| cycle(c, &mut s, t(3), true, &["u1"]));
+        let reads = |q: &[String]| q.iter().filter(|q| q.starts_with("SELECT")).count();
+        assert_eq!(reads(&bigger), reads(&busy), "more devices, same reads: {bigger:#?}");
+        assert!(per_home <= 16, "{busy:#?}");
+    }
+
+    #[test]
+    fn every_query_of_a_pass_finds_its_rows_by_index() {
+        let mut c = setup();
+        let mut s = schedule::Schedule::default();
+        db::touch_seen(&mut c, "u1", "d1", t(0)).unwrap();
+        cycle(&mut c, &mut s, t(1), true, &[]);
+        let (_, run) = queries(&mut c, |c| cycle(c, &mut s, t(2), true, &["u1"]));
+
+        #[derive(QueryableByName)]
+        struct Plan {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            detail: String,
+        }
+        let mut scans = Vec::new();
+        for q in run.iter().filter(|q| q.starts_with("SELECT")) {
+            let sql = q.split(" -- binds:").next().unwrap();
+            let plan = diesel::sql_query(format!("EXPLAIN QUERY PLAN {sql}"))
+                .load::<Plan>(&mut c)
+                .unwrap();
+            for p in plan {
+                // A full table scan; "SCAN … USING (COVERING) INDEX" is fine.
+                if p.detail.starts_with("SCAN") && !p.detail.contains("INDEX") {
+                    scans.push(format!("{}\n    {sql}", p.detail));
+                }
+            }
+        }
+        assert!(scans.is_empty(), "{}", scans.join("\n"));
     }
 }

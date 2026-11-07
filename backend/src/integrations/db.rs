@@ -102,12 +102,29 @@ pub fn set_integration_status(
     status: &str,
     error: Option<&str>,
 ) -> Result<(), diesel::result::Error> {
-    diesel::update(integrations::table.filter(integrations::id.eq(id)))
-        .set((
-            integrations::status.eq(status),
-            integrations::error.eq(error),
-        ))
-        .execute(conn)?;
+    // Only a change is written, and reported to the health monitor (the
+    // poller sets the same status on every pass).
+    let changed = diesel::update(
+        integrations::table.filter(
+            integrations::id.eq(id).and(
+                integrations::status
+                    .ne(status)
+                    .or(integrations::error.is_not(error)),
+            ),
+        ),
+    )
+    .set((
+        integrations::status.eq(status),
+        integrations::error.eq(error),
+    ))
+    .execute(conn)?;
+    if changed > 0 {
+        let user_id: String = integrations::table
+            .find(id)
+            .select(integrations::user_id)
+            .first(conn)?;
+        crate::health::schedule::mark_changed(&user_id);
+    }
     Ok(())
 }
 
