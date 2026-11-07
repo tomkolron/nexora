@@ -4,6 +4,7 @@ pub mod cleanup;
 pub mod db;
 pub mod models;
 pub mod release;
+pub mod rollouts;
 pub mod settings;
 pub mod signing;
 pub mod state;

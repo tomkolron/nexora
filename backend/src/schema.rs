@@ -34,6 +34,39 @@ diesel::table! {
 }
 
 diesel::table! {
+    firmware_rollouts (id) {
+        id -> Text,
+        version -> Text,
+        status -> Text,
+        percent -> Integer,
+        home_ids -> Text,
+        per_minute -> Integer,
+        max_failures -> Integer,
+        status_reason -> Nullable<Text>,
+        created_by -> Text,
+        created_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    rollout_devices (rollout_id, device_id) {
+        rollout_id -> Text,
+        device_id -> Text,
+        home_id -> Text,
+        state -> Text,
+        detail -> Nullable<Text>,
+        since -> Timestamp,
+        attempts -> Integer,
+        errors -> Integer,
+        last_sent_at -> Nullable<Timestamp>,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::joinable!(rollout_devices -> firmware_rollouts (rollout_id));
+
+diesel::table! {
     device_logins (device_id) {
         device_id -> Text,
         home_id -> Text,
@@ -458,6 +491,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     device_units,
     email_codes,
     firmware_builds,
+    firmware_rollouts,
     health_issues,
     home_invites,
     home_members,
@@ -472,6 +506,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     presence_people,
     presence_scanners,
     retired_device_logins,
+    rollout_devices,
     sensor_readings,
     sync_tombstones,
     template_components,

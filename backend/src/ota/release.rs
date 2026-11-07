@@ -53,6 +53,19 @@ pub fn release_dir() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("/app/firmware-release"))
 }
 
+/// The current release: its version and the boards it has an image for.
+pub fn current() -> Option<(String, Vec<String>)> {
+    current_in(&release_dir())
+}
+
+pub fn current_in(dir: &Path) -> Option<(String, Vec<String>)> {
+    let raw = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
+    let manifest: Manifest = serde_json::from_str(&raw).ok()?;
+    let mut boards: Vec<String> = manifest.images.into_keys().collect();
+    boards.sort();
+    Some((manifest.version, boards))
+}
+
 /// The current release's image for `board`, if CI built one and it is on disk.
 pub fn for_board(board: &str) -> Option<ReleaseImage> {
     for_board_in(&release_dir(), board)
