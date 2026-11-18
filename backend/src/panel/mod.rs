@@ -257,6 +257,9 @@ pub async fn get_api(pool: web::Data<DbPool>, path: web::Path<String>, req: Http
     if let Err(r) = home.require_manage() {
         return r;
     }
+    if crate::templates::db::get_managed_device(conn, &device_id, &home.home_id).ok().flatten().is_none() {
+        return HttpResponse::NotFound().json(json!({"error": "device not found"}));
+    }
     match rooms_of(conn, &home.home_id, &device_id) {
         Ok(Some(rooms)) => HttpResponse::Ok().json(json!({ "panel": true, "rooms": rooms })),
         Ok(None) => HttpResponse::Ok().json(json!({ "panel": false, "rooms": [] })),
@@ -360,6 +363,9 @@ pub async fn delete_api(
         };
         if let Err(r) = home.require_manage() {
             return r;
+        }
+        if crate::templates::db::get_managed_device(conn, &device_id, &home.home_id).ok().flatten().is_none() {
+            return HttpResponse::NotFound().json(json!({"error": "device not found"}));
         }
         let gone = diesel::delete(panels::table.find(&device_id).filter(panels::home_id.eq(&home.home_id))).execute(conn);
         if let Err(e) = gone {
