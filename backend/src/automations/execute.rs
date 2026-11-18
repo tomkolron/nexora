@@ -33,7 +33,7 @@ pub fn component_command(component_type: &str, topic_suffix: &str, cmd_suffix: O
 
 /// The managed device a component's commands go to — the device its config
 /// pins it to, else the room's oldest device (the default firmware target).
-fn resolve_device(conn: &mut SqliteConnection, user_id: &str, c: &TemplateComponent) -> QueryResult<Option<String>> {
+pub(crate) fn resolve_device(conn: &mut SqliteConnection, user_id: &str, c: &TemplateComponent) -> QueryResult<Option<String>> {
     let devices = crate::templates::db::list_devices_for_template(conn, &c.template_id, user_id)?;
     let pinned = serde_json::from_str::<serde_json::Value>(&c.config)
         .ok()
@@ -46,7 +46,7 @@ fn resolve_device(conn: &mut SqliteConnection, user_id: &str, c: &TemplateCompon
     Ok(devices.first().map(|d| d.id.clone()))
 }
 
-fn home_component(conn: &mut SqliteConnection, user_id: &str, component_id: &str) -> QueryResult<Option<TemplateComponent>> {
+pub(crate) fn home_component(conn: &mut SqliteConnection, user_id: &str, component_id: &str) -> QueryResult<Option<TemplateComponent>> {
     template_components::table
         .inner_join(templates::table)
         .filter(template_components::id.eq(component_id))
@@ -105,7 +105,7 @@ fn ac_payload(state: Power, temp: Option<String>, mode: Option<String>, fan: Opt
 }
 
 /// What a command does: each device it sets, as on or off.
-fn command_actions(conn: &mut SqliteConnection, user_id: &str, command_id: &str) -> QueryResult<Option<Vec<(String, Power)>>> {
+pub(crate) fn command_actions(conn: &mut SqliteConnection, user_id: &str, command_id: &str) -> QueryResult<Option<Vec<(String, Power)>>> {
     let Some(json) = commands::table
         .filter(commands::id.eq(command_id))
         .filter(commands::user_id.eq(user_id))
