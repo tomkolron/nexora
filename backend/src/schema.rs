@@ -475,6 +475,16 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    panels (device_id) {
+        device_id -> Text,
+        home_id -> Text,
+        rooms -> Text,
+        created_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+}
+
 diesel::allow_tables_to_appear_in_same_query!(
     automation_settings,
     automations,
@@ -503,6 +513,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     managed_devices,
     member_access,
     ota_events,
+    panels,
     presence_people,
     presence_scanners,
     retired_device_logins,

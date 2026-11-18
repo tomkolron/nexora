@@ -154,11 +154,21 @@ pub async fn mqtt_acl_api(pool: web::Data<DbPool>, body: web::Json<MqttAclReques
                 return HttpResponse::Unauthorized().finish();
             }
         };
-        return if login::acl(&body.username, body.clientid.as_deref(), &body.topic, body.acc.unwrap_or(1), pending) {
-            HttpResponse::Ok().finish()
-        } else {
-            HttpResponse::Unauthorized().finish()
-        };
+        let acc = body.acc.unwrap_or(1);
+        if login::acl(&body.username, body.clientid.as_deref(), &body.topic, acc, pending) {
+            return HttpResponse::Ok().finish();
+        }
+        // A wall panel: also the rest of its home's devices (panel::acl).
+        if let Some((home, device)) = login::parse_username(&body.username) {
+            if !pending && body.clientid.as_deref() == Some(device) && crate::panel::acl(home, &body.topic, acc) {
+                match crate::panel::is_panel(conn, home, device) {
+                    Ok(true) => return HttpResponse::Ok().finish(),
+                    Ok(false) => {}
+                    Err(e) => log::error!("[mqtt] acl: panel check of {}: {e}", body.username),
+                }
+            }
+        }
+        return HttpResponse::Unauthorized().finish();
     }
     // Devices' key exchange and settings are between each device and the
     // server alone.

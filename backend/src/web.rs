@@ -122,6 +122,7 @@ pub async fn start_server(host: &str, port: u16) -> std::io::Result<()> {
     let ingest = crate::devices::ingest::start(mqtt_client.clone());
     // Timers + presence rules; scan reports are routed to it, not to ingest.
     let presence = crate::automations::engine::start(pool.clone(), mqtt_client.clone());
+    crate::panel::start(pool.clone(), mqtt_client.clone());
 
     tokio::spawn(async move {
         loop {
@@ -373,6 +374,9 @@ pub fn configure_api(cfg: &mut web::ServiceConfig) {
         )
         // Which board a device is (picks its generic image)
         .route("/devices/{id}/board", web::get().to(get_board_api))
+        .route("/devices/{id}/panel", web::get().to(crate::panel::get_api))
+        .route("/devices/{id}/panel", web::put().to(crate::panel::put_api))
+        .route("/devices/{id}/panel", web::delete().to(crate::panel::delete_api))
         .route("/devices/{id}/board", web::put().to(set_board_api))
         .route("/boards", web::get().to(boards_api))
         // Commands (cross-room scenes)
