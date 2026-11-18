@@ -99,6 +99,14 @@ public:
   void addSubscription(const String& topicFilter) { _extraSubs.push_back(topicFilter); }
   void setMessageHandler(MessageHandler h) { _messageHandler = h; }
   void setMqttBufferSize(uint16_t bytes) { _mqttBufferSize = bytes; }
+
+  // A set-up device normally falls back to Bluetooth setup when Wi-Fi or the
+  // broker stay unreachable. Off: it just keeps retrying (the wall panel,
+  // whose screen leaves too little internal RAM for Bluetooth beside Wi-Fi,
+  // and which offers setup from its own Settings instead).
+  void disableBleFallback() { _autoBleFallback = false; }
+  // Bluetooth setup on request, for a new Wi-Fi. Call from loop()'s task.
+  void startSetupMode() { if (!_bleFallbackActive) startBleFallback(); }
   const DeviceOptions& options() const { return _opts; }
 
   // The resolved device id — NVS-provisioned value if present, else the
@@ -226,6 +234,7 @@ private:
   uint32_t         _lastReconnectMs = 0;
   uint32_t         _lastWifiLogMs = 0;
   uint32_t         _lastBlinkMs = 0;
+  uint32_t         _lastWifiBeginMs = 0; // last time the connection was started over
   uint32_t         _wifiDownMs = 0;    // millis() when WiFi went down (or begin() time)
   uint16_t         _mqttFailCount = 0; // consecutive MQTT failures since last success
   bool             _wifiUp = false;
@@ -241,6 +250,7 @@ private:
   std::vector<String> _extraSubs;
   MessageHandler   _messageHandler;
   uint16_t         _mqttBufferSize = 0;   // 0: chosen in begin()
+  bool             _autoBleFallback = true;
   String           _settingsRev;       // rev of the settings in NVS, "" if none
   struct Outgoing { String key; String value; bool retain; bool log; };
   std::vector<Outgoing> _outbox;            // guarded by _outboxLock

@@ -406,7 +406,7 @@ export type PanelSettings = { panel: boolean; rooms: string[] };
 export const getPanel = async (deviceId: string): Promise<PanelSettings> =>
   (await api.get(`/devices/${deviceId}/panel`)).data;
 
-/** Make the device a wall panel showing these rooms (up to 3; none = the first 3). */
+/** Make the device a wall panel showing these rooms (up to 8, in order; none = the first 8). */
 export const setPanel = async (deviceId: string, rooms: string[], tz: string): Promise<PanelSettings> =>
   (await api.put(`/devices/${deviceId}/panel`, { rooms, tz })).data;
 

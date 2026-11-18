@@ -67,8 +67,26 @@ static bool initPanel() {
     return true;
 }
 
-static void flushCb(lv_display_t* disp, const lv_area_t* a, uint8_t* px) {
-    esp_lcd_panel_draw_bitmap(s_panel, a->x1, a->y1, a->x2 + 1, a->y2 + 1, px);
+static uint8_t* s_rotBuf = nullptr;   // a rotated copy of one strip
+static lv_display_t* s_disp = nullptr;
+
+// LVGL renders portrait strips; the panel scans landscape. Each strip is
+// rotated into s_rotBuf and copied to the matching landscape area.
+static void flushCb(lv_display_t* disp, const lv_area_t* area, uint8_t* px) {
+    lv_display_rotation_t rot = lv_display_get_rotation(disp);
+    if (rot == LV_DISPLAY_ROTATION_0) {
+        esp_lcd_panel_draw_bitmap(s_panel, area->x1, area->y1, area->x2 + 1, area->y2 + 1, px);
+    } else {
+        lv_area_t a = *area;
+        int32_t w = lv_area_get_width(&a), h = lv_area_get_height(&a);
+        lv_color_format_t cf = lv_display_get_color_format(disp);
+        uint32_t srcStride = lv_draw_buf_width_to_stride(w, cf);
+        bool quarter = rot == LV_DISPLAY_ROTATION_90 || rot == LV_DISPLAY_ROTATION_270;
+        uint32_t dstStride = lv_draw_buf_width_to_stride(quarter ? h : w, cf);
+        lv_draw_sw_rotate(px, s_rotBuf, w, h, srcStride, dstStride, rot, cf);
+        lv_display_rotate_area(disp, &a);
+        esp_lcd_panel_draw_bitmap(s_panel, a.x1, a.y1, a.x2 + 1, a.y2 + 1, s_rotBuf);
+    }
     lv_display_flush_ready(disp);
 }
 
@@ -140,7 +158,7 @@ static void touchCb(lv_indev_t*, lv_indev_data_t* data) {
 
 // ── Public ───────────────────────────────────────────────────────────────────
 
-bool begin() {
+bool begin(bool flipped) {
     ledcAttach(PIN_BL, 5000, 8);
     setBacklight(0);
     if (!initPanel()) return false;
@@ -150,22 +168,32 @@ bool begin() {
     lv_tick_set_cb([]() -> uint32_t { return millis(); });
     lv_display_t* disp = lv_display_create(W, H);
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
-    // Two partial buffers in internal RAM, not full frames in PSRAM.
-    // 20 lines each: Bluetooth setup and Wi-Fi need the rest of internal RAM.
-    const size_t bytes = W * 20 * 2;
+    // Two partial buffers and the rotation scratch, all in internal RAM (not
+    // PSRAM, which the panel's DMA is busy reading). 16 landscape lines' worth
+    // each: Bluetooth setup and Wi-Fi need the rest of internal RAM.
+    const size_t bytes = W * 16 * 2;
     void* b1 = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     void* b2 = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!b1 || !b2) {
+    s_rotBuf = (uint8_t*)heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!b1 || !b2 || !s_rotBuf) {
         Serial.println("[panel] draw buffers didn't fit in internal RAM");
         return false;
     }
     lv_display_set_buffers(disp, b1, b2, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(disp, flushCb);
+    s_disp = disp;
+    setFlipped(flipped);   // portrait: LVGL then lays out 480x800
 
     lv_indev_t* indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touchCb);
     return true;
+}
+
+void setFlipped(bool flipped) {
+    if (!s_disp) return;
+    // Touch follows: LVGL rotates pointer input with the display.
+    lv_display_set_rotation(s_disp, flipped ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_90);
 }
 
 void setBacklight(uint8_t percent) {

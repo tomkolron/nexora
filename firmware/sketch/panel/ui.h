@@ -15,11 +15,15 @@ struct Status {
     int rssi = 0;
 };
 
+// The saved "flip upside down" setting; read before the display starts.
+bool savedFlip();
+
 void begin();
 // Call every frame with what model::drain() returned.
 void update(uint32_t changes, const Status& status);
 
-// Settings → Restart is pressed: set by the UI, read by the main loop.
+// Set by Settings buttons, read (once) by the main loop / network task.
 bool restartRequested();
+bool takeSetupRequest();
 
 }  // namespace ui

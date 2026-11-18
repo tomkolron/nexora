@@ -53,11 +53,19 @@ static void netTask(void*) {
     String home = dot > 0 ? user.substring(0, dot) : user;
     if (home.length()) {
         model::setIdentity(home, dev->deviceId());
+        // Its own layout always (its own topic); the home's devices only once
+        // the server has made it a panel (see model::takeResubscribe).
+        dev->addSubscription(model::layoutTopic());
         dev->addSubscription(model::homeTopicFilter());
     }
     s_started = true;
     for (;;) {
         dev->loop();
+        if (model::takeResubscribe() && dev->mqtt().connected()) {
+            Serial.println("[panel] layout arrived: subscribing to the home again");
+            dev->mqtt().subscribe(model::homeTopicFilter().c_str());
+        }
+        if (ui::takeSetupRequest()) dev->startSetupMode();
         model::flushOutbox(dev->mqtt());
         vTaskDelay(pdMS_TO_TICKS(5));
     }
@@ -68,7 +76,7 @@ void setup() {
     delay(100);
     Serial.printf("\n[panel] Nexora wall panel %s\n", NEXORA_FW_VERSION);
 
-    if (!panel_hal::begin()) {
+    if (!panel_hal::begin(ui::savedFlip())) {
         Serial.println("[panel] display failed to start");
     }
 
@@ -80,8 +88,12 @@ void setup() {
     opts.caCert = NEXORA_ROOT_CAS;
     opts.otaPubKey = NEXORA_OTA_PUBLIC_KEY;
     dev = new NexoraDevice(opts);
-    // The layout runs to several KB; the buffer lives in PSRAM.
-    dev->setMqttBufferSize(16 * 1024);
+    // The layout (with its icons) runs to tens of KB; the buffer lives in PSRAM.
+    dev->setMqttBufferSize(32 * 1024);
+    // Bluetooth beside Wi-Fi and the screen runs internal RAM out (the panel
+    // hung): a panel that loses Wi-Fi keeps retrying, and offers Bluetooth
+    // setup from Settings instead.
+    dev->disableBleFallback();
     dev->setMessageHandler(model::inbound);
 
     ui::begin();

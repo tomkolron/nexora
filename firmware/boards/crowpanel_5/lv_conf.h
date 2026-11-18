@@ -59,6 +59,7 @@
 // Bring-up only uses the built-in Montserrat. The app fonts (Bricolage, Onest,
 // Geist Mono) come in P0/P2 as lv_font_conv subsets.
 #define LV_FONT_MONTSERRAT_14 1
+#define LV_FONT_MONTSERRAT_16 1
 #define LV_FONT_MONTSERRAT_20 1
 #define LV_FONT_MONTSERRAT_28 1
 #define LV_FONT_MONTSERRAT_40 1
