@@ -1,0 +1,225 @@
+<!doctype html>
+<!-- Wall panel UI mockup. Each .screen is exactly 800x480 (CrowPanel 5").
+     Colours, fonts, tiles, command pills and sheets follow the app
+     (shared/ui/src/tokens.ts, DeviceWidget.tsx Tile/TileIcon, HomeCommands.tsx). -->
+<html><head><meta charset="utf-8">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@300;500;600&family=Onest:wght@400;500;600&family=Geist+Mono:wght@400;500&display=block" rel="stylesheet">
+<style>
+:root{
+  --bg:#151419;--sunken:#121116;--surface:#1c1b21;--surface2:#25242b;--chip:#292830;--hairline:#27262d;--border:#2d2c33;
+  --track:#34333b;--range:#4a4852;--text:#e6e4ec;--onTint:#f4f2f8;--text2:#c4c1cc;--muted:#938f9e;--muted2:#85818e;--faint:#6a6775;
+  --ink:#16141c;--accent:#b197fc;--online:#7ccf9a;--recon:#9db4d6;--warn:#e8c172;
+  --litBg:#3e3755;--litBorder:#58497e; /* mix(accent, surface, .24 / .40) */
+  --display:"Bricolage Grotesque",system-ui,sans-serif;--ui:Onest,system-ui,sans-serif;--mono:"Geist Mono",ui-monospace,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#0a0a0d;font-family:var(--ui);color:var(--text);padding:24px;display:flex;flex-direction:column;gap:30px;align-items:center}
+.label{font-family:var(--mono);color:var(--muted2);font-size:12.5px;width:800px;margin-bottom:-20px}
+.screen{width:800px;height:480px;background:var(--bg);position:relative;overflow:hidden;border-radius:6px;outline:10px solid #000;display:grid;grid-template-columns:84px 1fr;grid-template-rows:44px 1fr}
+svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+
+/* status bar */
+.status{grid-column:1/3;display:flex;align-items:center;padding:0 18px 0 22px;gap:14px;border-bottom:1px solid var(--hairline)}
+.status .time{font-family:var(--display);font-size:20px;font-weight:600;letter-spacing:-.02em}
+.status .m{font-family:var(--mono);font-size:12px;color:var(--muted)}
+.status .sp{flex:1}
+.status .on{font-family:var(--mono);font-size:12px;color:var(--online);display:flex;align-items:center;gap:6px}
+.status .on::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--online)}
+
+/* nav rail */
+.rail{display:flex;flex-direction:column;align-items:center;gap:4px;padding-top:10px;background:var(--sunken);border-right:1px solid var(--hairline)}
+.nav{width:66px;height:66px;border-radius:14px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;font-size:11px;font-weight:500;color:var(--muted2)}
+.nav.on{background:var(--surface2);color:var(--text)}
+.nav.on svg{color:var(--accent)}
+.rail .grow{flex:1}
+
+.content{padding:16px 18px;display:flex;flex-direction:column;gap:10px;position:relative;min-width:0}
+.sec{display:flex;align-items:baseline;gap:10px}
+.sec span{font-size:13px;font-weight:600;color:var(--muted)}
+.sec h2{font-family:var(--display);font-size:22px;font-weight:600;letter-spacing:-.02em}
+.sec .h{font-family:var(--mono);font-size:12px;color:var(--recon)}
+
+/* commands (HomeCommands pill, sized up for touch) */
+.cmds{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.cmd{display:flex;align-items:center;gap:12px;height:70px;padding:0 16px 0 13px;border-radius:14px;border:1px solid var(--border);background:var(--surface)}
+.cmd .ib{width:44px;height:44px;border-radius:12px;background:var(--border);display:flex;align-items:center;justify-content:center;flex-shrink:0;color:var(--text)}
+.cmd .n{font-size:15px;font-weight:600;display:block}
+.cmd .d{font-family:var(--mono);font-size:11px;color:var(--muted)}
+.cmd.done{border-color:rgba(177,151,252,.5)}
+.cmd.done .ib{background:var(--accent);color:var(--ink)}
+
+/* tiles (DeviceWidget Tile) */
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.tile{position:relative;min-height:148px;padding:14px 14px 16px 16px;border-radius:16px;display:flex;flex-direction:column;justify-content:space-between;background:var(--surface);border:1px solid var(--border)}
+.tile.lit{background:var(--litBg);border-color:var(--litBorder)}
+.tile.off{opacity:.55}
+.ti{width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--chip);color:var(--muted)}
+.lit .ti{background:var(--accent);color:var(--ink)}
+.tile .row1{display:flex;align-items:baseline;gap:8px}
+.tile .n{flex:1;font-size:15px;font-weight:600;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lit .n{color:var(--onTint)}
+.tile .v{font-family:var(--display);font-size:22px;font-weight:500;letter-spacing:-.02em}
+.tile .st{font-family:var(--mono);font-size:11.5px;line-height:1.45;color:var(--muted2);margin-top:3px}
+.lit .st{color:rgba(236,233,242,.72)}
+.off .st{color:var(--recon)}
+.st.pend{color:var(--accent)}
+.slider{position:relative;height:6px;border-radius:999px;background:var(--track);margin-top:12px}
+.slider b{position:absolute;left:0;top:0;bottom:0;border-radius:999px;background:var(--accent)}
+.slider i{position:absolute;top:-5px;width:16px;height:16px;border-radius:50%;background:#fff;margin-left:-8px}
+.swatch{width:40px;height:40px;border-radius:50%;border:1px solid var(--border)}
+
+/* sheet (DeviceWidget overlay) */
+.scrim{position:absolute;inset:0;background:rgba(8,9,12,.66)}
+.sheet{position:absolute;left:104px;right:20px;top:58px;bottom:14px;background:var(--surface);border:1px solid var(--border);border-radius:20px;padding:18px 22px;box-shadow:0 30px 80px rgba(0,0,0,.5)}
+.sh{display:flex;align-items:center;gap:13px;margin-bottom:16px}
+.sw{width:38px;height:38px;border-radius:10px;background:var(--accent);color:var(--ink);display:flex;align-items:center;justify-content:center}
+.sh .t{font-size:17px;font-weight:600;color:#fff}
+.sh .s{font-size:12px;font-weight:600;color:var(--faint)}
+.sh .sp{flex:1}
+.x{width:36px;height:36px;border-radius:10px;background:var(--surface2);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;color:var(--muted)}
+.cols{display:grid;grid-template-columns:250px 1fr;gap:26px}
+.pill{width:52px;height:28px;border-radius:999px;background:var(--accent);position:relative}
+.pill::after{content:"";position:absolute;width:22px;height:22px;border-radius:50%;background:#fff;top:3px;left:27px}
+.prow{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-radius:12px;background:var(--surface2);border:1px solid var(--border);font-size:15px;font-weight:600}
+.temp{display:flex;align-items:center;justify-content:space-between;margin-top:18px}
+.temp .tv{font-family:var(--display);font-size:64px;font-weight:500;letter-spacing:-.03em;line-height:1}
+.temp .tv small{font-size:24px;color:var(--muted)}
+.step{width:56px;height:56px;border-radius:13px;border:1px solid var(--border);background:var(--surface2);display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:600}
+.hint{font-family:var(--mono);font-size:11px;color:var(--faint);margin-top:14px}
+.sl{font-size:12px;font-weight:600;letter-spacing:.04em;color:var(--muted);margin:0 0 9px}
+.seg{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
+.seg b{padding:12px 17px;border-radius:10px;font-size:13.5px;font-weight:600;border:1px solid var(--border);background:var(--surface2);color:var(--text2)}
+.seg b.a{border-color:var(--accent);background:rgba(177,151,252,.13);color:var(--onTint)}
+
+/* idle: a soft gradient from the app's palette, shifting with the time of day */
+.idle{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+  background:
+    radial-gradient(ellipse 70% 85% at 12% 8%, rgba(177,151,252,.55), transparent 62%),
+    radial-gradient(ellipse 65% 80% at 92% 100%, rgba(92,119,214,.45), transparent 60%),
+    radial-gradient(ellipse 50% 60% at 70% 20%, rgba(214,120,190,.18), transparent 65%),
+    linear-gradient(160deg,#241f36 0%,#151419 55%,#0f1220 100%)}
+.idle.morning{background:
+    radial-gradient(ellipse 70% 85% at 88% 6%, rgba(255,190,120,.50), transparent 62%),
+    radial-gradient(ellipse 65% 80% at 8% 100%, rgba(177,151,252,.40), transparent 60%),
+    radial-gradient(ellipse 50% 60% at 30% 25%, rgba(255,140,150,.16), transparent 65%),
+    linear-gradient(200deg,#2e2430 0%,#1a1720 55%,#151419 100%)}
+.idle .clock{font-family:var(--display);font-size:156px;font-weight:300;letter-spacing:-.04em;color:#f4f2f8;line-height:1;text-shadow:0 6px 40px rgba(0,0,0,.25)}
+.idle .sub{font-family:var(--mono);font-size:16px;color:rgba(244,242,248,.62)}
+.idle .cmdhint{position:absolute;bottom:22px;font-family:var(--mono);font-size:12px;color:rgba(244,242,248,.35)}
+</style></head><body>
+
+<svg width="0" height="0" style="position:absolute"><defs>
+<!-- Lucide-style glyphs (the app uses lucide-react) -->
+<symbol id="home" viewBox="0 0 24 24"><path d="M3 10l9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></symbol>
+<symbol id="sofa" viewBox="0 0 24 24"><path d="M20 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v3"/><path d="M2 16a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5a2 2 0 0 0-4 0v2H6v-2a2 2 0 0 0-4 0z"/><path d="M4 18v2M20 18v2"/></symbol>
+<symbol id="chef" viewBox="0 0 24 24"><path d="M6 13.9A4 4 0 0 1 7.5 6a5 5 0 0 1 9 0A4 4 0 0 1 18 13.9V21H6z"/><path d="M6 17h12"/></symbol>
+<symbol id="bed" viewBox="0 0 24 24"><path d="M2 4v16M2 8h18a2 2 0 0 1 2 2v10M2 17h20"/><path d="M6 8v9"/></symbol>
+<symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 14H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 3V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21 10h.1a2 2 0 1 1 0 4z"/></symbol>
+<symbol id="bulb" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5A4.6 4.6 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5M9 18h6M10 22h4"/></symbol>
+<symbol id="plug" viewBox="0 0 24 24"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/></symbol>
+<symbol id="air" viewBox="0 0 24 24"><path d="M18 17.5a2.5 2.5 0 1 1-4 2.03V12M6 12H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 8h12M6.6 15.57A2 2 0 1 0 10 17v-5"/></symbol>
+<symbol id="tv" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="15" rx="2"/><path d="M17 2l-5 5-5-5"/></symbol>
+<symbol id="therm" viewBox="0 0 24 24"><path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0z"/></symbol>
+<symbol id="drop" viewBox="0 0 24 24"><path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5S12.5 5.5 12 3c-.5 2.5-2 4.9-4 6.5S5 13 5 15a7 7 0 0 0 7 7z"/></symbol>
+<symbol id="moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/></symbol>
+<symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4"/></symbol>
+<symbol id="film" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/></symbol>
+<symbol id="power" viewBox="0 0 24 24"><path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04"/></symbol>
+<symbol id="door" viewBox="0 0 24 24"><path d="M13 4h3a2 2 0 0 1 2 2v14M2 20h3M13 20h9M10 12v.01M13 4.56v16.16a.5.5 0 0 1-.6.49L5 19.5V5.6a1 1 0 0 1 .8-1L11.8 3.4A1 1 0 0 1 13 4.4z"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></symbol>
+<symbol id="x" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+</defs></svg>
+
+<template id="frame">
+  <div class="status"><span class="time">21:47</span><span class="m">Sat 7 Nov</span><span class="sp"></span><span class="m">23.4° · 48%</span><span class="on">Online</span></div>
+  <div class="rail">
+    <div class="nav" data-n="home"><svg class="i"><use href="#home"/></svg>Home</div>
+    <div class="nav" data-n="living"><svg class="i"><use href="#sofa"/></svg>Living</div>
+    <div class="nav" data-n="kitchen"><svg class="i"><use href="#chef"/></svg>Kitchen</div>
+    <div class="nav" data-n="bedroom"><svg class="i"><use href="#bed"/></svg>Bedroom</div>
+    <div class="grow"></div>
+    <div class="nav" data-n="settings" style="margin-bottom:8px"><svg class="i"><use href="#gear"/></svg>Settings</div>
+  </div>
+</template>
+
+<!-- 1 · HOME -->
+<div class="label">1 · Home: commands (pills as in the app, sized for touch) + climate</div>
+<div class="screen" data-nav="home"><div class="content">
+  <div class="sec"><span>Commands</span></div>
+  <div class="cmds">
+    <div class="cmd"><span class="ib"><svg class="i"><use href="#moon"/></svg></span><span><span class="n">Evening</span><span class="d">5 devices</span></span></div>
+    <div class="cmd"><span class="ib"><svg class="i"><use href="#film"/></svg></span><span><span class="n">Movie</span><span class="d">3 devices</span></span></div>
+    <div class="cmd"><span class="ib"><svg class="i"><use href="#sun"/></svg></span><span><span class="n">Good morning</span><span class="d">4 devices</span></span></div>
+    <div class="cmd done"><span class="ib"><svg class="i"><use href="#check"/></svg></span><span><span class="n">Done</span><span class="d">2 devices</span></span></div>
+    <div class="cmd"><span class="ib"><svg class="i"><use href="#door"/></svg></span><span><span class="n">Leaving</span><span class="d">9 devices</span></span></div>
+    <div class="cmd"><span class="ib"><svg class="i"><use href="#power"/></svg></span><span><span class="n">All off</span><span class="d">12 devices</span></span></div>
+  </div>
+  <div class="sec" style="margin-top:6px"><span>Climate</span></div>
+  <div class="grid">
+    <div class="tile lit"><span class="ti"><svg class="i"><use href="#air"/></svg></span><div><div class="row1"><span class="n">Living AC</span></div><div class="st">On · 24°C · cool</div></div></div>
+    <div class="tile"><span class="ti"><svg class="i"><use href="#air"/></svg></span><div><div class="row1"><span class="n">Bedroom AC</span></div><div class="st">Off</div></div></div>
+    <div class="tile"><span class="ti"><svg class="i"><use href="#therm"/></svg></span><div><div class="row1"><span class="n">Living</span><span class="v">23.4°</span></div><div class="st">Live</div></div></div>
+    <div class="tile"><span class="ti"><svg class="i"><use href="#drop"/></svg></span><div><div class="row1"><span class="n">Bedroom</span><span class="v">48%</span></div><div class="st">Live</div></div></div>
+  </div>
+</div></div>
+
+<!-- 2 · ROOM -->
+<div class="label">2 · Room (one of 3 on the rail): the app's tiles: lit, dimmer slider, colour, pending, offline</div>
+<div class="screen" data-nav="living"><div class="content">
+  <div class="sec"><h2>Living room</h2><span class="h">8 devices · 1 offline</span></div>
+  <div class="grid">
+    <div class="tile lit"><span class="ti"><svg class="i"><use href="#bulb"/></svg></span><div><div class="row1"><span class="n">Ceiling</span></div><div class="st">On · just now</div></div></div>
+    <div class="tile lit"><span class="ti"><svg class="i"><use href="#bulb"/></svg></span><div><div class="row1"><span class="n">Sofa lamp</span></div><div class="st">On · 60%</div><div class="slider"><b style="width:60%"></b><i style="left:60%"></i></div></div></div>
+    <div class="tile"><span class="swatch" style="background:#9b6cff"></span><div><div class="row1"><span class="n">LED strip</span></div><div class="st">#9B6CFF</div></div></div>
+    <div class="tile lit"><span class="ti"><svg class="i"><use href="#air"/></svg></span><div><div class="row1"><span class="n">AC</span></div><div class="st">On · 24°C · cool</div></div></div>
+    <div class="tile"><span class="ti"><svg class="i"><use href="#tv"/></svg></span><div><div class="row1"><span class="n">TV</span></div><div class="st pend">Turning on…</div></div></div>
+    <div class="tile"><span class="ti"><svg class="i"><use href="#therm"/></svg></span><div><div class="row1"><span class="n">Temperature</span><span class="v">23.4°</span></div><div class="st">Live</div></div></div>
+    <div class="tile"><span class="ti"><svg class="i"><use href="#plug"/></svg></span><div><div class="row1"><span class="n">Speaker socket</span></div><div class="st">Off</div></div></div>
+    <div class="tile off"><span class="ti"><svg class="i"><use href="#bulb"/></svg></span><div><div class="row1"><span class="n">Window lamp</span></div><div class="st">Offline</div></div></div>
+  </div>
+</div></div>
+
+<!-- 3 · AC SHEET -->
+<div class="label">3 · Tap AC → the app's AC sheet, laid out for landscape (the encoder turns the temperature)</div>
+<div class="screen" data-nav="living"><div class="content">
+  <div class="sec"><h2>Living room</h2></div>
+  <div class="grid"><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div></div>
+</div>
+  <div class="scrim"></div>
+  <div class="sheet">
+    <div class="sh"><span class="sw"><svg class="i"><use href="#air"/></svg></span><span><div class="t">AC</div><div class="s">Air conditioner · Living room</div></span><span class="sp"></span><span class="x"><svg class="i"><use href="#x"/></svg></span></div>
+    <div class="cols">
+      <div>
+        <div class="prow">Power<span class="pill"></span></div>
+        <div class="temp"><span class="step">−</span><span class="tv">24<small>°C</small></span><span class="step">+</span></div>
+        <div class="hint">Knob: turn to adjust, press to close</div>
+      </div>
+      <div>
+        <div class="sl">MODE</div>
+        <div class="seg"><b class="a">Cool</b><b>Heat</b><b>Dry</b><b>Fan</b><b>Auto</b></div>
+        <div class="sl">FAN</div>
+        <div class="seg"><b>Low</b><b class="a">Mid</b><b>High</b><b>Auto</b></div>
+        <div class="sl">SWING</div>
+        <div class="seg"><b>Off</b><b class="a">On</b></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 4 · IDLE -->
+<div class="label">4 · Idle (evening): a gradient from the app's palette; the first touch only wakes</div>
+<div class="screen idle"><div class="clock">21:47</div><div class="sub">Saturday · 23.4° · 48%</div><div class="cmdhint">Touch to wake</div></div>
+
+<div class="label">5 · Idle (morning): the same layout with warmer colours</div>
+<div class="screen idle morning"><div class="clock">07:12</div><div class="sub">Sunday · 21.8° · 52%</div><div class="cmdhint">Touch to wake</div></div>
+
+<script>
+const f=document.getElementById('frame');
+document.querySelectorAll('.screen[data-nav]').forEach(s=>{
+  const c=f.content.cloneNode(true);
+  c.querySelector(`.nav[data-n="${s.dataset.nav}"]`).classList.add('on');
+  s.prepend(c);
+});
+</script>
+</body></html>
