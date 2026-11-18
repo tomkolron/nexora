@@ -65,10 +65,10 @@ static bool initPanel() {
     cfg.timings.h_res = W;
     cfg.timings.v_res = H;
     cfg.timings.hsync_pulse_width = 4;
-    cfg.timings.hsync_back_porch = 8;
+    cfg.timings.hsync_back_porch = 43;   // Elecrow wiki values for the 5.0" (DIS07050H)
     cfg.timings.hsync_front_porch = 8;
     cfg.timings.vsync_pulse_width = 4;
-    cfg.timings.vsync_back_porch = 8;
+    cfg.timings.vsync_back_porch = 12;
     cfg.timings.vsync_front_porch = 8;
     cfg.timings.flags.hsync_idle_low = 1;
     cfg.timings.flags.vsync_idle_low = 1;
