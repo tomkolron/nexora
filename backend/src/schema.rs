@@ -480,6 +480,7 @@ diesel::table! {
         device_id -> Text,
         home_id -> Text,
         rooms -> Text,
+        tz -> Text,
         created_at -> Timestamp,
         updated_at -> Timestamp,
     }

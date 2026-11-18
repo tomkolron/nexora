@@ -21,6 +21,7 @@ import { apiErrorMessage } from '../lib/apiError';
 import { DeviceLog, DeviceUpdate } from './DeviceFirmwarePanel';
 import { EditIcon, IconButton } from './IconButton';
 import { homeIdOf } from '../lib/home';
+import WallPanelCard from './WallPanelCard';
 
 export interface DeviceMqtt {
   messages: Record<string, string>;
@@ -259,6 +260,8 @@ export default function DeviceDetail({ user, mqtt, isLocal }: DeviceDetailProps)
           )}
         </>)}
       </div>
+
+      <WallPanelCard deviceId={device.id} rooms={rooms} />
 
       {user && (
         <DeviceLog

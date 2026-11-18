@@ -149,6 +149,13 @@ fn command(conn: &mut SqliteConnection, home_id: &str, id: &str) -> QueryResult<
 /// What the panel shows, without its rev.
 pub fn build(conn: &mut SqliteConnection, home_id: &str, panel_id: &str) -> QueryResult<Value> {
     let chosen = rooms_of(conn, home_id, panel_id)?.unwrap_or_default();
+    let tz: String = panels::table
+        .find(panel_id)
+        .select(panels::tz)
+        .first::<String>(conn)
+        .optional()?
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "UTC0".into());
     let mut rooms = vec![];
     for (room_id, name) in rooms_for(conn, home_id, &chosen)? {
         let mut comps = crate::templates::db::list_components(conn, &room_id)?;
@@ -171,7 +178,7 @@ pub fn build(conn: &mut SqliteConnection, home_id: &str, panel_id: &str) -> Quer
         let (send, ac) = command(conn, home_id, &id)?;
         cmds.push(json!({ "id": id, "name": name, "icon": icon, "color": color, "send": send, "ac": ac }));
     }
-    Ok(json!({ "v": 1, "rooms": rooms, "commands": cmds }))
+    Ok(json!({ "v": 1, "tz": tz, "rooms": rooms, "commands": cmds }))
 }
 
 /// The layout on the wire, with its rev. Err when the panel couldn't hold it.
@@ -264,6 +271,9 @@ pub async fn get_api(pool: web::Data<DbPool>, path: web::Path<String>, req: Http
 pub struct PanelBody {
     #[serde(default)]
     pub rooms: Vec<String>,
+    /// POSIX TZ for the panel's clock; empty keeps the stored one.
+    #[serde(default)]
+    pub tz: String,
 }
 
 /// PUT /devices/{id}/panel {rooms}: make the device a panel showing these
@@ -302,18 +312,26 @@ pub async fn put_api(
             return HttpResponse::BadRequest().json(json!({"error": "unknown room"}));
         }
         let rooms = json!(body.rooms).to_string();
+        let tz = body.tz.chars().filter(|c| !c.is_control()).take(64).collect::<String>();
         let now = Utc::now().naive_utc();
         let saved = diesel::insert_into(panels::table)
             .values((
                 panels::device_id.eq(&device_id),
                 panels::home_id.eq(&home.home_id),
                 panels::rooms.eq(&rooms),
+                panels::tz.eq(&tz),
                 panels::updated_at.eq(now),
             ))
             .on_conflict(panels::device_id)
             .do_update()
             .set((panels::rooms.eq(&rooms), panels::updated_at.eq(now)))
-            .execute(conn);
+            .execute(conn)
+            .and_then(|_| {
+                if tz.is_empty() {
+                    return Ok(0);
+                }
+                diesel::update(panels::table.find(&device_id)).set(panels::tz.eq(&tz)).execute(conn)
+            });
         if let Err(e) = saved {
             log::error!("[panel] save {device_id}: {e}");
             return HttpResponse::InternalServerError().finish();

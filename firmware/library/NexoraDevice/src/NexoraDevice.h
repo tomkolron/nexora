@@ -18,6 +18,8 @@
 #include <vector>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <functional>
+#include <vector>
 
 namespace nexora {
 
@@ -88,11 +90,24 @@ public:
   void publishHealth();
 
   PubSubClient& mqtt() { return _client; }
+
+  // ── Extra MQTT traffic (call before begin()) ──────────────────────────────
+  // For images that follow other devices' topics, like the wall panel. Each
+  // extra topic is subscribed on every connect; every incoming message goes
+  // to the handler first, and one it returns true for goes nowhere else.
+  using MessageHandler = std::function<bool(const char* topic, const uint8_t* payload, unsigned int length)>;
+  void addSubscription(const String& topicFilter) { _extraSubs.push_back(topicFilter); }
+  void setMessageHandler(MessageHandler h) { _messageHandler = h; }
+  void setMqttBufferSize(uint16_t bytes) { _mqttBufferSize = bytes; }
   const DeviceOptions& options() const { return _opts; }
 
   // The resolved device id — NVS-provisioned value if present, else the
   // compiled-in one. Prefer this over options().deviceId.
   const String& deviceId() const { return _deviceId; }
+  // The MQTT login ("<home id>.<device id>"), "" before setup.
+  const String& mqttUser() const { return _userId; }
+  // The name setup shows for this device (its Bluetooth name).
+  static String setupName() { return bleName(); }
 
   // Topic helpers — base = home/<uid>/devices/<did>.
   String base() const;
@@ -223,6 +238,9 @@ private:
   NexoraSchedule*  _schedule = nullptr;
   NexoraPresence*  _presence = nullptr; // idle until the backend sends presence/cfg
   bool             _settingsEnabled = false;
+  std::vector<String> _extraSubs;
+  MessageHandler   _messageHandler;
+  uint16_t         _mqttBufferSize = 0;   // 0: chosen in begin()
   String           _settingsRev;       // rev of the settings in NVS, "" if none
   struct Outgoing { String key; String value; bool retain; bool log; };
   std::vector<Outgoing> _outbox;            // guarded by _outboxLock

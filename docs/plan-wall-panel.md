@@ -1,6 +1,6 @@
 # Plan: Wall Panel — whole-house control on a CrowPanel 5" (ESP32-S3)
 
-> **Status:** Design draft, hardware not yet in hand (ordered 2026-11-07)
+> **Status:** Board in hand (2026-11-18). P1 bring-up done (Elecrow timings: H 8/4/43, V 8/4/12, 15 MHz). First working version of P2 built: `panel_crowpanel_5` env, backend `panel` module, "Wall panel" card on the device page.
 > **Board:** Elecrow CrowPanel 5.0" HMI — ESP32-S3-WROOM-1 **N4R8** (4 MB flash, 8 MB PSRAM), 800×480 RGB TFT, GT911 capacitive touch
 > **Decisions (2026-11-07):** English only · each panel shows a Home view (the home-screen commands) + **up to 3 rooms** · personal use first, designed so it can become a product later
 > **Mockup:** [`wall-panel-mockup.png`](wall-panel-mockup.png) (source: `wall-panel-mockup.html`)

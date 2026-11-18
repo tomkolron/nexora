@@ -442,7 +442,7 @@ void NexoraDevice::begin() {
   _client.setServer(_broker.c_str(), _mqttPort);
   _client.setCallback(mqttTrampoline);
   // Settings documents run to a few KB (the server caps them at 3 KB).
-  _client.setBufferSize(_bridge ? 8192 : _settingsEnabled ? 4096 : 1024);
+  _client.setBufferSize(_mqttBufferSize ? _mqttBufferSize : _bridge ? 8192 : _settingsEnabled ? 4096 : 1024);
 
   _ota = new NexoraOTA(*this);
   _presence = new NexoraPresence(*this);
@@ -654,6 +654,7 @@ void NexoraDevice::subscribeAll() {
   _client.subscribe(topic("presence/cfg").c_str());
   _client.subscribe(topic("presence/now").c_str());
   if (_settingsEnabled) _client.subscribe(topic("settings").c_str());
+  for (const String& t : _extraSubs) _client.subscribe(t.c_str());
   if (_bridge) _bridge->subscribe();
   for (size_t i = 0; i < _count; i++) {
     const Component& c = _components[i];
@@ -759,6 +760,7 @@ void NexoraDevice::publishHealth() {
 // ── Inbound messages ──────────────────────────────────────────────────────────
 
 void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int length) {
+  if (_messageHandler && _messageHandler(rawTopic, payload, length)) return;
   String t(rawTopic);
   String msg; msg.reserve(length);
   for (unsigned int i = 0; i < length; i++) msg += (char)payload[i];
