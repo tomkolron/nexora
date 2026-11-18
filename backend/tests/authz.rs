@@ -537,6 +537,25 @@ static ROUTES: &[Route] = &[
     ),
     r!(
         "GET",
+        "/devices/{id}/panel",
+        "/devices/{device}/panel",
+        Authed
+    ),
+    r!(
+        "PUT",
+        "/devices/{id}/panel",
+        "/devices/{device}/panel",
+        Authed,
+        || json!({"rooms": [], "tz": "UTC0"})
+    ),
+    r!(
+        "DELETE",
+        "/devices/{id}/panel",
+        "/devices/{device}/panel",
+        Authed
+    ),
+    r!(
+        "GET",
         "/boards",
         "/boards",
         Unauthed("static board registry")
