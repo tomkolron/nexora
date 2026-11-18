@@ -18,6 +18,7 @@
 #include <WiFi.h>
 #include <lvgl.h>
 #include <time.h>
+#include <esp_heap_caps.h>
 
 #if !__has_include("ota_public_key.h")
 #error "firmware/keys/ota_public_key.h is missing: the panel image must verify OTA signatures (scripts/gen_ota_keys.sh)"
@@ -39,8 +40,22 @@ using namespace nexora;
 #endif
 
 static NexoraDevice* dev = nullptr;
+static volatile bool s_started = false;   // begin() returned
 
+// Runs begin() too: on a panel that isn't set up yet, begin() stays in
+// Bluetooth setup until the app provisions it (then restarts), so it must
+// not run on the UI task.
 static void netTask(void*) {
+    dev->begin();
+    // The login is known once begin() has read what setup stored.
+    String user = dev->mqttUser();
+    int dot = user.indexOf('.');
+    String home = dot > 0 ? user.substring(0, dot) : user;
+    if (home.length()) {
+        model::setIdentity(home, dev->deviceId());
+        dev->addSubscription(model::homeTopicFilter());
+    }
+    s_started = true;
     for (;;) {
         dev->loop();
         model::flushOutbox(dev->mqtt());
@@ -68,21 +83,14 @@ void setup() {
     // The layout runs to several KB; the buffer lives in PSRAM.
     dev->setMqttBufferSize(16 * 1024);
     dev->setMessageHandler(model::inbound);
-    dev->begin();
-
-    // The login is known once begin() has read what setup stored.
-    String user = dev->mqttUser();
-    int dot = user.indexOf('.');
-    String home = dot > 0 ? user.substring(0, dot) : user;
-    if (home.length()) {
-        model::setIdentity(home, dev->deviceId());
-        dev->addSubscription(model::homeTopicFilter());
-    }
 
     ui::begin();
     lv_timer_handler();
     panel_hal::setBacklight(100);
 
+    Serial.printf("[panel] internal RAM free: %u KB (largest block %u KB)\n",
+                  (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                  (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
     xTaskCreatePinnedToCore(netTask, "nexora_net", 16384, nullptr, 2, nullptr, 0);
 }
 
@@ -97,9 +105,9 @@ void loop() {
     static ui::Status st;
     if (changes || millis() - lastStatus > 500) {
         lastStatus = millis();
-        st.provisioned = dev->mqttUser().length() > 0;
-        st.wifi = WiFi.status() == WL_CONNECTED;
-        st.server = dev->mqtt().connected();
+        st.provisioned = s_started && dev->mqttUser().length() > 0;
+        st.wifi = s_started && WiFi.status() == WL_CONNECTED;
+        st.server = s_started && dev->mqtt().connected();
         st.deviceId = dev->deviceId();
         st.setupName = NexoraDevice::setupName();
         st.version = NEXORA_FW_VERSION;

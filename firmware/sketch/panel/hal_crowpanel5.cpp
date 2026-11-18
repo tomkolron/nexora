@@ -151,7 +151,8 @@ bool begin() {
     lv_display_t* disp = lv_display_create(W, H);
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
     // Two partial buffers in internal RAM, not full frames in PSRAM.
-    const size_t bytes = W * 40 * 2;
+    // 20 lines each: Bluetooth setup and Wi-Fi need the rest of internal RAM.
+    const size_t bytes = W * 20 * 2;
     void* b1 = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     void* b2 = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!b1 || !b2) {
