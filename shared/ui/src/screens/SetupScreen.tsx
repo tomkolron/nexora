@@ -20,7 +20,7 @@ import { canManage } from '../lib/home';
 import { getHealthOverview } from '../lib/health';
 import { type HomeWifi, getHomeWifi, saveHomeWifi } from '../lib/homeWifi';
 import {
-  type ClaimedUnit, type UnitInfo, claimUnit, formatSetupCode, lookupUnit, parseSetupCode,
+  type ClaimedUnit, type UnitInfo, claimUnit, formatSetupCode, lookupUnit, parsePanelLink, parseSetupCode,
 } from '../lib/units';
 import { shareWifiWithEasyConnect } from '../lib/easyConnect';
 import QrScanner, { qrScanSupported } from '../components/QrScanner';
@@ -70,6 +70,12 @@ export default function SetupScreen() {
   const [error, setError] = useState<string | null>(null);
 
   const open = useCallback(async (raw: string) => {
+    // A wall panel's QR: it's set up from Devices (Add device, then Bluetooth).
+    const panel = parsePanelLink(raw);
+    if (panel) {
+      router.push(`/devices/?add=${encodeURIComponent(panel)}`);
+      return;
+    }
     const c = parseSetupCode(raw);
     if (!c) {
       setState({ phase: 'enter', error: 'That doesn’t look like a setup code. It’s the 12 characters under the QR code.' });

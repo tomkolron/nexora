@@ -799,17 +799,21 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
     // again). Only "1" means wipe.
     if (msg.length() == 0) return;
     Serial.println("[nexora] nvs_clear received — erasing credentials and restarting");
-    Preferences prefs;
-    prefs.begin(NVS_NS, false);
-    prefs.clear();
-    prefs.end();
-    // The next home sends its own settings; these were this one's.
-    clearSettings();
-    restart(500);
+    factoryReset();
     return;
   }
 
   handleCommand(suffix, msg);
+}
+
+void NexoraDevice::factoryReset() {
+  Preferences prefs;
+  prefs.begin(NVS_NS, false);
+  prefs.clear();
+  prefs.end();
+  // The next home sends its own settings; these were this one's.
+  clearSettings();
+  restart(500);
 }
 
 void NexoraDevice::handleCommand(const String& suffix, const String& msg) {

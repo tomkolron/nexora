@@ -25,5 +25,6 @@ void update(uint32_t changes, const Status& status);
 // Set by Settings buttons, read (once) by the main loop / network task.
 bool restartRequested();
 bool takeSetupRequest();
+bool takeFactoryReset();
 
 }  // namespace ui

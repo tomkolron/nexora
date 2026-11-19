@@ -66,6 +66,10 @@ static void netTask(void*) {
             dev->mqtt().subscribe(model::homeTopicFilter().c_str());
         }
         if (ui::takeSetupRequest()) dev->startSetupMode();
+        if (ui::takeFactoryReset()) {
+            Serial.println("[panel] factory reset from Settings");
+            dev->factoryReset();
+        }
         model::flushOutbox(dev->mqtt());
         vTaskDelay(pdMS_TO_TICKS(5));
     }

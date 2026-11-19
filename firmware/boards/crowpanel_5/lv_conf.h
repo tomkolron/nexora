@@ -26,7 +26,7 @@
 #define LV_USE_ARC 0
 #define LV_USE_BUTTONMATRIX 0
 #define LV_USE_CALENDAR 0
-#define LV_USE_CANVAS 0
+#define LV_USE_CANVAS 1   // the QR code draws on one
 #define LV_USE_CHART 0
 #define LV_USE_CHECKBOX 0
 #define LV_USE_DROPDOWN 0
@@ -55,6 +55,7 @@
 #define LV_USE_FRAGMENT 0
 #define LV_USE_IMGFONT 0
 #define LV_USE_GRID 0
+#define LV_USE_QRCODE 1   // the setup screen's QR code
 #define LV_USE_FLOAT 0
 #define LV_USE_MATRIX 0
 #define LV_USE_DRAW_SW_COMPLEX_GRADIENTS 0

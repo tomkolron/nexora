@@ -30,7 +30,7 @@ static constexpr uint32_t BG = 0x151419, SURFACE = 0x1c1b21, SURFACE2 = 0x25242b
 static constexpr uint32_t BORDER = 0x2d2c33, BORDER_STRONG = 0x3b3a43, HAIRLINE = 0x27262d;
 static constexpr uint32_t TEXT = 0xe6e4ec, TEXT2 = 0xc4c1cc, MUTED = 0x938f9e, FAINT = 0x6a6775;
 static constexpr uint32_t ACCENT = 0xb197fc, INK_ON_ACCENT = 0x16141c, TRACK_OFF = 0x34333b;
-static constexpr uint32_t ONLINE = 0x7ccf9a, RECONNECTING = 0x9db4d6;
+static constexpr uint32_t ONLINE = 0x7ccf9a, RECONNECTING = 0x9db4d6, DANGER = 0xf08a7a;
 static constexpr uint32_t LIT_BG = 0x403956, LIT_BORDER = 0x584d79;   // accent 24% / 40% over surface
 static constexpr uint32_t SEG_ACTIVE = 0x2a2638;                      // accent 13% over surface2
 
@@ -68,6 +68,7 @@ static bool s_flipped = false;
 static bool s_dimmed = false;
 static bool s_restart = false;
 static bool s_setup = false;
+static bool s_factoryReset = false;
 static Status s_status;
 
 static void rebuild();
@@ -414,10 +415,23 @@ static void note(lv_obj_t* parent, const char* title, const char* body) {
 static void buildSetup(lv_obj_t* col) {
     if (!s_status.provisioned) {
         note(col, "Set up this panel",
-             "Open the Nexora app, tap Add device, and pick this panel from the list. "
-             "It shares your Wi-Fi with the panel and adds it to your home.");
-        String name = "Shown in the app as: " + s_status.setupName;
-        lv_obj_t* l = label(col, name.c_str(), &lv_font_montserrat_20, ACCENT);
+             "Scan this code with your phone. The Nexora app opens, adds the panel "
+             "to your home and shares your Wi-Fi with it.");
+        // com.nexora.app://add?ble=<name>: the app's deep link, also read by
+        // its own scanner (Add a Nexora product), so any camera works.
+        String name = s_status.setupName;
+        String link = "com.nexora.app://add?ble=" + name;
+        link.replace(" ", "%20");
+        lv_obj_t* frame = box(col, 300, 300, 0xffffff, 0, 20);
+        lv_obj_set_style_margin_top(frame, 10, 0);
+        lv_obj_t* qr = lv_qrcode_create(frame);
+        lv_qrcode_set_size(qr, 260);
+        lv_qrcode_set_dark_color(qr, c(INK_ON_ACCENT));
+        lv_qrcode_set_light_color(qr, lv_color_white());
+        lv_qrcode_update(qr, link.c_str(), link.length());
+        lv_obj_center(qr);
+        String shown = "Or in the app: Devices, Add device, then pick " + name + ".";
+        lv_obj_t* l = label(col, shown.c_str(), &lv_font_montserrat_16, MUTED);
         lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(l, SW - 2 * PAD);
     } else if (!s_status.server) {
@@ -550,6 +564,32 @@ static void closeSettings() {
     s_infoLabel = nullptr;
 }
 
+// "Are you sure?" over Settings: a reset can't be undone from the panel.
+static void confirmFactoryReset() {
+    lv_obj_t* sc = scrim();
+    lv_obj_t* card = box(sc, SW - 40, 330, SURFACE, BORDER, 22);
+    lv_obj_center(card);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_pad_all(card, 22, 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(card, 14, 0);
+    label(card, "Factory reset?", &lv_font_montserrat_28, TEXT);
+    lv_obj_t* b = label(card, "The panel forgets your Wi-Fi and its Nexora login, then restarts "
+                              "into setup. Remove it from your home in the app too, then set it up "
+                              "again from its QR code.", &lv_font_montserrat_16, MUTED);
+    lv_label_set_long_mode(b, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(b, SW - 84);
+    lv_obj_t* yes = pillButton(card, LV_SYMBOL_TRASH "  Reset the panel", SW - 84, 56, false);
+    lv_obj_set_style_border_color(yes, c(DANGER), 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(yes, 0), c(DANGER), 0);
+    lv_obj_add_event_cb(yes, [](lv_event_t*) { s_factoryReset = true; }, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t* no = pillButton(card, "Cancel", SW - 84, 52, false);
+    lv_obj_add_event_cb(no, [](lv_event_t* e) {
+        lv_obj_t* scr = lv_obj_get_parent(lv_obj_get_parent((lv_obj_t*)lv_event_get_current_target(e)));
+        lv_obj_delete_async(scr);
+    }, LV_EVENT_CLICKED, nullptr);
+}
+
 static void openSettings() {
     closeSheet();
     closeSettings();
@@ -603,6 +643,11 @@ static void openSettings() {
     lv_obj_add_event_cb(setup, [](lv_event_t*) { s_setup = true; }, LV_EVENT_CLICKED, nullptr);
     lv_obj_t* restart = pillButton(s_settings, LV_SYMBOL_REFRESH "  Restart panel", SW - 40, 56, false);
     lv_obj_add_event_cb(restart, [](lv_event_t*) { s_restart = true; }, LV_EVENT_CLICKED, nullptr);
+
+    sectionLabel(s_settings, "RESET");
+    lv_obj_t* reset = pillButton(s_settings, LV_SYMBOL_TRASH "  Factory reset", SW - 40, 56, false);
+    lv_obj_set_style_text_color(lv_obj_get_child(reset, 0), c(DANGER), 0);
+    lv_obj_add_event_cb(reset, [](lv_event_t*) { confirmFactoryReset(); }, LV_EVENT_CLICKED, nullptr);
 }
 
 // ── Idle dimming ─────────────────────────────────────────────────────────────
@@ -732,6 +777,12 @@ void update(uint32_t changes, const Status& st) {
 }
 
 bool restartRequested() { return s_restart; }
+
+bool takeFactoryReset() {
+    if (!s_factoryReset) return false;
+    s_factoryReset = false;
+    return true;
+}
 
 bool takeSetupRequest() {
     if (!s_setup) return false;

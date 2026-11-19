@@ -107,6 +107,9 @@ public:
   void disableBleFallback() { _autoBleFallback = false; }
   // Bluetooth setup on request, for a new Wi-Fi. Call from loop()'s task.
   void startSetupMode() { if (!_bleFallbackActive) startBleFallback(); }
+  // Forgets Wi-Fi, login and settings and restarts into setup, as the
+  // server's nvs_clear does. Call from loop()'s task.
+  void factoryReset();
   const DeviceOptions& options() const { return _opts; }
 
   // The resolved device id — NVS-provisioned value if present, else the

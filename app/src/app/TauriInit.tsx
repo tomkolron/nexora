@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link';
+import { parsePanelLink } from '@nexora/ui/lib/units';
 import { storeSessionToken, getSessionToken } from '@/lib/mobileSession';
 import { setupTauriMutations } from '@/lib/localMutations';
 import { useGetUser } from '@/lib/api';
@@ -137,6 +138,12 @@ export default function TauriInit() {
     }
 
     function handleDeepLinkUrls(urls: string[]) {
+      // A wall panel's setup QR, scanned with the phone's camera.
+      const panel = urls.map(parsePanelLink).find(Boolean);
+      if (panel) {
+        router.push(`/devices/?add=${encodeURIComponent(panel)}`);
+        return;
+      }
       const url = urls.find((u) => u.startsWith('com.nexora.app://callback'));
       if (!url) return;
       const code = new URL(url).searchParams.get('code');
