@@ -67,26 +67,60 @@ static bool initPanel() {
     return true;
 }
 
-static uint8_t* s_rotBuf = nullptr;   // a rotated copy of one strip
+static uint16_t* s_fb = nullptr;      // the panel's framebuffer (PSRAM, landscape)
 static lv_display_t* s_disp = nullptr;
 
-// LVGL renders portrait strips; the panel scans landscape. Each strip is
-// rotated into s_rotBuf and copied to the matching landscape area.
-static void flushCb(lv_display_t* disp, const lv_area_t* area, uint8_t* px) {
-    lv_display_rotation_t rot = lv_display_get_rotation(disp);
-    if (rot == LV_DISPLAY_ROTATION_0) {
-        esp_lcd_panel_draw_bitmap(s_panel, area->x1, area->y1, area->x2 + 1, area->y2 + 1, px);
-    } else {
-        lv_area_t a = *area;
-        int32_t w = lv_area_get_width(&a), h = lv_area_get_height(&a);
-        lv_color_format_t cf = lv_display_get_color_format(disp);
-        uint32_t srcStride = lv_draw_buf_width_to_stride(w, cf);
-        bool quarter = rot == LV_DISPLAY_ROTATION_90 || rot == LV_DISPLAY_ROTATION_270;
-        uint32_t dstStride = lv_draw_buf_width_to_stride(quarter ? h : w, cf);
-        lv_draw_sw_rotate(px, s_rotBuf, w, h, srcStride, dstStride, rot, cf);
-        lv_display_rotate_area(disp, &a);
-        esp_lcd_panel_draw_bitmap(s_panel, a.x1, a.y1, a.x2 + 1, a.y2 + 1, s_rotBuf);
+// Frame timing, logged every 5 s while the screen is redrawing.
+static uint32_t s_flushUs = 0, s_refrUs = 0, s_frames = 0, s_refrStart = 0, s_lastLog = 0;
+
+static void refrEvent(lv_event_t* e) {
+    if (lv_event_get_code(e) == LV_EVENT_REFR_START) {
+        s_refrStart = micros();
+        return;
     }
+    s_refrUs += micros() - s_refrStart;
+    s_frames++;
+    uint32_t now = millis();
+    if (now - s_lastLog >= 5000) {
+        if (s_frames > 20) {
+            Serial.printf("[perf] %lu frames in %lus: %.1f fps, frame %lu us (flush %lu us)\n",
+                          (unsigned long)s_frames, (unsigned long)((now - s_lastLog) / 1000),
+                          s_frames * 1000.0f / (now - s_lastLog), (unsigned long)(s_refrUs / s_frames),
+                          (unsigned long)(s_flushUs / s_frames));
+        }
+        s_lastLog = now;
+        s_frames = s_refrUs = s_flushUs = 0;
+    }
+}
+
+// LVGL renders portrait strips; the panel scans landscape. Each strip is
+// rotated straight into the framebuffer in one pass, walking the framebuffer
+// row by row (sequential writes to PSRAM) and the strip by column (strided
+// reads from internal RAM). The LCD's bounce buffers read the framebuffer
+// through the cache, so no write-back is needed. Mapping as
+// lv_display_rotate_area: at 90, (x, y) -> (y, H-1-x); at 270, (x, y) -> (W-1-y, x).
+static void flushCb(lv_display_t* disp, const lv_area_t* area, uint8_t* px) {
+    uint32_t t0 = micros();
+    const uint16_t* src = (const uint16_t*)px;
+    const int32_t w = lv_area_get_width(area);
+    const int32_t x1 = area->x1, x2 = area->x2, y1 = area->y1, y2 = area->y2;
+    lv_display_rotation_t rot = lv_display_get_rotation(disp);
+    if (rot == LV_DISPLAY_ROTATION_90) {
+        for (int32_t lx = x2; lx >= x1; lx--) {              // physical rows, top down
+            uint16_t* dst = s_fb + (size_t)(H - 1 - lx) * W + y1;
+            const uint16_t* col = src + (lx - x1);
+            for (int32_t ly = y1; ly <= y2; ly++, col += w) *dst++ = *col;
+        }
+    } else if (rot == LV_DISPLAY_ROTATION_270) {
+        for (int32_t lx = x1; lx <= x2; lx++) {
+            uint16_t* dst = s_fb + (size_t)lx * W + (W - 1 - y2);
+            const uint16_t* col = src + (size_t)(y2 - y1) * w + (lx - x1);
+            for (int32_t ly = y2; ly >= y1; ly--, col -= w) *dst++ = *col;
+        }
+    } else {
+        esp_lcd_panel_draw_bitmap(s_panel, x1, y1, x2 + 1, y2 + 1, px);
+    }
+    s_flushUs += micros() - t0;
     lv_display_flush_ready(disp);
 }
 
@@ -168,20 +202,27 @@ bool begin(bool flipped) {
     lv_tick_set_cb([]() -> uint32_t { return millis(); });
     lv_display_t* disp = lv_display_create(W, H);
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
-    // Two partial buffers and the rotation scratch, all in internal RAM (not
-    // PSRAM, which the panel's DMA is busy reading). 16 landscape lines' worth
-    // each: Bluetooth setup and Wi-Fi need the rest of internal RAM.
-    const size_t bytes = W * 16 * 2;
+    void* fb = nullptr;
+    if (esp_lcd_rgb_panel_get_frame_buffer(s_panel, 1, &fb) != ESP_OK || !fb) {
+        Serial.println("[panel] no framebuffer");
+        return false;
+    }
+    s_fb = (uint16_t*)fb;
+    // Two partial buffers in internal RAM (not PSRAM, which the panel's DMA
+    // is busy reading): 24 landscape lines' worth each. Bluetooth setup and
+    // Wi-Fi need the rest of internal RAM.
+    const size_t bytes = W * 24 * 2;
     void* b1 = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     void* b2 = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    s_rotBuf = (uint8_t*)heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!b1 || !b2 || !s_rotBuf) {
+    if (!b1 || !b2) {
         Serial.println("[panel] draw buffers didn't fit in internal RAM");
         return false;
     }
     lv_display_set_buffers(disp, b1, b2, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(disp, flushCb);
     s_disp = disp;
+    lv_display_add_event_cb(disp, refrEvent, LV_EVENT_REFR_START, nullptr);
+    lv_display_add_event_cb(disp, refrEvent, LV_EVENT_REFR_READY, nullptr);
     setFlipped(flipped);   // portrait: LVGL then lays out 480x800
 
     lv_indev_t* indev = lv_indev_create();
@@ -193,7 +234,13 @@ bool begin(bool flipped) {
 void setFlipped(bool flipped) {
     if (!s_disp) return;
     // Touch follows: LVGL rotates pointer input with the display.
-    lv_display_set_rotation(s_disp, flipped ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_90);
+    // Not flipped: the USB-C at the top, as the panel hangs on the wall.
+#ifdef PANEL_NO_ROTATE
+    (void)flipped;   // measurement build only
+#else
+    lv_display_set_rotation(s_disp, flipped ? LV_DISPLAY_ROTATION_90 : LV_DISPLAY_ROTATION_270);
+#endif
+    lv_obj_invalidate(lv_screen_active());
 }
 
 void setBacklight(uint8_t percent) {

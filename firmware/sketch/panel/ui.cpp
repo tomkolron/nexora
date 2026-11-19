@@ -5,15 +5,13 @@
 // (shared/ui/src/tokens.ts, the DeviceWidget tile, HomeCommands pills and the
 // app's sheets):
 //
-//   ┌ status bar: clock · date · connection ───────┐
-//   ├ chips: Home · Room · Room · …  (scrolls) ⚙ ───┤
+//   ┌ status bar: clock · date · connection · ⚙ ────┐
 //   │ one vertical scroll:                          │
 //   │   COMMANDS   pills, 2 per row                 │
 //   │   <Room>     tiles, 3 per row                 │
 //   │   <Room>     …                                │
 //   └───────────────────────────────────────────────┘
 //
-// A chip scrolls to its room; scrolling lights the chip of the room in view.
 // Fonts are LVGL's Montserrat for now; the app's own fonts come later as
 // lv_font_conv subsets (docs/plan-wall-panel.md §7).
 #include "ui.h"
@@ -37,8 +35,8 @@ static constexpr uint32_t LIT_BG = 0x403956, LIT_BORDER = 0x584d79;   // accent 
 static constexpr uint32_t SEG_ACTIVE = 0x2a2638;                      // accent 13% over surface2
 
 static constexpr int SW = panel_hal::UI_W, SH = panel_hal::UI_H;
-static constexpr int BAR_H = 56, CHIPS_H = 60, PAD = 16, GAP = 10;
-static constexpr int CONTENT_H = SH - BAR_H - CHIPS_H;
+static constexpr int BAR_H = 60, PAD = 16, GAP = 10;
+static constexpr int CONTENT_H = SH - BAR_H;
 static constexpr int COLS = 3;
 static constexpr int TILE_W = (SW - 2 * PAD - (COLS - 1) * GAP) / COLS;   // 142
 static constexpr int TILE_H = 128;
@@ -55,11 +53,8 @@ struct TileView {
     lv_obj_t *box, *chip, *icon, *name, *status;
 };
 
-static lv_obj_t *s_clock, *s_date, *s_dot, *s_conn;
-static lv_obj_t *s_chipRow, *s_scroll;
-static std::vector<lv_obj_t*> s_chips;         // Home, then one per room
-static std::vector<lv_obj_t*> s_sections;      // matching scroll targets
-static int s_activeChip = 0;
+static lv_obj_t *s_clock, *s_date, *s_dot, *s_conn, *s_gear;
+static lv_obj_t* s_scroll;
 static std::vector<TileView> s_tiles;
 static std::map<String, lv_image_dsc_t> s_iconDscs;
 static lv_obj_t* s_sheet = nullptr;
@@ -238,7 +233,7 @@ static void openSheet(const model::Tile* tp) {
     lv_obj_align(close, LV_ALIGN_TOP_RIGHT, 0, 0);
     lv_obj_add_event_cb(close, [](lv_event_t*) { closeSheet(); }, LV_EVENT_CLICKED, nullptr);
 
-    s_sheetValue = label(card, "", &lv_font_montserrat_40, TEXT);
+    s_sheetValue = label(card, "", &lv_font_montserrat_28, TEXT);
     lv_obj_align(s_sheetValue, LV_ALIGN_TOP_MID, 0, 72);
     const int inner = SW - 44;
 
@@ -495,60 +490,12 @@ static void commandPills(lv_obj_t* parent) {
     }
 }
 
-static void styleChips() {
-    for (size_t i = 0; i < s_chips.size(); i++) {
-        bool active = (int)i == s_activeChip;
-        lv_obj_set_style_bg_color(s_chips[i], c(active ? LIT_BG : SURFACE), 0);
-        lv_obj_set_style_border_color(s_chips[i], c(active ? ACCENT : BORDER), 0);
-        lv_obj_set_style_text_color(lv_obj_get_child(s_chips[i], 0), c(active ? TEXT : TEXT2), 0);
-    }
-}
-
-// Lights the chip of the section nearest the top of the scroll.
-static void scrollEvent(lv_event_t*) {
-    if (s_sections.empty()) return;
-    int32_t top = lv_obj_get_scroll_y(s_scroll) + 40;
-    int active = 0;
-    for (size_t i = 0; i < s_sections.size(); i++) {
-        if (lv_obj_get_y(s_sections[i]) <= top) active = (int)i;
-    }
-    // Scrolled to the bottom: the last room, even if it's short.
-    if (lv_obj_get_scroll_bottom(s_scroll) <= 4) active = (int)s_sections.size() - 1;
-    if (active != s_activeChip) {
-        s_activeChip = active;
-        styleChips();
-        lv_obj_scroll_to_view(s_chips[active], LV_ANIM_ON);
-    }
-}
-
-static void addChip(const String& text, int index) {
-    lv_obj_t* chip = box(s_chipRow, LV_SIZE_CONTENT, 42, SURFACE, BORDER, 21);
-    lv_obj_set_style_pad_hor(chip, 18, 0);
-    lv_obj_add_flag(chip, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(chip, LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
-    lv_obj_t* l = label(chip, text.c_str(), &lv_font_montserrat_16, TEXT2);
-    lv_obj_center(l);
-    lv_obj_set_user_data(chip, (void*)(intptr_t)index);
-    lv_obj_add_event_cb(chip, [](lv_event_t* e) {
-        int i = (int)(intptr_t)lv_obj_get_user_data((lv_obj_t*)lv_event_get_current_target(e));
-        if (i < 0 || i >= (int)s_sections.size()) return;
-        lv_obj_scroll_to_y(s_scroll, i == 0 ? 0 : lv_obj_get_y(s_sections[i]) - 8, LV_ANIM_ON);
-        s_activeChip = i;
-        styleChips();
-    }, LV_EVENT_CLICKED, nullptr);
-    s_chips.push_back(chip);
-}
-
 static void rebuild() {
     closeSheet();
     s_tiles.clear();
-    s_chips.clear();
-    s_sections.clear();
     s_iconDscs.clear();
-    lv_obj_clean(s_chipRow);
     lv_obj_clean(s_scroll);
     lv_obj_scroll_to_y(s_scroll, 0, LV_ANIM_OFF);
-    s_activeChip = 0;
 
     if (!model::hasLayout()) {
         buildSetup(s_scroll);
@@ -556,8 +503,6 @@ static void rebuild() {
     }
 
     lv_obj_t* home = section(s_scroll);
-    s_sections.push_back(home);
-    addChip("Home", 0);
     if (!model::commands.empty()) {
         sectionLabel(home, "COMMANDS");
         commandPills(home);
@@ -571,8 +516,6 @@ static void rebuild() {
         const model::Room& room = model::rooms[r];
         lv_obj_t* sec = section(s_scroll);
         lv_obj_set_style_pad_top(sec, 8, 0);
-        s_sections.push_back(sec);
-        addChip(room.name, (int)r + 1);
         label(sec, room.name.c_str(), &lv_font_montserrat_20, TEXT);
         if (room.tiles.empty()) {
             label(sec, "Nothing in this room yet.", &lv_font_montserrat_16, MUTED);
@@ -581,14 +524,13 @@ static void rebuild() {
         lv_obj_t* g = grid(sec);
         for (const auto& t : room.tiles) addTile(g, t);
     }
-    // Room to scroll the last room up under the chips.
+    // A little room below the last room.
     lv_obj_t* spacer = lv_obj_create(s_scroll);
     lv_obj_remove_style_all(spacer);
     lv_obj_set_size(spacer, 1, 40);
 
     wireTiles();
     refreshTiles();
-    styleChips();
 }
 
 // ── Settings (full screen, from the gear) ───────────────────────────────────
@@ -725,45 +667,41 @@ void begin() {
     lv_obj_align(s_clock, LV_ALIGN_LEFT_MID, PAD, 0);
     s_date = label(bar, "", &lv_font_montserrat_16, MUTED);
     lv_obj_align_to(s_date, s_clock, LV_ALIGN_OUT_RIGHT_BOTTOM, 10, -3);
-    s_conn = label(bar, "", &lv_font_montserrat_14, MUTED);
-    lv_obj_align(s_conn, LV_ALIGN_RIGHT_MID, -PAD, 0);
-    s_dot = box(bar, 9, 9, RECONNECTING, 0, LV_RADIUS_CIRCLE);
-    lv_obj_align_to(s_dot, s_conn, LV_ALIGN_OUT_LEFT_MID, -7, 0);
-
-    // Chips: scroll sideways; the gear stays put at the right.
-    lv_obj_t* chips = box(scr, SW, CHIPS_H, BG, 0, 0);
-    lv_obj_set_y(chips, BAR_H);
-    lv_obj_set_style_border_side(chips, LV_BORDER_SIDE_BOTTOM, 0);
-    lv_obj_set_style_border_width(chips, 1, 0);
-    lv_obj_set_style_border_color(chips, c(HAIRLINE), 0);
-    s_chipRow = lv_obj_create(chips);
-    lv_obj_remove_style_all(s_chipRow);
-    lv_obj_set_size(s_chipRow, SW - 64, CHIPS_H);
-    lv_obj_set_style_pad_hor(s_chipRow, PAD, 0);
-    lv_obj_set_style_pad_column(s_chipRow, 8, 0);
-    lv_obj_set_flex_flow(s_chipRow, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(s_chipRow, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_scroll_dir(s_chipRow, LV_DIR_HOR);
-    lv_obj_set_scrollbar_mode(s_chipRow, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_t* gear = box(chips, 44, 44, SURFACE, BORDER, 22);
+    lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(bar, 1, 0);
+    lv_obj_set_style_border_color(bar, c(HAIRLINE), 0);
+    lv_obj_t* gear = box(bar, 44, 44, SURFACE, BORDER, 22);
     lv_obj_align(gear, LV_ALIGN_RIGHT_MID, -PAD + 4, 0);
     lv_obj_add_flag(gear, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(gear, 8);
     lv_obj_t* gl = label(gear, LV_SYMBOL_SETTINGS, &lv_font_montserrat_20, TEXT2);
     lv_obj_center(gl);
     lv_obj_add_event_cb(gear, [](lv_event_t*) { openSettings(); }, LV_EVENT_CLICKED, nullptr);
+    s_conn = label(bar, "", &lv_font_montserrat_14, MUTED);
+    lv_obj_align_to(s_conn, gear, LV_ALIGN_OUT_LEFT_MID, -12, 0);
+    s_dot = box(bar, 9, 9, RECONNECTING, 0, LV_RADIUS_CIRCLE);
+    lv_obj_align_to(s_dot, s_conn, LV_ALIGN_OUT_LEFT_MID, -7, 0);
+    s_gear = gear;
 
     s_scroll = lv_obj_create(scr);
     lv_obj_remove_style_all(s_scroll);
     lv_obj_set_size(s_scroll, SW, CONTENT_H);
-    lv_obj_set_y(s_scroll, BAR_H + CHIPS_H);
+    lv_obj_set_y(s_scroll, BAR_H);
     lv_obj_set_style_pad_all(s_scroll, PAD, 0);
     lv_obj_set_style_pad_row(s_scroll, 18, 0);
     lv_obj_set_flex_flow(s_scroll, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scroll_dir(s_scroll, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(s_scroll, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_add_event_cb(s_scroll, scrollEvent, LV_EVENT_SCROLL, nullptr);
 
     rebuild();
+#ifdef PANEL_PERF_TEST
+    // Scrolls the page up and down by itself, for the [perf] log.
+    lv_timer_create([](lv_timer_t*) {
+        static bool down = true;
+        lv_obj_scroll_to_y(s_scroll, down ? lv_obj_get_scroll_y(s_scroll) + lv_obj_get_scroll_bottom(s_scroll) : 0, LV_ANIM_ON);
+        down = !down;
+    }, 1200, nullptr);
+#endif
     lv_timer_create([](lv_timer_t*) { tickClock(); }, 1000, nullptr);
     tickClock();
 }
@@ -786,7 +724,7 @@ void update(uint32_t changes, const Status& st) {
     if (connChanged) {
         lv_obj_set_style_bg_color(s_dot, c(st.server ? ONLINE : RECONNECTING), 0);
         lv_label_set_text(s_conn, st.server ? "Online" : st.wifi ? "Connecting" : "No Wi-Fi");
-        lv_obj_align(s_conn, LV_ALIGN_RIGHT_MID, -PAD, 0);
+        lv_obj_align_to(s_conn, s_gear, LV_ALIGN_OUT_LEFT_MID, -12, 0);
         lv_obj_align_to(s_dot, s_conn, LV_ALIGN_OUT_LEFT_MID, -7, 0);
         refreshInfo();
     }

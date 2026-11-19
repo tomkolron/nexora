@@ -6,9 +6,12 @@
 
 #define LV_COLOR_DEPTH 16
 
-// Use the C heap. On the S3 with PSRAM, large allocations land in PSRAM
-// (CONFIG_SPIRAM_USE_MALLOC), which is where LVGL's object memory should live.
-#define LV_USE_STDLIB_MALLOC  LV_STDLIB_CLIB
+// LVGL's objects in a pool of its own in PSRAM. On the C heap, its many small
+// allocations landed in internal RAM, which Wi-Fi needs (the panel ran out).
+#define LV_USE_STDLIB_MALLOC  LV_STDLIB_BUILTIN
+#define LV_MEM_SIZE (512 * 1024)
+#define LV_MEM_POOL_INCLUDE <esp_heap_caps.h>
+#define LV_MEM_POOL_ALLOC(size) heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define LV_USE_STDLIB_STRING  LV_STDLIB_CLIB
 #define LV_USE_STDLIB_SPRINTF LV_STDLIB_CLIB
 
@@ -62,7 +65,7 @@
 #define LV_FONT_MONTSERRAT_16 1
 #define LV_FONT_MONTSERRAT_20 1
 #define LV_FONT_MONTSERRAT_28 1
-#define LV_FONT_MONTSERRAT_40 1
+#define LV_FONT_MONTSERRAT_40 0
 #define LV_FONT_DEFAULT &lv_font_montserrat_20
 
 #define LV_USE_THEME_DEFAULT 1
