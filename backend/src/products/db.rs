@@ -193,6 +193,9 @@ pub fn claim(
             RoomChoice::New(room_name) => create_template(conn, home_id, room_name)?,
         };
         let device = create_managed_device(conn, home_id, Some(&room.id), name)?;
+        if model.panel {
+            crate::panel::mark(conn, home_id, &device.id)?;
+        }
 
         // Below whatever the room already has (the layout sorts by grid_y).
         let first_y = list_components(conn, &room.id)?

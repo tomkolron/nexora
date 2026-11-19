@@ -30,6 +30,11 @@ pub struct Model {
     #[serde(rename = "ledPin")]
     pub led_pin: i64,
     pub components: Vec<ModelComponent>,
+    /// A wall panel: its factory firmware carries the unit's setup code (it
+    /// shows it on its screen; it has no label to scan), and claiming one
+    /// makes it the home's wall panel (panel::mark).
+    #[serde(default)]
+    pub panel: bool,
 }
 
 /// The pins a unit was built with, by component key, plus `led`. Missing
@@ -132,6 +137,10 @@ impl Model {
         let max = max_gpio(chip);
         let mut seen = std::collections::BTreeMap::new();
         for (key, pin) in &all.0 {
+            // A unit with no status LED (the wall panel's GPIOs drive its screen).
+            if key == "led" && *pin == -1 {
+                continue;
+            }
             if !(0..=max).contains(pin) {
                 return Err(format!("{key}: GPIO {pin} doesn't exist on this board (0–{max})."));
             }
@@ -249,6 +258,18 @@ pub fn setup_url(code: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_wall_panel_is_a_panel_on_its_board_with_no_led() {
+        let m = model("wall_panel").expect("wall_panel in products.json");
+        assert!(m.panel);
+        let board = crate::ota::boards::resolve(Some(&m.board));
+        assert_eq!(board.id, "crowpanel_5", "its board is in boards.json");
+        let pins = m.check_pins(&UnitPins::default(), &board.chip).expect("no LED is allowed");
+        assert_eq!(pins.get("led"), Some(-1));
+        assert!(model("smart_socket").is_some_and(|s| !s.panel));
+    }
+
     use super::*;
 
     #[test]

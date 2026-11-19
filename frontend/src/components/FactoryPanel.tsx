@@ -20,6 +20,8 @@ type Model = {
   led_pin: number;
   led_active_low: boolean;
   components: Part[];
+  /** A wall panel: registered before it's flashed, its setup code in its image (it shows it on its screen). */
+  panel: boolean;
 };
 type Unit = { serial: string; model: string; name: string; pins: Record<string, number>; code: string; setup_url: string; ble_name: string };
 type Build = { id: string; status: 'building' | 'ready' | 'failed'; log?: string };
@@ -41,8 +43,9 @@ const serial = (): SerialLike | undefined =>
 
 async function firmwareFor(
   model: string, pins: Record<string, number>, activeLow: Record<string, boolean>, onWait: () => void,
+  unit?: { mac: string; code: string },
 ): Promise<Build> {
-  let build = (await api.post<Build>('/admin/firmware', { model, pins, active_low: activeLow })).data;
+  let build = (await api.post<Build>('/admin/firmware', { model, pins, active_low: activeLow, ...unit })).data;
   while (build.status === 'building') {
     onWait();
     await sleep(3000);
@@ -92,6 +95,8 @@ export default function FactoryPanel() {
   const say = (line: string) => setLog(l => [...l.slice(-300), line]);
   const pinNumbers = Object.fromEntries(Object.entries(pins).map(([k, v]) => [k, Number(v)]));
   const pinProblem = (() => {
+    // A wall panel has no pins to choose: its board's are fixed (no LED).
+    if (model.panel) return null;
     const seen = new Map<number, string>();
     for (const [k, v] of Object.entries(pinNumbers)) {
       if (!Number.isInteger(v) || v < 0 || v > model.board.max_gpio) return `${k}: pick a GPIO from 0 to ${model.board.max_gpio}.`;
@@ -103,6 +108,56 @@ export default function FactoryPanel() {
   const busy = !['idle', 'done', 'failed'].includes(phase.step);
   const noSerial = !serial();
 
+  /** A wall panel: read its MAC, register it (its setup code), then flash
+   *  firmware with that code in it, so the panel can show it on its screen. */
+  const runPanel = async (port: unknown) => {
+    setPhase({ step: 'connecting' });
+    const { ESPLoader, Transport } = await import('esptool-js');
+    const transport = new Transport(port as ConstructorParameters<typeof Transport>[0], false);
+    const terminal = { clean: () => {}, writeLine: (s: string) => say(s), write: (s: string) => say(s) };
+    const loader = new ESPLoader({ transport, baudrate: model.board.flash_baud, terminal });
+    try {
+      const chip = await loader.main();
+      say(`Connected: ${chip}`);
+      const mac = (await loader.chip.readMac(loader)).toUpperCase();
+      say(`MAC ${mac}`);
+
+      setPhase({ step: 'registering' });
+      const unit = (await api.post<Unit>('/admin/units', { model: model.id, mac, pins: pinNumbers, active_low: low, force })).data;
+      say(`Registered ${unit.serial} as ${unit.ble_name}.`);
+
+      setPhase({ step: 'building' });
+      const build = await firmwareFor(model.id, pinNumbers, low, () => {}, { mac, code: unit.code });
+      if (build.status === 'failed') {
+        setPhase({ step: 'failed', message: 'The server couldn’t prepare the firmware.', log: build.log });
+        return;
+      }
+      const [bootloader, partitions, firmware] = await Promise.all(
+        ['bootloader', 'partitions', 'firmware'].map(p => image(build.id, p)),
+      );
+      say(`Firmware ready (${Math.round(firmware.length / 1024)} KB), with its setup code.`);
+
+      setPhase({ step: 'flashing', progress: 0 });
+      const total = bootloader.length + partitions.length + firmware.length;
+      const before = [0, bootloader.length, bootloader.length + partitions.length];
+      const o = model.board.offsets;
+      await loader.writeFlash({
+        fileArray: [
+          { data: bootloader, address: parseInt(o.bootloader, 16) },
+          { data: partitions, address: parseInt(o.partitions, 16) },
+          { data: firmware, address: parseInt(o.app, 16) },
+        ],
+        flashMode: 'dio', flashFreq: '80m', flashSize: 'keep', eraseAll: true, compress: true,
+        reportProgress: (i, written) => setPhase({ step: 'flashing', progress: (before[i] + written) / total }),
+      });
+      await loader.after('hard_reset');
+      const qr = await QRCode.toString(unit.setup_url, { type: 'svg', margin: 0, errorCorrectionLevel: 'M' });
+      setPhase({ step: 'done', unit, qr });
+    } finally {
+      await transport.disconnect().catch(() => {});
+    }
+  };
+
   const run = async () => {
     setLog([]);
     // Chrome only lets a page ask for a port straight from the click.
@@ -113,6 +168,10 @@ export default function FactoryPanel() {
       return; // closed the picker
     }
     try {
+      if (model.panel) {
+        await runPanel(port);
+        return;
+      }
       setPhase({ step: 'building' });
       say(`Firmware: ${model.name} with ${Object.entries(pinNumbers).map(([k, v]) => `${k}=GPIO${v}${low[k] ? ' (active low)' : ''}`).join(', ')}`);
       let waited = false;
@@ -219,6 +278,12 @@ export default function FactoryPanel() {
             {models.map(m => <option key={m.id} value={m.id}>{m.name} · {m.board.label}</option>)}
           </select>
         </div>
+        {model.panel ? (
+          <Note>
+            A wall panel: it's registered first, then flashed with its own setup code, which it shows
+            on its screen with the QR code. Its label below has the same code.
+          </Note>
+        ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 12 }}>
           {[
             ...model.components.map(c => ({ key: c.key, label: `${c.key} (${c.type})`, polarity: c.type === 'toggle' })),
@@ -242,6 +307,7 @@ export default function FactoryPanel() {
             </div>
           ))}
         </div>
+        )}
         <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, color: T.muted }}>
           <input type="checkbox" checked={force} disabled={busy} onChange={e => setForce(e.target.checked)} />
           Take back a unit that&apos;s in a customer&apos;s home (a refurbished return)

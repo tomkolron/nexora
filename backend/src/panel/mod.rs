@@ -63,6 +63,18 @@ pub fn rooms_of(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -> 
     Ok(raw.map(|r| serde_json::from_str(&r).unwrap_or_default()))
 }
 
+/// Makes the device a panel showing the home's first rooms (a claimed Wall
+/// Panel; the app's Wall panel card changes the rooms). Leaves an existing
+/// panel's rooms alone.
+pub fn mark(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -> QueryResult<()> {
+    diesel::insert_into(panels::table)
+        .values((panels::device_id.eq(device_id), panels::home_id.eq(home_id), panels::updated_at.eq(Utc::now().naive_utc())))
+        .on_conflict(panels::device_id)
+        .do_nothing()
+        .execute(conn)
+        .map(|_| ())
+}
+
 fn all_panels(conn: &mut SqliteConnection) -> QueryResult<Vec<(String, String)>> {
     panels::table.select((panels::home_id, panels::device_id)).load(conn)
 }

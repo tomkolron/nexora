@@ -11,10 +11,11 @@
 // moves messages in and out of model::; the UI task (Arduino loop, core 1)
 // owns every LVGL call. See sketch/panel/model.h.
 //
-//   pio run -e panel_crowpanel_5 -t upload && pio device monitor
+//   pio run -e generic_crowpanel_5 -t upload && pio device monitor
 #ifdef NEXORA_PANEL
 
 #include <NexoraDevice.h>
+#include <ArduinoJson.h>
 #include <WiFi.h>
 #include <lvgl.h>
 #include <time.h>
@@ -40,6 +41,23 @@ using namespace nexora;
 #endif
 
 static NexoraDevice* dev = nullptr;
+
+// A unit's factory settings, written into this block by the factory page's
+// server (backend/src/products/factory_image.rs), as in generic.cpp: for a
+// wall panel, its setup code and QR link (it shows them until it's set up)
+// and the broker. Empty in images flashed by hand or updated over the air.
+#define NEXORA_FACTORY_MARKER "NXFACTORY1:"
+__attribute__((used)) static const volatile char s_factory[1024] = NEXORA_FACTORY_MARKER;
+
+static String factorySettings() {
+    String out;
+    for (size_t i = sizeof(NEXORA_FACTORY_MARKER) - 1; i < sizeof(s_factory) && s_factory[i]; i++) {
+        out += (char)s_factory[i];
+    }
+    return out;
+}
+
+static String s_broker, s_setupCode, s_setupUrl;
 static volatile bool s_started = false;   // begin() returned
 
 // Runs begin() too: on a panel that isn't set up yet, begin() stays in
@@ -84,10 +102,18 @@ void setup() {
         Serial.println("[panel] display failed to start");
     }
 
+    JsonDocument factory;
+    String raw = factorySettings();
+    if (raw.length() && deserializeJson(factory, raw)) factory.clear();
+    s_broker = factory["broker"] | NEXORA_PANEL_BROKER;
+    s_setupCode = factory["setupCode"] | "";
+    s_setupUrl = factory["setupUrl"] | "";
+    if (s_setupCode.length()) Serial.printf("[panel] factory unit, setup code %s\n", s_setupCode.c_str());
+
     DeviceOptions opts;
-    opts.broker = NEXORA_PANEL_BROKER;   // setup stores the real one
-    opts.mqttPort = 8883;
-    opts.mqttTls = true;
+    opts.broker = s_broker.c_str();   // setup stores the real one; this is the fallback
+    opts.mqttPort = factory["mqttPort"] | 8883;
+    opts.mqttTls = opts.mqttPort != 1883;
     opts.fwVersion = NEXORA_FW_VERSION;
     opts.caCert = NEXORA_ROOT_CAS;
     opts.otaPubKey = NEXORA_OTA_PUBLIC_KEY;
@@ -126,6 +152,8 @@ void loop() {
         st.server = s_started && dev->mqtt().connected();
         st.deviceId = dev->deviceId();
         st.setupName = NexoraDevice::setupName();
+        st.setupCode = s_setupCode;
+        st.setupUrl = s_setupUrl;
         st.version = NEXORA_FW_VERSION;
         st.ip = st.wifi ? WiFi.localIP().toString() : "";
         st.rssi = st.wifi ? WiFi.RSSI() : 0;

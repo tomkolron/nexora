@@ -10,6 +10,8 @@ struct Status {
     bool provisioned = false;   // has Wi-Fi + login from setup
     String deviceId;
     String setupName;           // what the app's Add device list shows
+    String setupCode;           // a factory-made panel's code ("ABCD-2345-EFGH"), else ""
+    String setupUrl;            // and its QR link (/setup?c=…)
     String version;
     String ip;
     int rssi = 0;

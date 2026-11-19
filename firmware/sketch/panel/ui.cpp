@@ -415,22 +415,32 @@ static void note(lv_obj_t* parent, const char* title, const char* body) {
 static void buildSetup(lv_obj_t* col) {
     if (!s_status.provisioned) {
         note(col, "Set up this panel",
-             "Scan this code with your phone. The Nexora app opens, adds the panel "
-             "to your home and shares your Wi-Fi with it.");
-        // com.nexora.app://add?ble=<name>: the app's deep link, also read by
-        // its own scanner (Add a Nexora product), so any camera works.
-        String name = s_status.setupName;
-        String link = "com.nexora.app://add?ble=" + name;
-        link.replace(" ", "%20");
-        lv_obj_t* frame = box(col, 300, 300, 0xffffff, 0, 20);
-        lv_obj_set_style_margin_top(frame, 10, 0);
+             "Scan this code with your phone's camera, or in the Nexora app: "
+             "Add a Nexora product. It adds the panel to your home and shares "
+             "your Wi-Fi with it.");
+        // A factory-made panel: its own setup code, like a product's label
+        // (/setup?c=…, which every version of the app reads). One flashed by
+        // hand has none: the app's deep link to Add device for this
+        // Bluetooth name instead (newer apps only).
+        String link = s_status.setupUrl;
+        if (!link.length()) {
+            link = "com.nexora.app://add?ble=" + s_status.setupName;
+            link.replace(" ", "%20");
+        }
+        lv_obj_t* frame = box(col, 290, 290, 0xffffff, 0, 20);
+        lv_obj_set_style_margin_top(frame, 6, 0);
         lv_obj_t* qr = lv_qrcode_create(frame);
-        lv_qrcode_set_size(qr, 260);
+        lv_qrcode_set_size(qr, 250);
         lv_qrcode_set_dark_color(qr, c(INK_ON_ACCENT));
         lv_qrcode_set_light_color(qr, lv_color_white());
         lv_qrcode_update(qr, link.c_str(), link.length());
         lv_obj_center(qr);
-        String shown = "Or in the app: Devices, Add device, then pick " + name + ".";
+        if (s_status.setupCode.length()) {
+            // For a phone that can't scan: typed in Add a Nexora product.
+            sectionLabel(col, "SETUP CODE");
+            label(col, s_status.setupCode.c_str(), &lv_font_montserrat_28, TEXT);
+        }
+        String shown = "Shown in the app as " + s_status.setupName + ".";
         lv_obj_t* l = label(col, shown.c_str(), &lv_font_montserrat_16, MUTED);
         lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(l, SW - 2 * PAD);
