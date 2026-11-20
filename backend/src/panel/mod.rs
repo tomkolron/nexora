@@ -135,6 +135,7 @@ fn tile(conn: &mut SqliteConnection, home_id: &str, c: &crate::templates::models
         "id": c.id,
         "d": device,
         "t": c.component_type,
+        "i": icons::tile_icon(&c.component_type, &c.label),
         "n": c.label,
         "s": c.topic_suffix,
         "c": c.cmd_suffix.clone().unwrap_or_else(|| "cmd".into()),
@@ -194,18 +195,30 @@ pub fn build(conn: &mut SqliteConnection, home_id: &str, panel_id: &str) -> Quer
     for (id, name, icon, color) in home_cmds {
         let (send, ac) = command(conn, home_id, &id)?;
         if !glyphs.contains_key(&icon) {
-            if let Some(mask) = icons::encoded(&icon) {
+            if let Some(mask) = icons::encoded(&icon, icons::SIZE) {
                 glyphs.insert(icon.clone(), mask);
             }
         }
         cmds.push(json!({ "id": id, "name": name, "icon": icon, "color": color, "send": send, "ac": ac }));
+    }
+    // Each tile icon the rooms use, drawn once, smaller.
+    let mut tile_glyphs = BTreeMap::new();
+    for room in &rooms {
+        for t in room["tiles"].as_array().into_iter().flatten() {
+            let name = t["i"].as_str().unwrap_or_default().to_string();
+            if !tile_glyphs.contains_key(&name) {
+                if let Some(mask) = icons::encoded(&name, icons::TILE_SIZE) {
+                    tile_glyphs.insert(name, mask);
+                }
+            }
+        }
     }
     Ok(json!({
         "v": 1,
         "tz": tz,
         "rooms": rooms,
         "commands": cmds,
-        "icons": { "size": icons::SIZE, "a8": glyphs },
+        "icons": { "size": icons::SIZE, "a8": glyphs, "tileSize": icons::TILE_SIZE, "tile": tile_glyphs },
     }))
 }
 

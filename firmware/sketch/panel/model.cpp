@@ -16,7 +16,8 @@ std::vector<Room> rooms;
 std::vector<Command> commands;
 String tz = "UTC0";
 int iconSize = 0;
-static std::map<String, std::vector<uint8_t>> s_icons;
+int tileIconSize = 0;
+static std::map<String, std::vector<uint8_t>> s_icons, s_tileIcons;
 static volatile bool s_resubscribe = false;
 static volatile bool s_sawHome = false;      // another device's message arrived
 static uint32_t s_lastResubscribeMs = 0;
@@ -64,6 +65,28 @@ const std::vector<uint8_t>& iconMask(const String& name) {
     static const std::vector<uint8_t> none;
     auto it = s_icons.find(name);
     return it == s_icons.end() ? none : it->second;
+}
+
+const std::vector<uint8_t>& tileIconMask(const String& name) {
+    static const std::vector<uint8_t> none;
+    auto it = s_tileIcons.find(name);
+    return it == s_tileIcons.end() ? none : it->second;
+}
+
+// name → A8 mask, from {"<name>": base64} with masks of size x size.
+static void readMasks(JsonObjectConst from, int size, std::map<String, std::vector<uint8_t>>& into) {
+    into.clear();
+    if (size <= 0) return;
+    for (JsonPairConst kv : from) {
+        const char* b64 = kv.value().as<const char*>();
+        if (!b64) continue;
+        std::vector<uint8_t> mask(size * size);
+        size_t got = 0;
+        if (mbedtls_base64_decode(mask.data(), mask.size(), &got, (const unsigned char*)b64, strlen(b64)) == 0 &&
+            got == mask.size()) {
+            into[String(kv.key().c_str())] = std::move(mask);
+        }
+    }
 }
 
 bool inbound(const char* topic, const uint8_t* payload, unsigned int len) {
@@ -133,6 +156,7 @@ static void applyLayout(const String& json) {
             tile.n = t["n"] | "";
             tile.s = t["s"] | "";
             tile.c = t["c"] | "cmd";
+            tile.i = t["i"] | "";
             tile.unit = t["cfg"]["unit"] | "";
             room.tiles.push_back(tile);
         }
@@ -149,18 +173,10 @@ static void applyLayout(const String& json) {
         for (JsonArrayConst a : c["ac"].as<JsonArrayConst>()) cmd.ac.push_back({a[0] | "", a[1] | "", a[2] | ""});
         commands.push_back(cmd);
     }
-    s_icons.clear();
     iconSize = doc["icons"]["size"] | 0;
-    for (JsonPairConst kv : doc["icons"]["a8"].as<JsonObjectConst>()) {
-        const char* b64 = kv.value().as<const char*>();
-        if (!b64 || iconSize <= 0) continue;
-        std::vector<uint8_t> mask(iconSize * iconSize);
-        size_t got = 0;
-        if (mbedtls_base64_decode(mask.data(), mask.size(), &got, (const unsigned char*)b64, strlen(b64)) == 0 &&
-            got == mask.size()) {
-            s_icons[String(kv.key().c_str())] = std::move(mask);
-        }
-    }
+    readMasks(doc["icons"]["a8"].as<JsonObjectConst>(), iconSize, s_icons);
+    tileIconSize = doc["icons"]["tileSize"] | 0;
+    readMasks(doc["icons"]["tile"].as<JsonObjectConst>(), tileIconSize, s_tileIcons);
     s_hasLayout = true;
     Serial.printf("[panel] layout %s: %u rooms, %u commands\n", s_rev.c_str(), (unsigned)rooms.size(), (unsigned)commands.size());
 }

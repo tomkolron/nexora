@@ -20,6 +20,7 @@ struct Tile {
     String n;     // label
     String s;     // state topic suffix (the component key)
     String c;     // command suffix
+    String i;     // icon name (tile icons in the layout)
     String unit;
 };
 
@@ -43,6 +44,9 @@ extern String tz;   // POSIX TZ for the clock, from the layout
 // iconSize x iconSize, by icon name. Empty when a name has none.
 extern int iconSize;
 const std::vector<uint8_t>& iconMask(const String& name);
+// Tile icons, smaller, the same way.
+extern int tileIconSize;
+const std::vector<uint8_t>& tileIconMask(const String& name);
 
 // Set once the device knows its login (network task, before begin()).
 void setIdentity(const String& homeId, const String& selfId);

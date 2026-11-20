@@ -131,21 +131,38 @@ static const char* iconFor(const String& type) {
     return LV_SYMBOL_DUMMY;
 }
 
-// The server-drawn icon (an A8 mask, tinted), or null if the layout has none.
-static const lv_image_dsc_t* commandIcon(const String& name) {
-    auto it = s_iconDscs.find(name);
+// A server-drawn icon (an A8 mask, tinted), or null if the layout has none.
+static const lv_image_dsc_t* maskImage(const String& key, const std::vector<uint8_t>& mask, int size) {
+    auto it = s_iconDscs.find(key);
     if (it != s_iconDscs.end()) return &it->second;
-    const std::vector<uint8_t>& mask = model::iconMask(name);
     if (mask.empty()) return nullptr;
     lv_image_dsc_t d = {};
     d.header.magic = LV_IMAGE_HEADER_MAGIC;
     d.header.cf = LV_COLOR_FORMAT_A8;
-    d.header.w = model::iconSize;
-    d.header.h = model::iconSize;
-    d.header.stride = model::iconSize;
+    d.header.w = size;
+    d.header.h = size;
+    d.header.stride = size;
     d.data_size = mask.size();
     d.data = mask.data();
-    return &(s_iconDscs[name] = d);
+    return &(s_iconDscs[key] = d);
+}
+
+static const lv_image_dsc_t* commandIcon(const String& name) {
+    return maskImage("c:" + name, model::iconMask(name), model::iconSize);
+}
+
+static const lv_image_dsc_t* tileIcon(const String& name) {
+    return maskImage("t:" + name, model::tileIconMask(name), model::tileIconSize);
+}
+
+// Tints an icon, whichever it is: a server-drawn image or a symbol label.
+static void tintIcon(lv_obj_t* icon, uint32_t color) {
+    if (lv_obj_check_type(icon, &lv_image_class)) {
+        lv_obj_set_style_image_recolor(icon, c(color), 0);
+        lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
+    } else {
+        lv_obj_set_style_text_color(icon, c(color), 0);
+    }
 }
 
 static bool readOnly(const model::Tile& t) { return t.t == "sensor" || t.t == "gauge"; }
@@ -224,7 +241,14 @@ static void openSheet(const model::Tile* tp) {
     lv_obj_set_style_pad_bottom(card, 46, 0);
 
     lv_obj_t* sw = box(card, 44, 44, ACCENT, 0, 12);
-    lv_obj_t* si = label(sw, iconFor(t.t), &lv_font_montserrat_20, INK_ON_ACCENT);
+    lv_obj_t* si;
+    if (const lv_image_dsc_t* d = tileIcon(t.i)) {
+        si = lv_image_create(sw);
+        lv_image_set_src(si, d);
+    } else {
+        si = label(sw, iconFor(t.t), &lv_font_montserrat_20, INK_ON_ACCENT);
+    }
+    tintIcon(si, INK_ON_ACCENT);
     lv_obj_center(si);
     lv_obj_t* title = label(card, t.n.c_str(), &lv_font_montserrat_28, TEXT);
     lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
@@ -333,7 +357,13 @@ static void addTile(lv_obj_t* parent, const model::Tile& t) {
 
     tv.chip = box(tv.box, 36, 36, CHIP, 0, LV_RADIUS_CIRCLE);
     lv_obj_remove_flag(tv.chip, LV_OBJ_FLAG_CLICKABLE);
-    tv.icon = label(tv.chip, iconFor(t.t), &lv_font_montserrat_16, TEXT2);
+    if (const lv_image_dsc_t* d = tileIcon(t.i)) {
+        tv.icon = lv_image_create(tv.chip);
+        lv_image_set_src(tv.icon, d);
+    } else {
+        tv.icon = label(tv.chip, iconFor(t.t), &lv_font_montserrat_16, TEXT2);
+    }
+    tintIcon(tv.icon, TEXT2);
     lv_obj_center(tv.icon);
 
     tv.name = label(tv.box, t.n.c_str(), &lv_font_montserrat_16, TEXT);
@@ -363,7 +393,7 @@ static void refreshTiles() {
         lv_obj_set_style_border_color(tv.box, c(pend ? ACCENT : on ? LIT_BORDER : BORDER), 0);
         lv_obj_set_style_border_width(tv.box, pend ? 2 : 1, 0);
         lv_obj_set_style_bg_color(tv.chip, c(on ? ACCENT : CHIP), 0);
-        lv_obj_set_style_text_color(tv.icon, c(on ? INK_ON_ACCENT : TEXT2), 0);
+        tintIcon(tv.icon, on ? INK_ON_ACCENT : TEXT2);
         lv_obj_set_style_opa(tv.box, offline ? LV_OPA_50 : LV_OPA_COVER, 0);
         String st = statusText(t);
         if (readOnly(t) && !offline) {
