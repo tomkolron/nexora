@@ -46,6 +46,10 @@ static constexpr uint16_t MQTT_FAIL_BLE_THRESHOLD = 5;
 // If WiFi has been down this long (wrong SSID/password, network changed),
 // also re-enable BLE.
 static constexpr uint32_t WIFI_DOWN_BLE_THRESHOLD_MS = 60000;
+// Auto-reconnect gives up once the router has refused the association a few
+// times (it does, for a while, after a device dropped off without leaving:
+// a power cut, a reset). Start the connection over this often while down.
+static constexpr uint32_t WIFI_REBEGIN_MS = 20000;
 
 // How often the health heartbeat is published while connected. The backend
 // pings a device it hasn't heard from in 90 s, so this also keeps it from
@@ -476,7 +480,13 @@ void NexoraDevice::loop() {
       _lastWifiLogMs = now;
       Serial.printf("[nexora] WiFi connecting to %s ...\n", _wifiSsid.c_str());
     }
-    if (!_bleFallbackActive && now - _wifiDownMs >= WIFI_DOWN_BLE_THRESHOLD_MS) {
+    if (!_bleFallbackActive && now - _wifiDownMs >= WIFI_REBEGIN_MS && now - _lastWifiBeginMs >= WIFI_REBEGIN_MS) {
+      _lastWifiBeginMs = now;
+      Serial.printf("[nexora] WiFi: starting the connection to %s again\n", _wifiSsid.c_str());
+      WiFi.disconnect(false, false);
+      WiFi.begin(_wifiSsid.c_str(), _wifiPass.c_str());
+    }
+    if (_autoBleFallback && !_bleFallbackActive && now - _wifiDownMs >= WIFI_DOWN_BLE_THRESHOLD_MS) {
       startBleFallback();
     }
     return;
@@ -639,7 +649,7 @@ void NexoraDevice::reconnect() {
     // replaced while we were offline. Fetch the new one if there is one.
     if ((rc == 4 || rc == 5) && _userId.indexOf('.') > 0) fetchNewLogin();
     _mqttFailCount++;
-    if (!_bleFallbackActive && _mqttFailCount >= MQTT_FAIL_BLE_THRESHOLD) {
+    if (_autoBleFallback && !_bleFallbackActive && _mqttFailCount >= MQTT_FAIL_BLE_THRESHOLD) {
       startBleFallback();
     }
   }
@@ -789,17 +799,21 @@ void NexoraDevice::onMqttMessage(char* rawTopic, uint8_t* payload, unsigned int 
     // again). Only "1" means wipe.
     if (msg.length() == 0) return;
     Serial.println("[nexora] nvs_clear received — erasing credentials and restarting");
-    Preferences prefs;
-    prefs.begin(NVS_NS, false);
-    prefs.clear();
-    prefs.end();
-    // The next home sends its own settings; these were this one's.
-    clearSettings();
-    restart(500);
+    factoryReset();
     return;
   }
 
   handleCommand(suffix, msg);
+}
+
+void NexoraDevice::factoryReset() {
+  Preferences prefs;
+  prefs.begin(NVS_NS, false);
+  prefs.clear();
+  prefs.end();
+  // The next home sends its own settings; these were this one's.
+  clearSettings();
+  restart(500);
 }
 
 void NexoraDevice::handleCommand(const String& suffix, const String& msg) {

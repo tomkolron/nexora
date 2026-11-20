@@ -1,7 +1,7 @@
 'use client';
 
 // "Wall panel" on the device page: turns a CrowPanel running the panel image
-// into the home's wall panel, and picks the (up to 3) rooms it shows.
+// into the home's wall panel, and picks the (up to 8) rooms it shows, in order.
 // Hidden for people who can't manage the home (the API refuses them).
 
 import { useEffect, useState, type CSSProperties } from 'react';
@@ -9,7 +9,7 @@ import { Template, getPanel, removePanel, setPanel } from '@/lib/api';
 import { apiErrorMessage } from '../lib/apiError';
 import { posixTimezone } from '../lib/startup';
 
-const MAX_ROOMS = 3;
+const MAX_ROOMS = 8;
 
 const card: CSSProperties = {
   background: '#1c1b21', border: '1px solid #2d2c33', borderRadius: 14, padding: '16px 18px',
@@ -67,8 +67,8 @@ export default function WallPanelCard({ deviceId, rooms }: { deviceId: string; r
       </div>
       <div style={{ color: '#938f9e', fontSize: 13, lineHeight: 1.5, marginTop: 8 }}>
         {state.panel
-          ? 'This device shows your home-screen commands and the rooms below, and can switch their devices.'
-          : 'Turn on for a Nexora wall panel: it then shows your home-screen commands and up to 3 rooms.'}
+          ? 'This device shows your home-screen commands and the rooms below, in the order picked, and can switch their devices.'
+          : `Turn on for a Nexora wall panel: it then shows your home-screen commands and up to ${MAX_ROOMS} rooms.`}
       </div>
       {state.panel && (
         <div style={{ marginTop: 12 }}>

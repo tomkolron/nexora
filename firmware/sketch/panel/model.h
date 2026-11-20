@@ -39,9 +39,20 @@ extern std::vector<Room> rooms;
 extern std::vector<Command> commands;
 extern String tz;   // POSIX TZ for the clock, from the layout
 
+// Command icons the server drew (backend/src/panel/icons.rs): A8 masks,
+// iconSize x iconSize, by icon name. Empty when a name has none.
+extern int iconSize;
+const std::vector<uint8_t>& iconMask(const String& name);
+
 // Set once the device knows its login (network task, before begin()).
 void setIdentity(const String& homeId, const String& selfId);
 String homeTopicFilter();   // home/<home>/devices/+/#
+String layoutTopic();       // home/<home>/devices/<self>/layout
+
+// Network task: true once after a new layout arrived. The broker may have
+// refused the home subscription made before this device was a panel, so the
+// network task subscribes again (outside the MQTT callback).
+bool takeResubscribe();
 
 // Network task: hands a message over. True when it's the panel's (a layout,
 // or another device's topic), false for the device's own topics.

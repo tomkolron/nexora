@@ -62,6 +62,7 @@ pub async fn list_products(pool: web::Data<DbPool>, req: HttpRequest) -> HttpRes
                     "bootloader": board.offsets.bootloader, "partitions": board.offsets.partitions, "app": board.offsets.app,
                 } },
                 "led_pin": m.led_pin,
+                "panel": m.panel,
                 "led_active_low": LED_ACTIVE_LOW,
                 "components": m.components.iter().map(|c| json!({
                     "key": c.key, "type": c.kind, "pin": c.pin, "active_low": c.active_low,
@@ -101,6 +102,12 @@ pub struct FirmwareBody {
     pub pins: UnitPins,
     #[serde(default)]
     pub active_low: ActiveLow,
+    /// A wall panel's firmware is the unit's own: it's registered first, and
+    /// its MAC and setup code (from POST /admin/units) go into its image.
+    #[serde(default)]
+    pub mac: Option<String>,
+    #[serde(default)]
+    pub code: Option<String>,
 }
 
 /// Writes the unit's full flash (bootloader, partitions, its firmware) into `out`.
@@ -144,17 +151,44 @@ pub async fn request_firmware(pool: web::Data<DbPool>, req: HttpRequest, body: w
         error!("[factory] {log}");
         return HttpResponse::Ok().json(json!({ "id": "", "status": "failed", "log": log }));
     };
-    let id = build_id(&image.version, &m.id, &pins, &low);
+    // A panel's own code, checked against the unit it was registered for.
+    let unit_code = if m.panel {
+        let (Some(mac), Some(code)) = (&body.mac, &body.code) else {
+            return bad_request("A wall panel is registered before it's flashed: send its MAC and setup code.");
+        };
+        let Some(serial) = normalize_mac(mac) else { return bad_request("That isn't a MAC address.") };
+        let Some(raw) = super::normalize_code(code) else { return bad_request("That isn't a setup code.") };
+        let conn = &mut db_conn!(pool);
+        match db::unit_by_serial(conn, &serial) {
+            Ok(Some(u)) if u.model == m.id && u.code_hash == hash_code(&raw) => Some(raw),
+            Ok(_) => return bad_request("That setup code isn't this unit's. Register it again."),
+            Err(e) => {
+                error!("[factory] unit {serial}: {e}");
+                return HttpResponse::InternalServerError().finish();
+            }
+        }
+    } else {
+        None
+    };
+    let mut id = build_id(&image.version, &m.id, &pins, &low);
+    if let Some(code) = &unit_code {
+        // One image per panel (its code is in it), never shared.
+        id = format!("{id}-{}", &hash_code(code)[..12]);
+    }
     if built(&id).is_some() {
         return HttpResponse::Ok().json(json!({ "id": id, "status": "ready" }));
     }
-    let settings = super::factory_image::factory_settings(
+    let mut settings = super::factory_image::factory_settings(
         &m,
         &pins,
         &low,
         &crate::ota::web::device_broker(),
         crate::ota::web::device_mqtt_port(),
     );
+    if let Some(code) = &unit_code {
+        settings["setupCode"] = json!(format_code(code));
+        settings["setupUrl"] = json!(setup_url(code));
+    }
     let out = PathBuf::from(crate::ota::web::firmware_dir()).join("products").join(&id);
     match make_images(&image, &settings, &out) {
         Ok(()) => {

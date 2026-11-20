@@ -10,7 +10,11 @@
       "usbNative": true,
       "defaultLedPin": 8,
       "flashBaud": 460800,
-      "offsets": { "bootloader": "0x0", "partitions": "0x8000", "app": "0x10000" }
+      "offsets": {
+        "bootloader": "0x0",
+        "partitions": "0x8000",
+        "app": "0x10000"
+      }
     },
     {
       "id": "esp32dev",
@@ -20,7 +24,11 @@
       "usbNative": false,
       "defaultLedPin": 2,
       "flashBaud": 460800,
-      "offsets": { "bootloader": "0x1000", "partitions": "0x8000", "app": "0x10000" }
+      "offsets": {
+        "bootloader": "0x1000",
+        "partitions": "0x8000",
+        "app": "0x10000"
+      }
     },
     {
       "id": "esp32s3",
@@ -30,7 +38,25 @@
       "usbNative": true,
       "defaultLedPin": 48,
       "flashBaud": 460800,
-      "offsets": { "bootloader": "0x0", "partitions": "0x8000", "app": "0x10000" }
+      "offsets": {
+        "bootloader": "0x0",
+        "partitions": "0x8000",
+        "app": "0x10000"
+      }
+    },
+    {
+      "id": "crowpanel_5",
+      "label": "Elecrow CrowPanel 5\" (wall panel)",
+      "pioEnv": "generic_crowpanel_5",
+      "chip": "esp32s3",
+      "usbNative": false,
+      "defaultLedPin": -1,
+      "flashBaud": 921600,
+      "offsets": {
+        "bootloader": "0x0",
+        "partitions": "0x8000",
+        "app": "0x10000"
+      }
     }
   ]
 }

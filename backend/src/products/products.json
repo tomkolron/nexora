@@ -7,7 +7,12 @@
       "board": "c3_supermini",
       "ledPin": 8,
       "components": [
-        { "type": "toggle", "key": "power", "pin": 4, "activeLow": false }
+        {
+          "type": "toggle",
+          "key": "power",
+          "pin": 4,
+          "activeLow": false
+        }
       ]
     },
     {
@@ -16,8 +21,20 @@
       "board": "c3_supermini",
       "ledPin": 8,
       "components": [
-        { "type": "dimmer", "key": "level", "pin": 4 }
+        {
+          "type": "dimmer",
+          "key": "level",
+          "pin": 4
+        }
       ]
+    },
+    {
+      "id": "wall_panel",
+      "name": "Wall Panel",
+      "board": "crowpanel_5",
+      "ledPin": -1,
+      "panel": true,
+      "components": []
     }
   ]
 }

@@ -4,6 +4,7 @@
 #include "model.h"
 
 #include <ArduinoJson.h>
+#include <mbedtls/base64.h>
 #include <deque>
 #include <map>
 #include <freertos/FreeRTOS.h>
@@ -14,6 +15,11 @@ namespace model {
 std::vector<Room> rooms;
 std::vector<Command> commands;
 String tz = "UTC0";
+int iconSize = 0;
+static std::map<String, std::vector<uint8_t>> s_icons;
+static volatile bool s_resubscribe = false;
+static volatile bool s_sawHome = false;      // another device's message arrived
+static uint32_t s_lastResubscribeMs = 0;
 
 static String s_home, s_self, s_prefix, s_layoutTopic, s_rev;
 static bool s_hasLayout = false;
@@ -42,6 +48,23 @@ void setIdentity(const String& homeId, const String& selfId) {
 }
 
 String homeTopicFilter() { return s_prefix + "+/#"; }
+String layoutTopic() { return s_layoutTopic; }
+
+bool takeResubscribe() {
+    if (!s_resubscribe) return false;
+    s_resubscribe = false;
+    // Resubscribing replays the retained layout; don't let a home with
+    // nothing else in it loop on that.
+    if (s_lastResubscribeMs && millis() - s_lastResubscribeMs < 30000) return false;
+    s_lastResubscribeMs = millis();
+    return true;
+}
+
+const std::vector<uint8_t>& iconMask(const String& name) {
+    static const std::vector<uint8_t> none;
+    auto it = s_icons.find(name);
+    return it == s_icons.end() ? none : it->second;
+}
 
 bool inbound(const char* topic, const uint8_t* payload, unsigned int len) {
     if (s_prefix.length() == 0 || strncmp(topic, s_prefix.c_str(), s_prefix.length()) != 0) return false;
@@ -52,6 +75,11 @@ bool inbound(const char* topic, const uint8_t* payload, unsigned int len) {
     if (own && strcmp(topic, s_layoutTopic.c_str()) != 0) return false;
     if (!own && ignored(String(slash + 1))) return true;
     if (!own && len > 256) return true;
+
+    // A layout while nothing of the home's has come in: the home subscription
+    // was refused (made before this was a panel). See takeResubscribe().
+    if (own && !s_sawHome) s_resubscribe = true;
+    if (!own) s_sawHome = true;
 
     Msg m;
     m.topic = topic;
@@ -120,6 +148,18 @@ static void applyLayout(const String& json) {
         for (JsonArrayConst a : c["send"].as<JsonArrayConst>()) cmd.send.push_back({a[0] | "", a[1] | "", a[2] | ""});
         for (JsonArrayConst a : c["ac"].as<JsonArrayConst>()) cmd.ac.push_back({a[0] | "", a[1] | "", a[2] | ""});
         commands.push_back(cmd);
+    }
+    s_icons.clear();
+    iconSize = doc["icons"]["size"] | 0;
+    for (JsonPairConst kv : doc["icons"]["a8"].as<JsonObjectConst>()) {
+        const char* b64 = kv.value().as<const char*>();
+        if (!b64 || iconSize <= 0) continue;
+        std::vector<uint8_t> mask(iconSize * iconSize);
+        size_t got = 0;
+        if (mbedtls_base64_decode(mask.data(), mask.size(), &got, (const unsigned char*)b64, strlen(b64)) == 0 &&
+            got == mask.size()) {
+            s_icons[String(kv.key().c_str())] = std::move(mask);
+        }
     }
     s_hasLayout = true;
     Serial.printf("[panel] layout %s: %u rooms, %u commands\n", s_rev.c_str(), (unsigned)rooms.size(), (unsigned)commands.size());

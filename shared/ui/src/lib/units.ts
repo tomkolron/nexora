@@ -73,3 +73,18 @@ export async function claimUnit(code: string, room: RoomChoice, name?: string): 
   const res = await api.post('/units/claim', { code, ...room, name: name?.trim() || undefined });
   return res.data;
 }
+
+/**
+ * The Bluetooth name in a wall panel's setup QR (com.nexora.app://add?ble=<name>,
+ * shown on the panel's own screen: it has no printed label or setup code), or
+ * null if `input` isn't one.
+ */
+export function parsePanelLink(input: string): string | null {
+  const text = input.trim();
+  if (!text.startsWith('com.nexora.app://add')) return null;
+  try {
+    return new URL(text).searchParams.get('ble') || null;
+  } catch {
+    return null;
+  }
+}

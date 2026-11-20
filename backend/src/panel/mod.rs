@@ -1,5 +1,5 @@
 //! Wall panels (docs/plan-wall-panel.md): a touchscreen device that shows the
-//! home's commands and up to 3 rooms, and switches their devices.
+//! home's commands and up to 8 rooms, and switches their devices.
 //!
 //! A panel is an ordinary device (its own login, its own topics) that the
 //! owner or an admin marked as a panel. Two things follow:
@@ -8,13 +8,16 @@
 //!   its home and publish their commands (`…_cmd`) and pings. Never the
 //!   server-only topics (keys, settings) and never updates (`ota/cmd`).
 //! - **Layout**: the server publishes, retained, on
-//!   `home/<home>/devices/<panel>/layout`, what the panel shows: its rooms and
+//!   `home/<home>/devices/<panel>/layout`, what the panel shows: its rooms (up
+//!   to 8, scrolled on the panel) and
 //!   their components (each resolved to the device it lives on), and the
 //!   home-screen commands as the messages they send. `publisher` rebuilds it
 //!   every few seconds and sends it only when its rev changes, so edits in the
 //!   app reach the panel without hooks in every editor.
 
-use std::collections::HashMap;
+pub mod icons;
+
+use std::collections::{BTreeMap, HashMap};
 
 use actix_web::{HttpRequest, HttpResponse, web};
 use chrono::Utc;
@@ -29,11 +32,11 @@ use crate::db::{DbPool, db_conn};
 use crate::homes::require_home;
 use crate::schema::{commands, panels, templates};
 
-pub const MAX_ROOMS: usize = 3;
+pub const MAX_ROOMS: usize = 8;
 pub const LAYOUT: &str = "layout";
-/// The panel's MQTT buffer is 16 KB; keep the layout inside it with room for
+/// The panel's MQTT buffer is 32 KB; keep the layout inside it with room for
 /// the topic.
-pub const MAX_LAYOUT_BYTES: usize = 15 * 1024;
+pub const MAX_LAYOUT_BYTES: usize = 31 * 1024;
 const REFRESH: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub fn layout_topic(home_id: &str, device_id: &str) -> String {
@@ -49,7 +52,7 @@ pub fn is_panel(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -> 
     .get_result(conn)
 }
 
-/// The rooms a panel shows, as stored (empty: the home's first 3).
+/// The rooms a panel shows, as stored (empty: the home's first 8).
 pub fn rooms_of(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -> QueryResult<Option<Vec<String>>> {
     let raw: Option<String> = panels::table
         .find(device_id)
@@ -58,6 +61,18 @@ pub fn rooms_of(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -> 
         .first(conn)
         .optional()?;
     Ok(raw.map(|r| serde_json::from_str(&r).unwrap_or_default()))
+}
+
+/// Makes the device a panel showing the home's first rooms (a claimed Wall
+/// Panel; the app's Wall panel card changes the rooms). Leaves an existing
+/// panel's rooms alone.
+pub fn mark(conn: &mut SqliteConnection, home_id: &str, device_id: &str) -> QueryResult<()> {
+    diesel::insert_into(panels::table)
+        .values((panels::device_id.eq(device_id), panels::home_id.eq(home_id), panels::updated_at.eq(Utc::now().naive_utc())))
+        .on_conflict(panels::device_id)
+        .do_nothing()
+        .execute(conn)
+        .map(|_| ())
 }
 
 fn all_panels(conn: &mut SqliteConnection) -> QueryResult<Vec<(String, String)>> {
@@ -174,11 +189,24 @@ pub fn build(conn: &mut SqliteConnection, home_id: &str, panel_id: &str) -> Quer
         .select((commands::id, commands::name, commands::icon, commands::color))
         .load(conn)?;
     let mut cmds = vec![];
+    // Each icon the commands use, drawn once (icons.rs).
+    let mut glyphs = BTreeMap::new();
     for (id, name, icon, color) in home_cmds {
         let (send, ac) = command(conn, home_id, &id)?;
+        if !glyphs.contains_key(&icon) {
+            if let Some(mask) = icons::encoded(&icon) {
+                glyphs.insert(icon.clone(), mask);
+            }
+        }
         cmds.push(json!({ "id": id, "name": name, "icon": icon, "color": color, "send": send, "ac": ac }));
     }
-    Ok(json!({ "v": 1, "tz": tz, "rooms": rooms, "commands": cmds }))
+    Ok(json!({
+        "v": 1,
+        "tz": tz,
+        "rooms": rooms,
+        "commands": cmds,
+        "icons": { "size": icons::SIZE, "a8": glyphs },
+    }))
 }
 
 /// The layout on the wire, with its rev. Err when the panel couldn't hold it.
@@ -280,7 +308,7 @@ pub struct PanelBody {
 }
 
 /// PUT /devices/{id}/panel {rooms}: make the device a panel showing these
-/// rooms (up to 3, in order; none = the home's first 3).
+/// rooms (up to 8, in order; none = the home's first 8).
 pub async fn put_api(
     pool: web::Data<DbPool>,
     mqtt: web::Data<AsyncClient>,

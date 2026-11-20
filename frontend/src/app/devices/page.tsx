@@ -61,6 +61,10 @@ export default function DevicesPage() {
   const [newName, setNewName] = useState('');
   const [newRoomId, setNewRoomId] = useState('');
   const [creating, setCreating] = useState(false);
+  /** Bluetooth name from a wall panel's setup QR (/devices?add=<name>, or the
+   *  com.nexora.app://add deep link): Add device opens for it, and Wi-Fi setup
+   *  then connects to that unit rather than the nearest one. */
+  const [pendingBle, setPendingBle] = useState('');
 
   // BLE provisioning
   const { isOpen: isProvOpen, onOpen: onProvOpen, onClose: onProvClose } = useDisclosure();
@@ -160,14 +164,28 @@ export default function DevicesPage() {
     if (!newName.trim()) return;
     setCreating(true);
     try {
-      await createDevice(newName.trim(), newRoomId || null);
+      const created = await createDevice(newName.trim(), newRoomId || null);
       setNewName(''); setNewRoomId('');
       onCreateClose();
       await load();
+      // From a panel's QR: straight on to its Wi-Fi.
+      if (pendingBle) { setProvDevice(created); onProvOpen(); }
     } finally {
       setCreating(false);
     }
   };
+
+  // A wall panel's setup QR: open Add device for it once (then drop the
+  // parameter, so a reload doesn't open it again).
+  useEffect(() => {
+    const ble = new URLSearchParams(window.location.search).get('add');
+    if (!ble) return;
+    setPendingBle(ble);
+    setNewName('Wall panel');
+    setNewRoomId('');
+    onCreateOpen();
+    window.history.replaceState(null, '', window.location.pathname);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // With a single room there's nothing to choose: new devices go in it.
   const openCreate = () => {
@@ -227,7 +245,7 @@ export default function DevicesPage() {
   async function provScan() {
     setProvPhase('scanning'); setProvError('');
     try {
-      const session = await bleConnect();
+      const session = await bleConnect(pendingBle || undefined);
       setProvDeviceName(session.deviceName);
       setProvGatt(session);
       if (isNative()) {
